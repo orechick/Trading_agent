@@ -2,120 +2,214 @@
 @tailwind components;
 @tailwind utilities;
 
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
 :root {
-  --bg: #0a0a0f;
-  --bg-card: #12121a;
-  --bg-card-hover: #1a1a26;
-  --border: #2a2a3a;
-  --text: #e4e4ef;
-  --text-muted: #8888a0;
-  --accent: #6366f1;
-  --accent-light: #818cf8;
-  --green: #22c55e;
-  --red: #ef4444;
-  --yellow: #eab308;
+  --bg: #050508;
+  --bg-subtle: #0a0a10;
+  --bg-card: rgba(16, 16, 28, 0.6);
+  --bg-card-hover: rgba(22, 22, 38, 0.8);
+  --bg-card-solid: #10101c;
+  --border: rgba(255, 255, 255, 0.06);
+  --border-hover: rgba(255, 255, 255, 0.12);
+  --text: #f0f0f8;
+  --text-secondary: #c0c0d0;
+  --text-muted: #707090;
+  --accent: #7c5cfc;
+  --accent-light: #a78bfa;
+  --accent-glow: rgba(124, 92, 252, 0.15);
+  --green: #10b981;
+  --green-glow: rgba(16, 185, 129, 0.12);
+  --red: #f43f5e;
+  --red-glow: rgba(244, 63, 94, 0.12);
+  --yellow: #f59e0b;
+  --yellow-glow: rgba(245, 158, 11, 0.12);
+  --cyan: #06b6d4;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255,255,255,0.08) transparent;
 }
 
 body {
   background: var(--bg);
   color: var(--text);
-  font-family: "SF Mono", "Fira Code", "JetBrains Mono", monospace;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 .card {
-  @apply rounded-lg border p-4;
+  @apply rounded-xl border p-5;
   background: var(--bg-card);
   border-color: var(--border);
+  backdrop-filter: blur(12px);
+  transition: all 0.2s ease;
 }
 
 .card:hover {
   background: var(--bg-card-hover);
+  border-color: var(--border-hover);
+}
+
+.card-glow {
+  @apply card;
+  box-shadow: 0 0 40px var(--accent-glow);
 }
 
 .stat-value {
-  @apply text-2xl font-bold tracking-tight;
+  @apply text-3xl font-bold tracking-tight;
+  font-family: 'Inter', sans-serif;
+  font-weight: 800;
+  letter-spacing: -0.03em;
 }
 
 .stat-label {
-  @apply text-xs uppercase tracking-wider;
+  @apply text-[11px] font-medium uppercase tracking-widest mb-1;
   color: var(--text-muted);
 }
 
 .badge {
-  @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium;
+  @apply inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold tracking-wide;
 }
 
 .badge-green {
   @apply badge;
-  background: rgba(34, 197, 94, 0.15);
+  background: var(--green-glow);
   color: var(--green);
 }
 
 .badge-red {
   @apply badge;
-  background: rgba(239, 68, 68, 0.15);
+  background: var(--red-glow);
   color: var(--red);
 }
 
 .badge-yellow {
   @apply badge;
-  background: rgba(234, 179, 8, 0.15);
+  background: var(--yellow-glow);
   color: var(--yellow);
 }
 
 .badge-neutral {
   @apply badge;
-  background: rgba(136, 136, 160, 0.15);
+  background: rgba(112, 112, 144, 0.12);
   color: var(--text-muted);
 }
 
 .btn {
-  @apply rounded-lg px-4 py-2 text-sm font-medium transition-colors;
+  @apply rounded-lg px-4 py-2 text-sm font-medium transition-all duration-200;
 }
 
 .btn-primary {
   @apply btn;
-  background: var(--accent);
+  background: linear-gradient(135deg, var(--accent), #6366f1);
   color: white;
+  box-shadow: 0 2px 12px var(--accent-glow);
 }
 
 .btn-primary:hover {
-  background: var(--accent-light);
+  filter: brightness(1.15);
+  box-shadow: 0 4px 20px var(--accent-glow);
+  transform: translateY(-1px);
 }
 
 .btn-outline {
   @apply btn border;
   border-color: var(--border);
-  color: var(--text);
+  color: var(--text-secondary);
+  background: transparent;
 }
 
 .btn-outline:hover {
-  background: var(--bg-card-hover);
+  background: var(--bg-card);
+  border-color: var(--border-hover);
+  color: var(--text);
 }
 
 .table-header {
-  @apply text-xs uppercase tracking-wider text-left;
+  @apply text-[11px] font-semibold uppercase tracking-wider text-left;
   color: var(--text-muted);
 }
 
 pre.command-block {
-  @apply rounded-lg p-4 text-sm overflow-x-auto;
-  background: #0d1117;
+  @apply rounded-xl p-4 text-sm overflow-x-auto;
+  background: rgba(0, 0, 0, 0.4);
   border: 1px solid var(--border);
-  color: #c9d1d9;
-  line-height: 1.6;
+  color: var(--text-secondary);
+  font-family: 'JetBrains Mono', monospace;
+  line-height: 1.7;
 }
 
-.tab-active {
-  border-bottom: 2px solid var(--accent);
-  color: var(--accent-light);
-}
-
-.tab-inactive {
-  border-bottom: 2px solid transparent;
+.tab-pill {
+  @apply px-4 py-2 text-sm font-medium rounded-lg transition-all duration-200;
   color: var(--text-muted);
 }
 
-.tab-inactive:hover {
-  color: var(--text);
+.tab-pill:hover {
+  color: var(--text-secondary);
+  background: rgba(255,255,255,0.04);
+}
+
+.tab-pill-active {
+  @apply tab-pill;
+  color: white;
+  background: linear-gradient(135deg, var(--accent), #6366f1);
+  box-shadow: 0 2px 12px var(--accent-glow);
+}
+
+.mono {
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.gradient-text {
+  background: linear-gradient(135deg, var(--accent-light), var(--cyan));
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.glass-nav {
+  background: rgba(5, 5, 8, 0.8);
+  backdrop-filter: blur(16px) saturate(180%);
+  border-bottom: 1px solid var(--border);
+}
+
+.noise-bg {
+  position: relative;
+}
+
+.noise-bg::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(ellipse 80% 50% at 50% -20%, rgba(124, 92, 252, 0.08), transparent);
+  pointer-events: none;
+  z-index: 0;
+}
+
+table tbody tr {
+  transition: background 0.15s ease;
+}
+
+table tbody tr:hover {
+  background: rgba(255,255,255,0.02);
+}
+
+.spinner {
+  @apply inline-block rounded-full border-2 border-current border-t-transparent;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.fade-in {
+  animation: fadeIn 0.3s ease;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
 }

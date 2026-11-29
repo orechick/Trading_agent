@@ -1,8 +1,17 @@
 import type { RiskTier } from "./types";
 
-export const TOTAL_ILS = 150_000;
-export const USD_ILS_RATE = 3.2066;
+export const TOTAL_ILS = 13_627;
+export const USD_ILS_RATE = 3.3254;
 export const TOTAL_USD = TOTAL_ILS / USD_ILS_RATE;
+
+export const IBKR_ACCOUNT = {
+  netLiquidation: 4098.57,
+  stockMarketValue: 10091.60,
+  cashUsd: -5847.04,
+  cashIls: -453.65,
+  leverage: 2.46,
+  unrealizedPnl: -6114.07,
+};
 
 export const ALLOCATION_TICKERS = [
   "SPY", "VT", "XLK", "XLF", "XLE", "XLV",
