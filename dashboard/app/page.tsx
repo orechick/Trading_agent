@@ -3,15 +3,18 @@
 import { useState, useEffect, useCallback } from "react";
 import type { RiskTier } from "@/lib/types";
 
-type AnalysisData = Record<string, unknown> | null;
-type BacktestData = Record<string, unknown> | null;
+type AnyData = Record<string, any> | null;
 
 export default function Dashboard() {
   const [tier, setTier] = useState<RiskTier>("moderate");
-  const [analysis, setAnalysis] = useState<AnalysisData>(null);
-  const [backtest, setBacktest] = useState<BacktestData>(null);
+  const [analysis, setAnalysis] = useState<AnyData>(null);
+  const [backtest, setBacktest] = useState<AnyData>(null);
+  const [tlvData, setTlvData] = useState<AnyData>(null);
+  const [mtfData, setMtfData] = useState<AnyData>(null);
   const [loading, setLoading] = useState(true);
   const [backtestLoading, setBacktestLoading] = useState(false);
+  const [tlvLoading, setTlvLoading] = useState(false);
+  const [mtfLoading, setMtfLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [activeTab, setActiveTab] = useState<string>("overview");
 
@@ -39,6 +42,30 @@ export default function Dashboard() {
     setBacktestLoading(false);
   }, []);
 
+  const fetchTlv = useCallback(async () => {
+    setTlvLoading(true);
+    try {
+      const res = await fetch(`/api/tlv-analysis?tier=${tier}&ilsPct=30`);
+      const data = await res.json();
+      setTlvData(data);
+    } catch {
+      console.error("Failed to fetch TLV data");
+    }
+    setTlvLoading(false);
+  }, [tier]);
+
+  const fetchMtf = useCallback(async () => {
+    setMtfLoading(true);
+    try {
+      const res = await fetch("/api/multi-timeframe");
+      const data = await res.json();
+      setMtfData(data);
+    } catch {
+      console.error("Failed to fetch multi-timeframe data");
+    }
+    setMtfLoading(false);
+  }, []);
+
   useEffect(() => { fetchAnalysis(); }, [fetchAnalysis]);
 
   const a = analysis as Record<string, any>;
@@ -59,6 +86,9 @@ export default function Dashboard() {
     { id: "signals", label: "Technical" },
     { id: "backtest", label: "Backtest" },
     { id: "currency", label: "Currency" },
+    { id: "tlv", label: "TLV/ILS" },
+    { id: "mtf", label: "Multi-TF" },
+    { id: "algo", label: "Algo Indicators" },
   ];
 
   return (
@@ -88,6 +118,8 @@ export default function Dashboard() {
             onClick={() => {
               setActiveTab(tab.id);
               if (tab.id === "backtest" && !backtest) fetchBacktest();
+              if (tab.id === "tlv" && !tlvData) fetchTlv();
+              if ((tab.id === "mtf" || tab.id === "algo") && !mtfData) fetchMtf();
             }}
             className={`pb-2 text-sm font-medium ${activeTab === tab.id ? "tab-active" : "tab-inactive"}`}
           >
@@ -441,6 +473,404 @@ BUY ${Math.floor((a.currency as any).usdToConvert ?? 0)} USD.ILS IDEALPRO MKT`}
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* TLV / ILS TAB */}
+          {activeTab === "tlv" && (
+            <div className="space-y-4">
+              {tlvLoading ? (
+                <div className="text-center py-10" style={{ color: "var(--text-muted)" }}>
+                  <div className="inline-block animate-spin rounded-full h-8 w-8 border-2 border-current border-t-transparent mb-4" />
+                  <p>Fetching TLV market data...</p>
+                </div>
+              ) : !tlvData ? (
+                <div className="text-center py-10">
+                  <button onClick={fetchTlv} className="btn-primary">Load TLV Portfolio</button>
+                </div>
+              ) : tlvData.error ? (
+                <div className="card border-red-500/50 text-red-400">Error: {String(tlvData.error)}</div>
+              ) : (
+                <>
+                  {/* TLV Stats */}
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    <StatCard label="ILS Capital" value={`${fmtNum(tlvData.ilsCapital)} ILS`} />
+                    <StatCard label="ILS Allocation" value={`${tlvData.ilsAllocationPct}%`} />
+                    <StatCard label="Hedged US Exposure" value={`${tlvData.plan?.hedgedUsExposurePct?.toFixed(1)}%`} accent />
+                    <StatCard label="Local Exposure" value={`${tlvData.plan?.localExposurePct?.toFixed(1)}%`} />
+                  </div>
+
+                  {/* Exposure Breakdown */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="card">
+                      <div className="flex items-center gap-2 mb-2">
+                        <div className="w-3 h-3 rounded-full" style={{ background: "var(--accent)" }} />
+                        <span className="text-sm font-semibold">Hedged US ETFs</span>
+                      </div>
+                      <div className="text-lg font-bold">{tlvData.plan?.hedgedUsExposurePct?.toFixed(1)}%</div>
+                      <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
+                        NASDAQ/S&P hedged to ILS — no currency risk
+                      </p>
+                    </div>
+                    <div className="card">
+                      <div className="flex items-center gap-2 mb-2">
+                        <div className="w-3 h-3 rounded-full" style={{ background: "var(--green)" }} />
+                        <span className="text-sm font-semibold">Israeli Local</span>
+                      </div>
+                      <div className="text-lg font-bold">{tlvData.plan?.localExposurePct?.toFixed(1)}%</div>
+                      <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
+                        TA-35, TA-125, Israeli stocks
+                      </p>
+                    </div>
+                    <div className="card">
+                      <div className="flex items-center gap-2 mb-2">
+                        <div className="w-3 h-3 rounded-full" style={{ background: "var(--yellow)" }} />
+                        <span className="text-sm font-semibold">Israeli Bonds</span>
+                      </div>
+                      <div className="text-lg font-bold">{tlvData.plan?.bondExposurePct?.toFixed(1)}%</div>
+                      <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
+                        Government (Shahar), Corporate, CPI-linked (Galil)
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* TLV Positions Table */}
+                  <div className="card overflow-x-auto">
+                    <h3 className="text-sm font-semibold mb-3" style={{ color: "var(--accent-light)" }}>
+                      TLV Portfolio Positions (ILS)
+                    </h3>
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr>
+                          <th className="table-header pb-2">Ticker</th>
+                          <th className="table-header pb-2">Name</th>
+                          <th className="table-header pb-2">Type</th>
+                          <th className="table-header pb-2 text-right">Weight</th>
+                          <th className="table-header pb-2 text-right">Shares</th>
+                          <th className="table-header pb-2 text-right">Price (ILS)</th>
+                          <th className="table-header pb-2 text-right">Value (ILS)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {tlvData.plan?.positions && Object.entries(tlvData.plan.positions as Record<string, any>)
+                          .sort(([, a], [, b]) => (b as any).marketValueIls - (a as any).marketValueIls)
+                          .map(([ticker, pos]: [string, any]) => (
+                            <tr key={ticker} className="border-t" style={{ borderColor: "var(--border)" }}>
+                              <td className="py-2 font-mono text-xs">{ticker}</td>
+                              <td className="py-2">{pos.name}</td>
+                              <td className="py-2">
+                                <span className={
+                                  pos.assetType === "hedged_etf" ? "badge-green" :
+                                  pos.assetType === "stock" ? "badge-neutral" : "badge-neutral"
+                                }>
+                                  {pos.assetType?.replace("_", " ")}
+                                </span>
+                              </td>
+                              <td className="py-2 text-right">{(pos.actualWeight * 100).toFixed(1)}%</td>
+                              <td className="py-2 text-right">{pos.shares}</td>
+                              <td className="py-2 text-right">{pos.priceIls?.toLocaleString()}</td>
+                              <td className="py-2 text-right">{fmtNum(pos.marketValueIls)} ILS</td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* TLV Trade Orders */}
+                  {tlvData.orders?.length > 0 && (
+                    <div className="card overflow-x-auto">
+                      <h3 className="text-sm font-semibold mb-3" style={{ color: "var(--accent-light)" }}>
+                        TASE Trade Orders
+                      </h3>
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr>
+                            <th className="table-header pb-2">Action</th>
+                            <th className="table-header pb-2">Name</th>
+                            <th className="table-header pb-2 text-right">Shares</th>
+                            <th className="table-header pb-2 text-right">Price (ILS)</th>
+                            <th className="table-header pb-2 text-right">Notional (ILS)</th>
+                            <th className="table-header pb-2 text-right">Commission</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(tlvData.orders as any[]).map((o: any, i: number) => (
+                            <tr key={i} className="border-t" style={{ borderColor: "var(--border)" }}>
+                              <td className="py-2"><span className="badge-green">{o.action}</span></td>
+                              <td className="py-2">{o.name}</td>
+                              <td className="py-2 text-right">{o.shares}</td>
+                              <td className="py-2 text-right">{o.priceIls?.toLocaleString()}</td>
+                              <td className="py-2 text-right">{fmtNum(o.notionalIls)} ILS</td>
+                              <td className="py-2 text-right">{o.commissionIls?.toFixed(2)} ILS</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* TLV Signals */}
+                  {tlvData.signals?.length > 0 && (
+                    <div className="card overflow-x-auto">
+                      <h3 className="text-sm font-semibold mb-3" style={{ color: "var(--accent-light)" }}>
+                        TLV Technical Signals
+                      </h3>
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr>
+                            <th className="table-header pb-2">Ticker</th>
+                            <th className="table-header pb-2">Trend</th>
+                            <th className="table-header pb-2 text-right">Score</th>
+                            <th className="table-header pb-2 text-right">RSI</th>
+                            <th className="table-header pb-2 text-right">Stoch K</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(tlvData.signals as any[]).map((s: any) => (
+                            <tr key={s.ticker} className="border-t" style={{ borderColor: "var(--border)" }}>
+                              <td className="py-2 font-medium">{s.ticker}</td>
+                              <td className="py-2">
+                                <span className={s.trend === "bullish" ? "badge-green" : s.trend === "bearish" ? "badge-red" : "badge-neutral"}>
+                                  {s.trend}
+                                </span>
+                              </td>
+                              <td className={`py-2 text-right ${s.signalScore > 0 ? "text-green-400" : s.signalScore < 0 ? "text-red-400" : ""}`}>
+                                {s.signalScore > 0 ? "+" : ""}{s.signalScore?.toFixed(3)}
+                              </td>
+                              <td className="py-2 text-right">{s.rsi?.toFixed(1)}</td>
+                              <td className="py-2 text-right">{s.stochK?.toFixed(1)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* MULTI-TIMEFRAME TAB */}
+          {activeTab === "mtf" && (
+            <div className="space-y-4">
+              {mtfLoading ? (
+                <div className="text-center py-10" style={{ color: "var(--text-muted)" }}>
+                  <div className="inline-block animate-spin rounded-full h-8 w-8 border-2 border-current border-t-transparent mb-4" />
+                  <p>Running multi-timeframe analysis with backtesting...</p>
+                </div>
+              ) : !mtfData ? (
+                <div className="text-center py-10">
+                  <button onClick={fetchMtf} className="btn-primary">Run Multi-Timeframe Analysis</button>
+                </div>
+              ) : mtfData.error ? (
+                <div className="card border-red-500/50 text-red-400">Error: {String(mtfData.error)}</div>
+              ) : (
+                <>
+                  <div className="card">
+                    <h3 className="text-sm font-semibold mb-1" style={{ color: "var(--accent-light)" }}>
+                      Multi-Timeframe Signals
+                    </h3>
+                    <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>
+                      Composite of daily, weekly, and monthly trend analysis. {mtfData.dataPoints} data points, {mtfData.period?.start} to {mtfData.period?.end}.
+                    </p>
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr>
+                          <th className="table-header pb-2">Ticker</th>
+                          <th className="table-header pb-2">Daily</th>
+                          <th className="table-header pb-2 text-right">D Score</th>
+                          <th className="table-header pb-2">Weekly</th>
+                          <th className="table-header pb-2 text-right">W Score</th>
+                          <th className="table-header pb-2">Monthly</th>
+                          <th className="table-header pb-2 text-right">M Score</th>
+                          <th className="table-header pb-2 text-right">Composite</th>
+                          <th className="table-header pb-2">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(mtfData.multiTimeframeSignals as any[])?.map((s: any) => (
+                          <tr key={s.ticker} className="border-t" style={{ borderColor: "var(--border)" }}>
+                            <td className="py-2 font-medium">{s.ticker}</td>
+                            <td className="py-2">
+                              <span className={s.daily?.trend === "bullish" ? "badge-green" : s.daily?.trend === "bearish" ? "badge-red" : "badge-neutral"}>
+                                {s.daily?.trend}
+                              </span>
+                            </td>
+                            <td className="py-2 text-right">{s.daily?.score?.toFixed(3)}</td>
+                            <td className="py-2">
+                              <span className={s.weekly?.trend === "bullish" ? "badge-green" : s.weekly?.trend === "bearish" ? "badge-red" : "badge-neutral"}>
+                                {s.weekly?.trend}
+                              </span>
+                            </td>
+                            <td className="py-2 text-right">{s.weekly?.score?.toFixed(3)}</td>
+                            <td className="py-2">
+                              <span className={s.monthly?.trend === "bullish" ? "badge-green" : s.monthly?.trend === "bearish" ? "badge-red" : "badge-neutral"}>
+                                {s.monthly?.trend}
+                              </span>
+                            </td>
+                            <td className="py-2 text-right">{s.monthly?.score?.toFixed(3)}</td>
+                            <td className={`py-2 text-right font-bold ${s.composite > 0 ? "text-green-400" : s.composite < 0 ? "text-red-400" : ""}`}>
+                              {s.composite > 0 ? "+" : ""}{s.composite?.toFixed(3)}
+                            </td>
+                            <td className="py-2">
+                              <span className={
+                                s.recommendation === "strong_buy" ? "badge-green" :
+                                s.recommendation === "buy" ? "badge-green" :
+                                s.recommendation === "sell" ? "badge-red" :
+                                s.recommendation === "strong_sell" ? "badge-red" : "badge-neutral"
+                              }>
+                                {s.recommendation?.replace("_", " ").toUpperCase()}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Timeframe Backtests */}
+                  <div className="card">
+                    <h3 className="text-sm font-semibold mb-1" style={{ color: "var(--accent-light)" }}>
+                      Backtest by Timeframe — Investment Policy Evaluation
+                    </h3>
+                    <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>
+                      Walk-forward backtest of each risk tier across different holding periods.
+                      Best/worst tier selection based on risk-adjusted returns (Sharpe ratio).
+                    </p>
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr>
+                          <th className="table-header pb-2">Timeframe</th>
+                          <th className="table-header pb-2 text-right">Return</th>
+                          <th className="table-header pb-2 text-right">Vol</th>
+                          <th className="table-header pb-2 text-right">Sharpe</th>
+                          <th className="table-header pb-2 text-right">Sortino</th>
+                          <th className="table-header pb-2 text-right">Max DD</th>
+                          <th className="table-header pb-2">Best Tier</th>
+                          <th className="table-header pb-2">Worst Tier</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(mtfData.timeframeBacktests as any[])?.map((tf: any) => (
+                          <tr key={tf.timeframe} className="border-t" style={{ borderColor: "var(--border)" }}>
+                            <td className="py-2 font-medium">{tf.timeframe}</td>
+                            <td className={`py-2 text-right ${tf.metrics?.annualReturnPct >= 0 ? "text-green-400" : "text-red-400"}`}>
+                              {tf.metrics?.annualReturnPct?.toFixed(1)}%
+                            </td>
+                            <td className="py-2 text-right">{tf.metrics?.annualVolPct?.toFixed(1)}%</td>
+                            <td className="py-2 text-right">{tf.metrics?.sharpeRatio?.toFixed(2)}</td>
+                            <td className="py-2 text-right">{tf.metrics?.sortinoRatio?.toFixed(2)}</td>
+                            <td className="py-2 text-right text-red-400">{tf.metrics?.maxDrawdownPct?.toFixed(1)}%</td>
+                            <td className="py-2"><span className="badge-green">{tf.bestTier}</span></td>
+                            <td className="py-2"><span className="badge-red">{tf.worstTier}</span></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* ALGO INDICATORS TAB */}
+          {activeTab === "algo" && (
+            <div className="space-y-4">
+              {mtfLoading ? (
+                <div className="text-center py-10" style={{ color: "var(--text-muted)" }}>
+                  <div className="inline-block animate-spin rounded-full h-8 w-8 border-2 border-current border-t-transparent mb-4" />
+                  <p>Computing algo indicators...</p>
+                </div>
+              ) : !mtfData?.algoIndicators ? (
+                <div className="text-center py-10">
+                  <button onClick={fetchMtf} className="btn-primary">Load Algo Indicators</button>
+                </div>
+              ) : (
+                <>
+                  <div className="card">
+                    <h3 className="text-sm font-semibold mb-1" style={{ color: "var(--accent-light)" }}>
+                      Advanced Algo Trading Indicators
+                    </h3>
+                    <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>
+                      Equivalent to ydata-profiling / TA-Lib / pandas-ta outputs. ATR, ADX, Williams %R, CCI, Ichimoku Cloud, Bollinger Bands, realized volatility.
+                    </p>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr>
+                            <th className="table-header pb-2">Ticker</th>
+                            <th className="table-header pb-2 text-right">ATR(14)</th>
+                            <th className="table-header pb-2 text-right">ADX(14)</th>
+                            <th className="table-header pb-2 text-right">W%R(14)</th>
+                            <th className="table-header pb-2 text-right">CCI(20)</th>
+                            <th className="table-header pb-2">Ichimoku</th>
+                            <th className="table-header pb-2 text-right">BB %B</th>
+                            <th className="table-header pb-2 text-right">Vol(20d)</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(mtfData.algoIndicators as any[])?.map((ind: any) => (
+                            <tr key={ind.ticker} className="border-t" style={{ borderColor: "var(--border)" }}>
+                              <td className="py-2 font-medium">{ind.ticker}</td>
+                              <td className="py-2 text-right">{ind.atr14?.toFixed(2)}</td>
+                              <td className={`py-2 text-right ${ind.adx14 > 25 ? "text-green-400" : ind.adx14 < 15 ? "text-red-400" : ""}`}>
+                                {ind.adx14?.toFixed(1)}
+                              </td>
+                              <td className={`py-2 text-right ${ind.williamsR > -20 ? "text-red-400" : ind.williamsR < -80 ? "text-green-400" : ""}`}>
+                                {ind.williamsR?.toFixed(1)}
+                              </td>
+                              <td className={`py-2 text-right ${ind.cci20 > 100 ? "text-red-400" : ind.cci20 < -100 ? "text-green-400" : ""}`}>
+                                {ind.cci20?.toFixed(1)}
+                              </td>
+                              <td className="py-2">
+                                <span className={
+                                  ind.ichimoku?.signal === "bullish" ? "badge-green" :
+                                  ind.ichimoku?.signal === "bearish" ? "badge-red" : "badge-neutral"
+                                }>
+                                  {ind.ichimoku?.signal}
+                                </span>
+                              </td>
+                              <td className={`py-2 text-right ${ind.bollingerBands?.percentB > 0.8 ? "text-red-400" : ind.bollingerBands?.percentB < 0.2 ? "text-green-400" : ""}`}>
+                                {(ind.bollingerBands?.percentB * 100)?.toFixed(1)}%
+                              </td>
+                              <td className="py-2 text-right">{ind.volatility20d?.toFixed(1)}%</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="mt-3 text-xs space-y-1" style={{ color: "var(--text-muted)" }}>
+                      <p>ADX &gt;25 = strong trend (green), &lt;15 = weak/range-bound (red).</p>
+                      <p>Williams %R: &gt;-20 = overbought (red), &lt;-80 = oversold (green).</p>
+                      <p>CCI: &gt;100 = overbought (red), &lt;-100 = oversold (green).</p>
+                      <p>BB %B: &gt;80% near upper band (red), &lt;20% near lower band (green).</p>
+                    </div>
+                  </div>
+
+                  {/* Ichimoku Details */}
+                  <div className="card">
+                    <h3 className="text-sm font-semibold mb-3" style={{ color: "var(--accent-light)" }}>
+                      Ichimoku Cloud Details
+                    </h3>
+                    <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                      {(mtfData.algoIndicators as any[])?.map((ind: any) => (
+                        <div key={ind.ticker} className="text-center p-2 rounded" style={{ background: "var(--bg)" }}>
+                          <div className="text-xs font-bold">{ind.ticker}</div>
+                          <div className={`text-sm font-semibold ${
+                            ind.ichimoku?.signal === "bullish" ? "text-green-400" :
+                            ind.ichimoku?.signal === "bearish" ? "text-red-400" : ""
+                          }`}>
+                            {ind.ichimoku?.signal?.toUpperCase()}
+                          </div>
+                          <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                            T: {ind.ichimoku?.tenkan?.toFixed(1)} K: {ind.ichimoku?.kijun?.toFixed(1)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </>

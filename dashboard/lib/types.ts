@@ -91,3 +91,54 @@ export interface DailyAnalysis {
 export type RiskTier = "conservative" | "moderate" | "aggressive";
 
 export type Timeframe = "day" | "week" | "month" | "year";
+
+export interface AlgoIndicators {
+  ticker: string;
+  atr14: number;
+  adx14: number;
+  williamsR: number;
+  cci20: number;
+  obv: number;
+  ichimoku: { tenkan: number; kijun: number; signal: "bullish" | "bearish" | "neutral" };
+  bollingerBands: { upper: number; middle: number; lower: number; percentB: number };
+  volatility20d: number;
+}
+
+export interface MultiTimeframeSignal {
+  ticker: string;
+  daily: { trend: string; score: number };
+  weekly: { trend: string; score: number };
+  monthly: { trend: string; score: number };
+  composite: number;
+  recommendation: "strong_buy" | "buy" | "hold" | "sell" | "strong_sell";
+}
+
+export interface TimeframeBacktest {
+  timeframe: string;
+  lookbackDays: number;
+  metrics: BacktestMetrics;
+  bestTier: string;
+  worstTier: string;
+}
+
+export interface TlvPosition {
+  ticker: string;
+  name: string;
+  market: "TASE";
+  currency: "ILS";
+  assetType: "hedged_etf" | "index_etf" | "stock" | "bond_etf" | "sector_etf";
+  shares: number;
+  priceIls: number;
+  marketValueIls: number;
+  targetWeight: number;
+  actualWeight: number;
+}
+
+export interface TlvPortfolioPlan {
+  riskTier: string;
+  totalCapitalIls: number;
+  positions: Record<string, TlvPosition>;
+  hedgedUsExposurePct: number;
+  localExposurePct: number;
+  bondExposurePct: number;
+}
