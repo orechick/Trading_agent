@@ -6,6 +6,19 @@ import { getTradingViewChartUrl, getGoogleFinanceUrl } from "@/lib/data-sources"
 
 type D = Record<string, any> | null;
 
+interface AssetDetail {
+  ticker: string;
+  price: number;
+  changePct: number;
+  volume: number;
+  high52: number | null;
+  low52: number | null;
+  avg50: number | null;
+  avg200: number | null;
+  signal: { trend: string; momentum: string; signalScore: number; rsi: number; macdHistogram: number; stochK: number } | null;
+  sparkline: number[];
+}
+
 export default function Dashboard() {
   const [tier, setTier] = useState<RiskTier>("moderate");
   const [tab, setTab] = useState("markets");
@@ -17,6 +30,7 @@ export default function Dashboard() {
   const [loading, setLoading] = useState<Record<string, boolean>>({});
   const [chartTicker, setChartTicker] = useState<string | null>(null);
   const [chartMarket, setChartMarket] = useState("us");
+  const [assetDetail, setAssetDetail] = useState<AssetDetail | null>(null);
   const [screenerFilter, setScreenerFilter] = useState("all");
   const [portfolio, setPortfolio] = useState<D>(null);
   const [addForm, setAddForm] = useState({ ticker: "", shares: "", cost: "", market: "US" });
@@ -66,8 +80,19 @@ export default function Dashboard() {
   const a = analysis as Record<string, any>;
   const isLoading = (k: string) => loading[k] ?? false;
 
-  const openChart = (ticker: string, market = "us") => { setChartTicker(ticker); setChartMarket(market); };
-  const closeChart = () => setChartTicker(null);
+  const openChart = async (ticker: string, market = "us") => {
+    setChartTicker(ticker);
+    setChartMarket(market);
+    setAssetDetail(null);
+    setLoading((p) => ({ ...p, assetDetail: true }));
+    try {
+      const r = await fetch(`/api/asset-detail?ticker=${encodeURIComponent(ticker)}`);
+      const d = await r.json();
+      if (!d.error) setAssetDetail(d);
+    } catch { /* ignore */ }
+    setLoading((p) => ({ ...p, assetDetail: false }));
+  };
+  const closeChart = () => { setChartTicker(null); setAssetDetail(null); };
 
   const tabs = [
     { id: "markets", label: "Markets" },
@@ -92,7 +117,7 @@ export default function Dashboard() {
         </div>
         <div className="flex gap-1 ml-auto">
           {tabs.map((t) => (
-            <button key={t.id} onClick={() => setTab(t.id)}
+            <button key={t.id} onClick={() => { setTab(t.id); closeChart(); }}
               className={tab === t.id ? "tab-pill-active" : "tab-pill"}>
               {t.label}
             </button>
@@ -100,28 +125,101 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* ── TradingView Chart Modal ── */}
+      {/* ── Inline Asset Detail Panel (Google Finance style + TradingView chart) ── */}
       {chartTicker && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(0,0,0,0.8)" }} onClick={closeChart}>
-          <div className="w-full max-w-5xl rounded-xl overflow-hidden" style={{ background: "var(--bg-card)", border: "1px solid var(--border)", height: "70vh" }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between px-4 py-2 border-b" style={{ borderColor: "var(--border)" }}>
+        <div className="space-y-3 fade-in">
+          {/* Header */}
+          <div className="card !p-3">
+            <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <span className="text-sm font-bold">{chartTicker}</span>
-                <a href={getGoogleFinanceUrl(chartTicker, chartMarket)} target="_blank" rel="noopener noreferrer"
-                  className="text-[10px] px-2 py-0.5 rounded bg-blue-500/15 text-blue-400 hover:bg-blue-500/25 transition-colors">
-                  Google Finance
-                </a>
-                <span className="text-[10px] px-2 py-0.5 rounded bg-[var(--accent)]/15 text-[var(--accent-light)]">TradingView</span>
+                <span className="text-lg font-bold">{chartTicker}</span>
+                {assetDetail && (
+                  <>
+                    <span className="text-lg mono font-bold">${assetDetail.price?.toFixed(2)}</span>
+                    <span className={`text-sm mono font-bold px-2 py-0.5 rounded ${assetDetail.changePct >= 0 ? "bg-emerald-500/15 text-emerald-400" : "bg-rose-500/15 text-rose-400"}`}>
+                      {assetDetail.changePct >= 0 ? "+" : ""}{assetDetail.changePct?.toFixed(2)}%
+                    </span>
+                  </>
+                )}
+                {isLoading("assetDetail") && <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>Loading...</span>}
               </div>
-              <button onClick={closeChart} className="text-[var(--text-muted)] hover:text-white text-lg leading-none">&times;</button>
+              <div className="flex items-center gap-2">
+                <a href={getGoogleFinanceUrl(chartTicker, chartMarket)} target="_blank" rel="noopener noreferrer"
+                  className="text-[10px] px-2 py-1 rounded bg-blue-500/15 text-blue-400 hover:bg-blue-500/25 transition-colors">
+                  Research on Google Finance
+                </a>
+                <button onClick={closeChart} className="text-[var(--text-muted)] hover:text-white text-lg leading-none px-1">&times;</button>
+              </div>
             </div>
-            <iframe src={getTradingViewChartUrl(chartTicker, chartMarket)} className="w-full" style={{ height: "calc(100% - 40px)", border: "none" }} />
+          </div>
+
+          {/* Two-column: Chart + Detail */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            {/* TradingView Chart (2/3) */}
+            <div className="lg:col-span-2 card !p-0 overflow-hidden" style={{ height: "420px" }}>
+              <iframe src={getTradingViewChartUrl(chartTicker, chartMarket)} className="w-full h-full" style={{ border: "none" }} />
+            </div>
+
+            {/* Asset Detail Panel (1/3) */}
+            <div className="space-y-3">
+              {assetDetail && (
+                <>
+                  {/* Sparkline */}
+                  {assetDetail.sparkline?.length > 1 && (
+                    <div className="card !p-3">
+                      <div className="text-[9px] font-semibold uppercase tracking-widest mb-1.5" style={{ color: "var(--text-muted)" }}>30-Day Trend</div>
+                      <Sparkline data={assetDetail.sparkline} />
+                    </div>
+                  )}
+
+                  {/* Key Stats */}
+                  <div className="card !p-3">
+                    <div className="text-[9px] font-semibold uppercase tracking-widest mb-2" style={{ color: "var(--text-muted)" }}>Key Stats</div>
+                    <div className="space-y-1.5 text-[11px]">
+                      <KV label="Volume" value={assetDetail.volume ? fmtVol(assetDetail.volume) : "—"} />
+                      <KV label="52W High" value={assetDetail.high52 ? `$${assetDetail.high52.toFixed(2)}` : "—"} />
+                      <KV label="52W Low" value={assetDetail.low52 ? `$${assetDetail.low52.toFixed(2)}` : "—"} />
+                      {assetDetail.high52 && assetDetail.low52 && (
+                        <div className="pt-1">
+                          <RangeBar low={assetDetail.low52} high={assetDetail.high52} current={assetDetail.price} />
+                        </div>
+                      )}
+                      <KV label="SMA 50" value={assetDetail.avg50 ? `$${assetDetail.avg50.toFixed(2)}` : "—"} />
+                      <KV label="SMA 200" value={assetDetail.avg200 ? `$${assetDetail.avg200.toFixed(2)}` : "—"} />
+                    </div>
+                  </div>
+
+                  {/* Signal */}
+                  {assetDetail.signal && (
+                    <div className="card !p-3">
+                      <div className="text-[9px] font-semibold uppercase tracking-widest mb-2" style={{ color: "var(--text-muted)" }}>Signals</div>
+                      <div className="space-y-1.5 text-[11px]">
+                        <div className="flex justify-between items-center">
+                          <span style={{ color: "var(--text-muted)" }}>Trend</span>
+                          <Badge trend={assetDetail.signal.trend} />
+                        </div>
+                        <KV label="RSI" value={assetDetail.signal.rsi?.toFixed(1)} />
+                        <KV label="MACD" value={assetDetail.signal.macdHistogram?.toFixed(4)} />
+                        <KV label="Stoch K" value={assetDetail.signal.stochK?.toFixed(1)} />
+                        <div className="flex justify-between items-center pt-1">
+                          <span style={{ color: "var(--text-muted)" }}>Score</span>
+                          <span className={`mono font-bold ${assetDetail.signal.signalScore > 0 ? "text-emerald-400" : assetDetail.signal.signalScore < 0 ? "text-rose-400" : ""}`}>
+                            {assetDetail.signal.signalScore > 0 ? "+" : ""}{assetDetail.signal.signalScore.toFixed(3)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+              {isLoading("assetDetail") && <Loader text="Loading asset data..." />}
+            </div>
           </div>
         </div>
       )}
 
       {/* ═══════════ MARKETS TAB ═══════════ */}
-      {tab === "markets" && (
+      {tab === "markets" && !chartTicker && (
         <div className="space-y-4 fade-in">
           {isLoading("analysis") ? <Loader text="Loading market data..." /> : !a ? (
             <Loader text="Loading market data..." />
@@ -135,7 +233,7 @@ export default function Dashboard() {
                 <Stat label="Positions" value={`${Object.keys(a.portfolio?.positions ?? {}).filter((k: string) => k !== "CASH").length}`} sub={`${(a.orders ?? []).length} orders`} />
               </div>
 
-              {/* Ticker Tape — click to open TradingView chart */}
+              {/* Ticker Tape */}
               <div className="card !p-2.5">
                 <div className="flex gap-5 overflow-x-auto scrollbar-hide">
                   {a.quotes && Object.entries(a.quotes as Record<string, any>).slice(0, 15).map(([t, q]) => {
@@ -153,7 +251,7 @@ export default function Dashboard() {
                 </div>
               </div>
 
-              {/* Asset Grid — click any to chart */}
+              {/* Asset Grid */}
               <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-2">
                 {a.quotes && Object.entries(a.quotes as Record<string, any>).map(([t, q]) => {
                   const pct = (q as any).changePct ?? 0;
@@ -171,7 +269,7 @@ export default function Dashboard() {
                           {sig.trend?.toUpperCase()}
                         </div>
                       )}
-                      <div className="text-[8px] mt-0.5 opacity-0 group-hover:opacity-100 transition-opacity text-[var(--accent-light)]">click to chart</div>
+                      <div className="text-[8px] mt-0.5 opacity-0 group-hover:opacity-100 transition-opacity text-[var(--accent-light)]">click to view</div>
                     </button>
                   );
                 })}
@@ -238,9 +336,8 @@ export default function Dashboard() {
       )}
 
       {/* ═══════════ PORTFOLIO TAB ═══════════ */}
-      {tab === "portfolio" && (
+      {tab === "portfolio" && !chartTicker && (
         <div className="space-y-4 fade-in">
-          {/* IBKR Allocation (from analysis) */}
           {a?.portfolio && (
             <div className="card">
               <h3 className="text-xs font-bold mb-3">IBKR Allocation</h3>
@@ -259,7 +356,6 @@ export default function Dashboard() {
             </div>
           )}
 
-          {/* Virtual Portfolio */}
           <div className="card">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-xs font-bold">Virtual Portfolio</h3>
@@ -284,14 +380,12 @@ export default function Dashboard() {
 
             {portfolio && (
               <>
-                {/* Summary */}
                 <div className="grid grid-cols-3 gap-3 mb-3">
                   <Stat label="Value" value={`$${fmt(portfolio.totalValue)}`} />
                   <Stat label="P&L" value={`${portfolio.totalPnl >= 0 ? "+" : ""}$${fmt(Math.abs(portfolio.totalPnl))}`} accent={portfolio.totalPnl >= 0} />
                   <Stat label="Positions" value={`${portfolio.positions?.length ?? 0}`} />
                 </div>
 
-                {/* Add Form */}
                 <div className="flex gap-1.5 flex-wrap mb-3">
                   <input value={addForm.ticker} onChange={(e) => setAddForm({ ...addForm, ticker: e.target.value })} placeholder="Ticker"
                     className="bg-white/5 border rounded px-2 py-1 text-[11px] font-bold w-20" style={{ borderColor: "var(--border)" }} />
@@ -312,7 +406,6 @@ export default function Dashboard() {
                   }} className="btn-primary !text-[10px] !px-2 !py-1">Add</button>
                 </div>
 
-                {/* Positions */}
                 {portfolio.positions?.length > 0 && (
                   <div className="space-y-1">
                     {portfolio.positions.map((p: any) => (
@@ -341,9 +434,8 @@ export default function Dashboard() {
       )}
 
       {/* ═══════════ ISRAEL TAB (auto-fetches) ═══════════ */}
-      {tab === "israel" && (
+      {tab === "israel" && !chartTicker && (
         <div className="space-y-4 fade-in">
-          {/* Filter Bar */}
           <div className="flex gap-1.5 flex-wrap">
             {["all", "etf", "stock", "bond", "bullish", "bearish", "oversold", "overbought"].map((f) => (
               <button key={f} onClick={() => setScreenerFilter(f)}
@@ -363,7 +455,6 @@ export default function Dashboard() {
                 <Stat label="Avg Score" value={screener.summary?.avgScore?.toFixed(3) ?? "0"} accent />
               </div>
 
-              {/* Asset Grid — click to chart */}
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
                 {(screener.results as any[])?.map((r: any) => (
                   <button key={r.ticker} onClick={() => openChart(r.ticker, "il")}
@@ -388,7 +479,7 @@ export default function Dashboard() {
                         Score: {r.signalScore?.toFixed(3)}
                       </span>
                     </div>
-                    <div className="text-[8px] mt-1 opacity-0 group-hover:opacity-100 transition-opacity text-[var(--accent-light)]">click to chart</div>
+                    <div className="text-[8px] mt-1 opacity-0 group-hover:opacity-100 transition-opacity text-[var(--accent-light)]">click to view</div>
                   </button>
                 ))}
               </div>
@@ -398,9 +489,8 @@ export default function Dashboard() {
       )}
 
       {/* ═══════════ ANALYSIS TAB ═══════════ */}
-      {tab === "analysis" && (
+      {tab === "analysis" && !chartTicker && (
         <div className="space-y-4 fade-in">
-          {/* Backtest */}
           {isLoading("backtest") ? <Loader text="Running backtest..." /> : backtest?.error ? <Err msg={backtest.error} /> : backtest && (
             <div className="card">
               <h3 className="text-xs font-bold mb-1">5-Year Backtest</h3>
@@ -422,7 +512,6 @@ export default function Dashboard() {
             </div>
           )}
 
-          {/* Multi-TF + Algo */}
           {isLoading("mtf") ? <Loader text="Multi-timeframe analysis..." /> : mtf?.error ? <Err msg={mtf.error} /> : mtf && (
             <>
               <div className="card">
@@ -445,7 +534,6 @@ export default function Dashboard() {
                 </div>
               </div>
 
-              {/* Algo Indicators */}
               {mtf.algoIndicators && (
                 <div className="card">
                   <h3 className="text-xs font-bold mb-2">Algo Indicators</h3>
@@ -469,11 +557,10 @@ export default function Dashboard() {
       )}
 
       {/* ═══════════ RESEARCH & ALGO TAB ═══════════ */}
-      {tab === "research" && (
+      {tab === "research" && !chartTicker && (
         <div className="space-y-4 fade-in">
           {isLoading("research") ? <Loader text="Running research algo pipeline..." /> : !research ? <Loader text="Loading..." /> : research.error ? <Err msg={research.error} /> : (
             <>
-              {/* Regime Detection */}
               <div className="card">
                 <div className="flex items-center gap-3 mb-3">
                   <h3 className="text-xs font-bold">Market Regime</h3>
@@ -485,7 +572,6 @@ export default function Dashboard() {
                 </div>
               </div>
 
-              {/* Strategy Cards from Papers */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {(research.strategies as any[])?.map((s: any) => (
                   <div key={s.id} className="card">
@@ -505,7 +591,6 @@ export default function Dashboard() {
                         </div>
                       ))}
                     </div>
-                    {/* Signals from this strategy */}
                     <div className="mt-2 pt-2 border-t space-y-0.5" style={{ borderColor: "var(--border)" }}>
                       {(s.signals as any[])?.slice(0, 5).map((sig: any) => (
                         <div key={sig.ticker} className="flex items-center justify-between text-[10px]">
@@ -521,7 +606,6 @@ export default function Dashboard() {
                 ))}
               </div>
 
-              {/* Recommended Portfolio from Algo */}
               {research.recommendedPortfolio?.length > 0 && (
                 <div className="card">
                   <h3 className="text-xs font-bold mb-2">Algo-Recommended Portfolio</h3>
@@ -541,7 +625,6 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {/* Paper Sources */}
               <div className="card">
                 <h3 className="text-xs font-bold mb-2">Research Sources</h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -572,6 +655,36 @@ export default function Dashboard() {
 }
 
 /* ── Shared Components ── */
+
+function Sparkline({ data }: { data: number[] }) {
+  const min = Math.min(...data);
+  const max = Math.max(...data);
+  const range = max - min || 1;
+  const h = 48;
+  const w = 200;
+  const points = data.map((v, i) => `${(i / (data.length - 1)) * w},${h - ((v - min) / range) * h}`).join(" ");
+  const up = data[data.length - 1] >= data[0];
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full" style={{ height: "48px" }}>
+      <polyline points={points} fill="none" stroke={up ? "#34d399" : "#fb7185"} strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function RangeBar({ low, high, current }: { low: number; high: number; current: number }) {
+  const pct = Math.min(100, Math.max(0, ((current - low) / (high - low)) * 100));
+  return (
+    <div>
+      <div className="flex justify-between text-[9px] mono mb-0.5" style={{ color: "var(--text-muted)" }}>
+        <span>${low.toFixed(2)}</span>
+        <span>${high.toFixed(2)}</span>
+      </div>
+      <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "rgba(255,255,255,0.08)" }}>
+        <div className="h-full rounded-full" style={{ width: `${pct}%`, background: "linear-gradient(90deg, var(--accent), #6366f1)" }} />
+      </div>
+    </div>
+  );
+}
 
 function Stat({ label, value, sub, accent }: { label: string; value: string; sub?: string; accent?: boolean }) {
   return (
@@ -615,4 +728,11 @@ function Err({ msg }: { msg: string }) {
 function fmt(n: number): string {
   if (n == null || isNaN(n)) return "0";
   return n.toLocaleString("en-US", { maximumFractionDigits: 0 });
+}
+
+function fmtVol(n: number): string {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(0)}K`;
+  return String(n);
 }
