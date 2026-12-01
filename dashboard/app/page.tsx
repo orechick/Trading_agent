@@ -57,7 +57,7 @@ export default function Dashboard() {
   useEffect(() => {
     if (tab === "markets") load("analysis", `/api/analysis?tier=${tier}`, setAnalysis);
     if (tab === "israel") load("screener", `/api/il-screener?filter=${screenerFilter}&sort=score`, setScreener);
-    if (tab === "research") load("research", "/api/research-algo", setResearch);
+    if (tab === "research") load("research", "/api/algo-compare", setResearch);
     if (tab === "analysis") {
       load("backtest", "/api/backtest", setBacktest);
       load("mtf", "/api/multi-timeframe", setMtf);
@@ -559,46 +559,115 @@ export default function Dashboard() {
       {/* ═══════════ RESEARCH & ALGO TAB ═══════════ */}
       {tab === "research" && !chartTicker && (
         <div className="space-y-4 fade-in">
-          {isLoading("research") ? <Loader text="Running research algo pipeline..." /> : !research ? <Loader text="Loading..." /> : research.error ? <Err msg={research.error} /> : (
+          {isLoading("research") ? <Loader text="Running 4 algo strategies across 15 assets..." /> : !research ? <Loader text="Loading..." /> : research.error ? <Err msg={research.error} /> : (
             <>
-              <div className="card">
-                <div className="flex items-center gap-3 mb-3">
-                  <h3 className="text-xs font-bold">Market Regime</h3>
-                  <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${
-                    research.regime === "bull" ? "bg-emerald-500/15 text-emerald-400" :
-                    research.regime === "bear" ? "bg-rose-500/15 text-rose-400" : "bg-amber-500/15 text-amber-400"
-                  }`}>{research.regime?.toUpperCase()}</span>
-                  <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>{research.papers} papers analyzed</span>
+              {/* Regime + Risk Header */}
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                <div className="card !p-2.5">
+                  <div className="text-[9px] font-semibold uppercase tracking-widest" style={{ color: "var(--text-muted)" }}>Regime</div>
+                  <div className={`text-sm font-bold mt-0.5 ${
+                    research.regime === "bull" ? "text-emerald-400" :
+                    research.regime === "bear" ? "text-rose-400" :
+                    research.regime === "crisis" ? "text-red-500" : "text-amber-400"
+                  }`}>{research.regime?.toUpperCase()}</div>
+                  <div className="text-[9px]" style={{ color: "var(--text-muted)" }}>{((research.regimeConfidence ?? 0) * 100).toFixed(0)}% confidence</div>
+                </div>
+                <div className="card !p-2.5">
+                  <div className="text-[9px] font-semibold uppercase tracking-widest" style={{ color: "var(--text-muted)" }}>VIX Proxy</div>
+                  <div className={`text-sm font-bold mt-0.5 ${(research.vixProxy ?? 0) > 25 ? "text-rose-400" : (research.vixProxy ?? 0) > 18 ? "text-amber-400" : "text-emerald-400"}`}>
+                    {(research.vixProxy ?? 0).toFixed(1)}
+                  </div>
+                </div>
+                <div className="card !p-2.5">
+                  <div className="text-[9px] font-semibold uppercase tracking-widest" style={{ color: "var(--text-muted)" }}>Beta to SPY</div>
+                  <div className="text-sm font-bold mt-0.5">{research.riskMetrics?.betaToSPY?.toFixed(2) ?? "—"}</div>
+                </div>
+                <div className="card !p-2.5">
+                  <div className="text-[9px] font-semibold uppercase tracking-widest" style={{ color: "var(--text-muted)" }}>Diversification</div>
+                  <div className="text-sm font-bold mt-0.5" style={{ color: "var(--accent-light)" }}>{((research.riskMetrics?.diversificationScore ?? 0) * 100).toFixed(0)}%</div>
+                </div>
+                <div className="card !p-2.5">
+                  <div className="text-[9px] font-semibold uppercase tracking-widest" style={{ color: "var(--text-muted)" }}>Papers</div>
+                  <div className="text-sm font-bold mt-0.5">{research.papers}</div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {/* Strategy Comparison Table */}
+              <div className="card">
+                <h3 className="text-xs font-bold mb-3">Strategy Comparison</h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-[11px]">
+                    <thead>
+                      <tr className="border-b" style={{ borderColor: "var(--border)" }}>
+                        <th className="text-left py-1.5 font-semibold" style={{ color: "var(--text-muted)" }}>Strategy</th>
+                        <th className="text-right py-1.5 font-semibold" style={{ color: "var(--text-muted)" }}>Sharpe</th>
+                        <th className="text-right py-1.5 font-semibold" style={{ color: "var(--text-muted)" }}>Sortino</th>
+                        <th className="text-right py-1.5 font-semibold" style={{ color: "var(--text-muted)" }}>Win%</th>
+                        <th className="text-right py-1.5 font-semibold" style={{ color: "var(--text-muted)" }}>MaxDD</th>
+                        <th className="text-right py-1.5 font-semibold" style={{ color: "var(--text-muted)" }}>Eq%</th>
+                        <th className="text-right py-1.5 font-semibold" style={{ color: "var(--text-muted)" }}>Bond%</th>
+                        <th className="text-right py-1.5 font-semibold" style={{ color: "var(--text-muted)" }}>Real%</th>
+                        <th className="text-right py-1.5 font-semibold" style={{ color: "var(--text-muted)" }}>Turnover</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(research.strategies as any[])?.map((s: any) => (
+                        <tr key={s.id} className="border-b hover:bg-white/[0.02]" style={{ borderColor: "rgba(255,255,255,0.04)" }}>
+                          <td className="py-1.5">
+                            <div className="font-bold">{s.name}</div>
+                            <div className="text-[9px]" style={{ color: "var(--text-muted)" }}>{s.source}</div>
+                          </td>
+                          <td className={`text-right mono font-bold ${s.backtest.sharpe > 0 ? "text-emerald-400" : "text-rose-400"}`}>{s.backtest.sharpe.toFixed(2)}</td>
+                          <td className={`text-right mono font-bold ${s.backtest.sortino > 0 ? "text-emerald-400" : "text-rose-400"}`}>{s.backtest.sortino.toFixed(2)}</td>
+                          <td className="text-right mono">{s.backtest.winRate}%</td>
+                          <td className="text-right mono text-rose-400">{s.backtest.maxDrawdown.toFixed(1)}%</td>
+                          <td className="text-right mono">{s.metadata.equityWeight.toFixed(0)}%</td>
+                          <td className="text-right mono">{s.metadata.bondWeight.toFixed(0)}%</td>
+                          <td className="text-right mono">{s.metadata.realAssetWeight.toFixed(0)}%</td>
+                          <td className="text-right mono">{(s.metadata.turnover * 100).toFixed(0)}%</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Strategy Hypothesis Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {(research.strategies as any[])?.map((s: any) => (
                   <div key={s.id} className="card">
-                    <h4 className="text-xs font-bold mb-1">{s.name}</h4>
-                    <p className="text-[10px] mb-2" style={{ color: "var(--text-muted)" }}>{s.source}</p>
-                    <p className="text-[11px] mb-2" style={{ color: "var(--text-secondary)" }}>{s.description}</p>
-                    <div className="grid grid-cols-2 gap-2 mb-2 text-[10px]">
-                      <KV label="Win Rate" value={`${s.backtest.winRate}%`} />
-                      <KV label="Avg Return" value={`${s.backtest.avgReturn.toFixed(2)}%`} />
-                      <KV label="Sharpe" value={s.backtest.sharpe.toFixed(2)} />
-                      <KV label="Max DD" value={`${s.backtest.maxDrawdown.toFixed(1)}%`} />
+                    <div className="flex items-center justify-between mb-2">
+                      <h4 className="text-xs font-bold">{s.name}</h4>
+                      <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${
+                        s.backtest.sharpe > 1 ? "bg-emerald-500/15 text-emerald-400" :
+                        s.backtest.sharpe > 0 ? "bg-amber-500/15 text-amber-400" : "bg-rose-500/15 text-rose-400"
+                      }`}>Sharpe {s.backtest.sharpe.toFixed(2)}</span>
                     </div>
-                    <div className="text-[10px] space-y-0.5">
+                    <p className="text-[10px] mb-2 italic" style={{ color: "var(--accent-light)" }}>{s.hypothesis}</p>
+                    <div className="text-[10px] space-y-0.5 mb-2">
                       {s.rules?.slice(0, 3).map((r: string, i: number) => (
                         <div key={i} className="flex items-start gap-1" style={{ color: "var(--text-muted)" }}>
                           <span className="text-[var(--accent)]">-</span><span>{r}</span>
                         </div>
                       ))}
                     </div>
-                    <div className="mt-2 pt-2 border-t space-y-0.5" style={{ borderColor: "var(--border)" }}>
-                      {(s.signals as any[])?.slice(0, 5).map((sig: any) => (
-                        <div key={sig.ticker} className="flex items-center justify-between text-[10px]">
-                          <button onClick={() => openChart(sig.ticker, "us")} className="font-bold hover:text-[var(--accent-light)]">{sig.ticker}</button>
-                          <div className="flex items-center gap-1.5">
-                            <span className={sig.action === "buy" ? "badge-green" : sig.action === "sell" ? "badge-red" : "badge-neutral"}>{sig.action}</span>
-                            <span className="mono">{sig.score.toFixed(3)}</span>
+                    {/* Allocation bars */}
+                    <div className="space-y-1 mt-2 pt-2 border-t" style={{ borderColor: "var(--border)" }}>
+                      {(s.allocations as any[])?.slice(0, 8).map((alloc: any) => (
+                        <div key={alloc.ticker} className="flex items-center gap-2 text-[10px]">
+                          <button onClick={() => openChart(alloc.ticker, "us")} className="font-bold w-10 text-left hover:text-[var(--accent-light)]">{alloc.ticker}</button>
+                          <div className="flex-1 h-3 rounded-full overflow-hidden" style={{ background: "rgba(255,255,255,0.06)" }}>
+                            <div className="h-full rounded-full" style={{
+                              width: `${Math.min(100, alloc.weight)}%`,
+                              background: alloc.action === "sell" ? "#fb7185" : alloc.action === "overweight" ? "#34d399" : alloc.action === "underweight" ? "#fbbf24" : "var(--accent)"
+                            }} />
                           </div>
+                          <span className="mono font-bold w-12 text-right">{alloc.weight.toFixed(1)}%</span>
+                          <span className={`text-[9px] font-semibold px-1 py-0.5 rounded w-20 text-center ${
+                            alloc.action === "overweight" || alloc.action === "buy" ? "bg-emerald-500/15 text-emerald-400" :
+                            alloc.action === "sell" ? "bg-rose-500/15 text-rose-400" :
+                            alloc.action === "underweight" ? "bg-amber-500/15 text-amber-400" : "bg-gray-500/10 text-gray-400"
+                          }`}>{alloc.action}</span>
                         </div>
                       ))}
                     </div>
@@ -606,18 +675,39 @@ export default function Dashboard() {
                 ))}
               </div>
 
-              {research.recommendedPortfolio?.length > 0 && (
+              {/* Consensus Portfolio */}
+              {research.consensus?.length > 0 && (
                 <div className="card">
-                  <h3 className="text-xs font-bold mb-2">Algo-Recommended Portfolio</h3>
-                  <p className="text-[10px] mb-3" style={{ color: "var(--text-muted)" }}>Based on regime-aware momentum strategy</p>
-                  <div className="space-y-1">
-                    {(research.recommendedPortfolio as any[]).map((p: any) => (
-                      <div key={p.ticker} className="flex items-center justify-between py-1.5 border-b" style={{ borderColor: "rgba(255,255,255,0.04)" }}>
-                        <button onClick={() => openChart(p.ticker, "us")} className="text-xs font-bold hover:text-[var(--accent-light)]">{p.ticker}</button>
-                        <div className="flex items-center gap-3 text-[11px]">
-                          <span className="mono">{p.weight}%</span>
-                          <span className="badge-green">{p.action}</span>
-                          <span className="mono text-emerald-400">+{p.score.toFixed(3)}</span>
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="text-xs font-bold">Consensus Portfolio (All Strategies Averaged)</h3>
+                    <span className="text-[9px] px-2 py-0.5 rounded-full bg-[var(--accent)]/15" style={{ color: "var(--accent-light)" }}>
+                      Top-5 concentration: {research.riskMetrics?.concentrationRisk?.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {(research.consensus as any[]).map((c: any) => (
+                      <div key={c.ticker} className="flex items-center gap-2 text-[11px]">
+                        <button onClick={() => openChart(c.ticker, "us")} className="font-bold w-12 text-left hover:text-[var(--accent-light)]">{c.ticker}</button>
+                        <div className="flex-1 h-4 rounded-full overflow-hidden" style={{ background: "rgba(255,255,255,0.06)" }}>
+                          <div className="h-full rounded-full flex items-center justify-end pr-1" style={{
+                            width: `${Math.min(100, c.weight)}%`,
+                            background: c.action === "sell" ? "linear-gradient(90deg, #fb7185, #e11d48)" :
+                              c.action === "overweight" ? "linear-gradient(90deg, #34d399, #059669)" :
+                              c.action === "underweight" ? "linear-gradient(90deg, #fbbf24, #d97706)" :
+                              "linear-gradient(90deg, var(--accent), #6366f1)"
+                          }}>
+                            {c.weight > 5 && <span className="text-[8px] font-bold text-white/90">{c.weight.toFixed(1)}%</span>}
+                          </div>
+                        </div>
+                        <span className="mono font-bold w-14 text-right">{c.weight.toFixed(1)}%</span>
+                        <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded w-20 text-center ${
+                          c.action === "overweight" || c.action === "buy" ? "bg-emerald-500/15 text-emerald-400" :
+                          c.action === "sell" ? "bg-rose-500/15 text-rose-400" :
+                          c.action === "underweight" ? "bg-amber-500/15 text-amber-400" : "bg-gray-500/10 text-gray-400"
+                        }`}>{c.action}</span>
+                        <div className="flex items-center gap-1 w-24 justify-end">
+                          <span className="text-[9px]" style={{ color: "var(--text-muted)" }}>RSI {c.rsi?.toFixed(0)}</span>
+                          <Badge trend={c.trend} />
                         </div>
                       </div>
                     ))}
@@ -625,8 +715,9 @@ export default function Dashboard() {
                 </div>
               )}
 
+              {/* Research Sources */}
               <div className="card">
-                <h3 className="text-xs font-bold mb-2">Research Sources</h3>
+                <h3 className="text-xs font-bold mb-2">Research Sources ({research.papers} papers)</h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                   {(research.insights as any[])?.map((ins: any, i: number) => (
                     <div key={i} className="p-2 rounded-lg" style={{ background: "rgba(255,255,255,0.02)" }}>
