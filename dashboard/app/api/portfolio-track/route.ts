@@ -13,6 +13,39 @@ import { fetchQuote } from "@/lib/market-data";
 
 export const dynamic = "force-dynamic";
 
+const BACKEND_URL = process.env.BACKEND_URL;
+
+async function tryBackendProxy() {
+  if (!BACKEND_URL) return null;
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/portfolio/track`, { next: { revalidate: 0 } });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const sectorAllocation: Record<string, number> = {};
+    for (const h of PORTFOLIO_85K) {
+      sectorAllocation[h.sector] = (sectorAllocation[h.sector] ?? 0) + h.targetPct;
+    }
+    return NextResponse.json({
+      portfolio: PORTFOLIO_85K,
+      totalIls: TOTAL_PORTFOLIO_ILS,
+      hedging: HEDGING_BREAKDOWN,
+      expectedDividends: EXPECTED_DIVIDENDS,
+      entryStrategy: ENTRY_STRATEGY,
+      sectorAllocation,
+      indicators: {
+        values: {},
+        triggers: data.indicators ?? [],
+        activeTriggers: (data.triggered ?? []),
+        activeCount: (data.triggered ?? []).length,
+      },
+      rebalance: { checks: [], needsAction: false },
+      quotes: data.quotes ?? {},
+      timestamp: new Date().toISOString(),
+      source: "backend",
+    });
+  } catch { return null; }
+}
+
 async function fetchIndicatorValues(): Promise<Record<string, number>> {
   const indicators: Record<string, number> = {};
 
@@ -60,6 +93,9 @@ function evaluateTriggers(
 
 export async function GET() {
   try {
+    const backendResult = await tryBackendProxy();
+    if (backendResult) return backendResult;
+
     const [indicatorValues] = await Promise.all([fetchIndicatorValues()]);
 
     const triggers = buildIndicatorTriggers();
