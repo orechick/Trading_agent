@@ -4,6 +4,10 @@ import { fetchQuotes, fetchHistorical, generateSignals } from "./services/market
 import { evaluateAllIndicators, updateSlowIndicator } from "./services/indicators.js";
 import { fetchAllNews, fetchNewsByCategory } from "./services/news.js";
 import { checkAlerts, getAlertHistory } from "./services/alerts.js";
+import { optimizePortfolio, getLastOptimization, setLastOptimization, type OptimizationRequest } from "./services/optimizer.js";
+import { generateExecutionPlan, approveOrders, rejectOrders, getApprovedOrders, getExecutionPlan, listExecutionPlans, getOrderHistory, generateIBKRCommands, markOrderSent, markOrderFilled } from "./services/execution.js";
+import { fetchAllResearch, fetchResearchByCategory, searchResearch } from "./services/research.js";
+import { analyzeWithClaude, analyzeWithGemini, generateMarketInsight, getAnalysisHistory } from "./services/llm.js";
 import { startCronJobs, getLastIndicatorRun } from "./cron.js";
 
 const app = express();
@@ -18,15 +22,18 @@ app.use(cors({
 }));
 app.use(express.json());
 
+// === Health ===
 app.get("/api/health", (_req, res) => {
   const last = getLastIndicatorRun();
   res.json({
     status: "ok",
     uptime: process.uptime(),
     lastIndicatorCheck: last ? new Date(last.ts).toISOString() : null,
+    services: { market: true, indicators: true, news: true, optimizer: true, execution: true, research: true, llm: true },
   });
 });
 
+// === Market Data ===
 app.get("/api/market-data", async (req, res) => {
   try {
     const tickers = ((req.query.tickers as string) || "SPY,QQQ,^VIX,GC=F,USDILS=X").split(",");
@@ -37,6 +44,7 @@ app.get("/api/market-data", async (req, res) => {
   }
 });
 
+// === Indicators ===
 app.get("/api/indicators", async (_req, res) => {
   try {
     const cached = getLastIndicatorRun();
@@ -57,6 +65,7 @@ app.post("/api/indicators/update", (req, res) => {
   res.json({ ok: true });
 });
 
+// === Portfolio Tracking ===
 app.get("/api/portfolio/track", async (_req, res) => {
   try {
     const indicators = await evaluateAllIndicators();
@@ -73,6 +82,7 @@ app.get("/api/portfolio/track", async (_req, res) => {
   }
 });
 
+// === News ===
 app.get("/api/news", async (req, res) => {
   try {
     const category = req.query.category as string | undefined;
@@ -83,11 +93,13 @@ app.get("/api/news", async (req, res) => {
   }
 });
 
+// === Alerts ===
 app.get("/api/alerts", (_req, res) => {
   const limit = parseInt(((_req.query.limit as string) || "50"), 10);
   res.json({ alerts: getAlertHistory(limit), ts: Date.now() });
 });
 
+// === US & IL Algo Strategies ===
 app.get("/api/algo/us", async (_req, res) => {
   try {
     const tickers = ["SPY", "VT", "XLK", "XLF", "XLE", "XLV", "EFA", "EEM", "IWM", "BND", "TLT", "TIP", "GLD", "VNQ", "DBC"];
@@ -96,7 +108,6 @@ app.get("/api/algo/us", async (_req, res) => {
     for (const h of historicalData) {
       signals[h.ticker] = generateSignals(h.prices);
     }
-
     const strategies = buildUSStrategies(signals, historicalData);
     res.json({ strategies, signals, ts: Date.now() });
   } catch (err) {
@@ -123,6 +134,7 @@ app.get("/api/algo/il", async (_req, res) => {
   }
 });
 
+// === Summary ===
 app.get("/api/summary", async (_req, res) => {
   try {
     const indicators = await evaluateAllIndicators();
@@ -152,6 +164,134 @@ app.get("/api/summary", async (_req, res) => {
   }
 });
 
+// === Portfolio Optimizer ===
+app.post("/api/optimize", async (req, res) => {
+  try {
+    const { riskLevel = 5, horizon = "1y", capitalUS = 4000, capitalIL = 23000, algorithms = [] } = req.body as Partial<OptimizationRequest>;
+    const result = await optimizePortfolio({ riskLevel, horizon: horizon as OptimizationRequest["horizon"], capitalUS, capitalIL, algorithms });
+    setLastOptimization(result);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: "Optimization failed" });
+  }
+});
+
+app.get("/api/optimize/last", (_req, res) => {
+  const last = getLastOptimization();
+  if (!last) return res.json({ error: "No optimization run yet" });
+  res.json(last);
+});
+
+// === Execution / Orders ===
+app.post("/api/orders/plan", (req, res) => {
+  try {
+    const { allocations, currentPositions = {}, cashAvailable = 0 } = req.body;
+    if (!allocations) return res.status(400).json({ error: "Missing allocations" });
+    const plan = generateExecutionPlan(allocations, currentPositions, cashAvailable);
+    res.json(plan);
+  } catch (err) {
+    res.status(500).json({ error: "Failed to generate execution plan" });
+  }
+});
+
+app.post("/api/orders/approve", (req, res) => {
+  const { planId, orderIds } = req.body;
+  if (!planId || !orderIds) return res.status(400).json({ error: "Missing planId or orderIds" });
+  const result = approveOrders(planId, orderIds);
+  if (result.error) return res.status(404).json({ error: result.error });
+  res.json(result.plan);
+});
+
+app.post("/api/orders/reject", (req, res) => {
+  const { planId, orderIds } = req.body;
+  if (!planId || !orderIds) return res.status(400).json({ error: "Missing planId or orderIds" });
+  const result = rejectOrders(planId, orderIds);
+  if (result.error) return res.status(404).json({ error: result.error });
+  res.json(result.plan);
+});
+
+app.get("/api/orders/approved/:planId", (req, res) => {
+  const orders = getApprovedOrders(req.params.planId);
+  const commands = generateIBKRCommands(orders);
+  res.json({ orders, ibkrCommands: commands });
+});
+
+app.post("/api/orders/send", (req, res) => {
+  const { planId, orderId, ibkrOrderId } = req.body;
+  if (!planId || !orderId || !ibkrOrderId) return res.status(400).json({ error: "Missing fields" });
+  const ok = markOrderSent(planId, orderId, ibkrOrderId);
+  res.json({ ok });
+});
+
+app.post("/api/orders/filled", (req, res) => {
+  const { planId, orderId } = req.body;
+  if (!planId || !orderId) return res.status(400).json({ error: "Missing fields" });
+  const ok = markOrderFilled(planId, orderId);
+  res.json({ ok });
+});
+
+app.get("/api/orders/plan/:planId", (req, res) => {
+  const plan = getExecutionPlan(req.params.planId);
+  if (!plan) return res.status(404).json({ error: "Plan not found" });
+  res.json(plan);
+});
+
+app.get("/api/orders/plans", (_req, res) => {
+  const limit = parseInt((_req.query.limit as string) || "20", 10);
+  res.json({ plans: listExecutionPlans(limit) });
+});
+
+app.get("/api/orders/history", (_req, res) => {
+  const limit = parseInt((_req.query.limit as string) || "50", 10);
+  res.json({ orders: getOrderHistory(limit) });
+});
+
+// === Research ===
+app.get("/api/research", async (req, res) => {
+  try {
+    const category = req.query.category as string | undefined;
+    const query = req.query.q as string | undefined;
+    if (query) {
+      const items = await searchResearch(query);
+      return res.json({ items, ts: Date.now() });
+    }
+    const items = category ? await fetchResearchByCategory(category as any) : await fetchAllResearch();
+    res.json({ items, ts: Date.now() });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch research" });
+  }
+});
+
+// === LLM Analysis ===
+app.post("/api/llm/analyze", async (req, res) => {
+  try {
+    const { prompt, provider = "claude", context } = req.body;
+    if (!prompt) return res.status(400).json({ error: "Missing prompt" });
+    const result = provider === "gemini"
+      ? await analyzeWithGemini(prompt, context)
+      : await analyzeWithClaude(prompt, context);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: "LLM analysis failed" });
+  }
+});
+
+app.post("/api/llm/insight", async (req, res) => {
+  try {
+    const { portfolioSummary = "", indicators = "", news = "" } = req.body;
+    const insight = await generateMarketInsight(portfolioSummary, indicators, news);
+    res.json(insight);
+  } catch (err) {
+    res.status(500).json({ error: "Market insight generation failed" });
+  }
+});
+
+app.get("/api/llm/history", (_req, res) => {
+  const limit = parseInt((_req.query.limit as string) || "20", 10);
+  res.json({ analyses: getAnalysisHistory(limit) });
+});
+
+// === Strategy Builders ===
 function buildUSStrategies(signals: Record<string, ReturnType<typeof generateSignals>>, _historical: any[]) {
   const momentum: Record<string, number> = {};
   const erc: Record<string, number> = {};
@@ -198,7 +338,6 @@ function buildILStrategies(signals: Record<string, ReturnType<typeof generateSig
   const growthLike = ["1159250.TA", "1159169.TA", "5113345.TA"];
 
   for (const t of validTickers) {
-    const s = signals[t]!;
     defensive[t] = bondLike.includes(t) ? equal * 1.5 : equal * 0.7;
     growth[t] = growthLike.includes(t) ? equal * 1.5 : equal * 0.7;
     balanced[t] = equal;
