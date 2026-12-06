@@ -8,7 +8,7 @@ import { optimizePortfolio, getLastOptimization, setLastOptimization, type Optim
 import { generateExecutionPlan, approveOrders, rejectOrders, getApprovedOrders, getExecutionPlan, listExecutionPlans, getOrderHistory, generateIBKRCommands, markOrderSent, markOrderFilled, executeApprovedOrder } from "./services/execution.js";
 import { authStatus, tickle, getAccounts, getPositions, getLedger, confirmOrderReply, cancelOrder, isLive as ibkrIsLive } from "./services/ibkr.js";
 import { fetchAllResearch, fetchResearchByCategory, searchResearch } from "./services/research.js";
-import { analyzeWithClaude, analyzeWithGemini, generateMarketInsight, getAnalysisHistory } from "./services/llm.js";
+import { analyzeWithClaude, analyzeWithGemini, analyzeWithComposioGemini, analyzeAuto, generateMarketInsight, getAnalysisHistory } from "./services/llm.js";
 import { queryGoogleFinance, getTickerInsight } from "./services/google-finance.js";
 import { startCronJobs, getLastIndicatorRun } from "./cron.js";
 
@@ -326,11 +326,13 @@ app.get("/api/research", async (req, res) => {
 // === LLM Analysis ===
 app.post("/api/llm/analyze", async (req, res) => {
   try {
-    const { prompt, provider = "claude", context } = req.body;
+    const { prompt, provider = "auto", context } = req.body;
     if (!prompt) return res.status(400).json({ error: "Missing prompt" });
-    const result = provider === "gemini"
-      ? await analyzeWithGemini(prompt, context)
-      : await analyzeWithClaude(prompt, context);
+    const result =
+      provider === "gemini" ? await analyzeWithGemini(prompt, context)
+      : provider === "composio" ? await analyzeWithComposioGemini(prompt, context)
+      : provider === "claude" ? await analyzeWithClaude(prompt, context)
+      : await analyzeAuto(prompt, context);
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: "LLM analysis failed" });

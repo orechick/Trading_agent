@@ -1,6 +1,6 @@
 export interface LLMAnalysis {
   id: string;
-  provider: "claude" | "gemini";
+  provider: "claude" | "gemini" | "composio";
   prompt: string;
   response: string;
   model: string;
@@ -100,6 +100,68 @@ export async function analyzeWithGemini(prompt: string, context?: string): Promi
   }
 }
 
+// Calls Gemini through the user's Composio connection (no direct Google key needed).
+// The deployed backend reaches Composio's REST API with a Composio API key.
+export async function analyzeWithComposioGemini(prompt: string, context?: string): Promise<LLMAnalysis> {
+  const apiKey = process.env.COMPOSIO_API_KEY;
+  if (!apiKey) {
+    return mockAnalysis("composio", prompt, "Composio not configured. Set COMPOSIO_API_KEY (and optionally COMPOSIO_USER_ID / COMPOSIO_GEMINI_ACCOUNT_ID) on the backend.");
+  }
+
+  const base = process.env.COMPOSIO_BASE_URL || "https://backend.composio.dev";
+  const model = process.env.COMPOSIO_GEMINI_MODEL || "gemini-flash-latest";
+  const userId = process.env.COMPOSIO_USER_ID || "default";
+  const accountId = process.env.COMPOSIO_GEMINI_ACCOUNT_ID;
+
+  try {
+    const args: Record<string, unknown> = {
+      model,
+      prompt: context ? `${context}\n\n${prompt}` : prompt,
+      // Gemini 3.x are thinking models; leave generous room so visible text isn't starved by thought tokens.
+      max_output_tokens: 4096,
+    };
+    const body: Record<string, unknown> = { user_id: userId, arguments: args };
+    if (accountId) body.connected_account_id = accountId;
+
+    const res = await fetch(`${base}/api/v3/tools/execute/GEMINI_GENERATE_CONTENT`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": apiKey },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(45000),
+    });
+
+    if (!res.ok) throw new Error(`Composio API ${res.status}: ${await res.text()}`);
+    const json: any = await res.json();
+    if (json?.successful === false || json?.error) {
+      throw new Error(typeof json.error === "string" ? json.error : JSON.stringify(json.error));
+    }
+
+    // Parse defensively across possible response shapes.
+    const d = json?.data ?? {};
+    const inner = d.response?.data ?? d.data ?? d;
+    const text =
+      inner?.text ??
+      inner?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text ?? "").join("") ??
+      "No response";
+    const tokens = inner?.usage_metadata?.totalTokenCount ?? inner?.usageMetadata?.totalTokenCount ?? 0;
+
+    const result: LLMAnalysis = {
+      id: `composio_${Date.now()}`,
+      provider: "composio",
+      prompt,
+      response: typeof text === "string" && text.trim() ? text : "No response",
+      model: inner?.raw?.modelVersion ?? model,
+      tokens,
+      ts: Date.now(),
+    };
+    analysisHistory.unshift(result);
+    if (analysisHistory.length > MAX_HISTORY) analysisHistory.length = MAX_HISTORY;
+    return result;
+  } catch (err) {
+    return mockAnalysis("composio", prompt, `Composio Gemini error: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 export async function analyzeWithGeminiGrounded(prompt: string, context?: string): Promise<LLMAnalysis> {
   const apiKey = process.env.GOOGLE_AI_API_KEY;
   if (!apiKey) {
@@ -161,7 +223,7 @@ Recent News: ${news}
 
 Provide: 1) Brief summary 2) Key points (max 5) 3) Overall sentiment 4) Confidence (0-1) 5) Actionable recommendations`;
 
-  const analysis = await analyzeWithClaude(prompt, "Generate a structured market insight for portfolio management.");
+  const analysis = await analyzeAuto(prompt, "Generate a structured market insight for portfolio management.");
 
   return parseInsight(analysis.response);
 }
@@ -205,7 +267,23 @@ function parseInsight(text: string): MarketInsight {
   return { summary, keyPoints, sentiment, confidence, recommendations, sources: ["Claude AI Analysis"] };
 }
 
-function mockAnalysis(provider: "claude" | "gemini", prompt: string, message: string): LLMAnalysis {
+export function pickProvider(): "claude" | "composio" | "gemini" | "none" {
+  if (process.env.ANTHROPIC_API_KEY) return "claude";
+  if (process.env.COMPOSIO_API_KEY) return "composio";
+  if (process.env.GOOGLE_AI_API_KEY) return "gemini";
+  return "none";
+}
+
+export async function analyzeAuto(prompt: string, context?: string): Promise<LLMAnalysis> {
+  switch (pickProvider()) {
+    case "claude": return analyzeWithClaude(prompt, context);
+    case "composio": return analyzeWithComposioGemini(prompt, context);
+    case "gemini": return analyzeWithGemini(prompt, context);
+    default: return mockAnalysis("claude", prompt, "No LLM configured. Set ANTHROPIC_API_KEY, or COMPOSIO_API_KEY (Composio Gemini), or GOOGLE_AI_API_KEY on the backend.");
+  }
+}
+
+function mockAnalysis(provider: "claude" | "gemini" | "composio", prompt: string, message: string): LLMAnalysis {
   return {
     id: `${provider}_mock_${Date.now()}`,
     provider,
