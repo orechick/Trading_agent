@@ -1,6 +1,9 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import TradingViewWidget from "./TradingViewWidget";
+
+const QUICK_SYMBOLS = ["SPY", "QQQ", "AAPL", "NVDA", "TA35"];
 
 interface ResearchHubProps {
   tier: string;
@@ -86,6 +89,8 @@ export default function ResearchHub({ tier }: ResearchHubProps) {
   const [aiAnalysis, setAiAnalysis] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [chartSymbol, setChartSymbol] = useState("SPY");
+  const [symbolInput, setSymbolInput] = useState("");
 
   const fetchResearch = useCallback(async (cat: Category, q: string) => {
     setLoading(true);
@@ -319,23 +324,90 @@ export default function ResearchHub({ tier }: ResearchHubProps) {
           {/* TradingView Chart */}
           <div className="card p-0 overflow-hidden">
             <div
+              className="px-4 py-3 flex items-center justify-between gap-2"
+              style={{ borderBottom: "1px solid var(--border)" }}
+            >
+              <span
+                className="text-xs font-semibold uppercase tracking-widest"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {chartSymbol} Chart
+              </span>
+            </div>
+
+            {/* Symbol switcher */}
+            <div
+              className="px-3 py-2.5 flex items-center gap-1.5 flex-wrap"
+              style={{ borderBottom: "1px solid var(--border)" }}
+            >
+              {QUICK_SYMBOLS.map((s) => (
+                <button
+                  key={s}
+                  onClick={() => setChartSymbol(s)}
+                  className="rounded-md px-2 py-1 text-[10px] font-bold transition-all"
+                  style={{
+                    background:
+                      chartSymbol === s ? "var(--accent)" : "var(--bg-subtle)",
+                    color: chartSymbol === s ? "#fff" : "var(--text-secondary)",
+                    border: `1px solid ${chartSymbol === s ? "var(--accent)" : "var(--border)"}`,
+                  }}
+                >
+                  {s}
+                </button>
+              ))}
+              <input
+                type="text"
+                value={symbolInput}
+                onChange={(e) => setSymbolInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && symbolInput.trim()) {
+                    setChartSymbol(symbolInput.trim().toUpperCase());
+                    setSymbolInput("");
+                  }
+                }}
+                placeholder="Symbol…"
+                className="flex-1 min-w-[70px] rounded-md px-2 py-1 text-[10px] mono"
+                style={{
+                  background: "var(--bg-subtle)",
+                  border: "1px solid var(--border)",
+                  color: "var(--text)",
+                  outline: "none",
+                }}
+              />
+            </div>
+
+            {/* Mini overview */}
+            <div style={{ borderBottom: "1px solid var(--border)" }}>
+              <TradingViewWidget
+                symbol={chartSymbol}
+                type="mini-chart"
+                height={120}
+              />
+            </div>
+
+            {/* Advanced chart */}
+            <TradingViewWidget
+              symbol={chartSymbol}
+              type="advanced-chart"
+              height={360}
+            />
+          </div>
+
+          {/* Technical Analysis Gauge */}
+          <div className="card p-0 overflow-hidden">
+            <div
               className="px-4 py-3 text-xs font-semibold uppercase tracking-widest"
               style={{
                 color: "var(--text-muted)",
                 borderBottom: "1px solid var(--border)",
               }}
             >
-              Market Chart
+              Technical Rating — {chartSymbol}
             </div>
-            <iframe
-              src="https://s.tradingview.com/widgetembed/?frameElementId=tradingview_embed&symbol=SPY&interval=D&theme=dark&style=1&locale=en&enable_publishing=false&hide_top_toolbar=false&hide_side_toolbar=false&allow_symbol_change=true&save_image=false&width=100%25&height=400"
-              style={{
-                width: "100%",
-                height: 400,
-                border: "none",
-              }}
-              title="TradingView SPY"
-              loading="lazy"
+            <TradingViewWidget
+              symbol={chartSymbol}
+              type="technical-analysis"
+              height={400}
             />
           </div>
 
