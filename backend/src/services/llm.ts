@@ -6,6 +6,8 @@ export interface LLMAnalysis {
   model: string;
   tokens: number;
   ts: number;
+  sources?: { title: string; uri: string }[];
+  searchQueries?: string[];
 }
 
 export interface MarketInsight {
@@ -33,7 +35,7 @@ export async function analyzeWithClaude(prompt: string, context?: string): Promi
     const systemPrompt = `You are an expert financial analyst and portfolio manager. Analyze market data, research, and portfolio allocations with precision. ${context ? `Context: ${context}` : ""}`;
 
     const message = await client.messages.create({
-      model: "claude-sonnet-4-20250514",
+      model: process.env.CLAUDE_MODEL || "claude-sonnet-5-5",
       max_tokens: 2048,
       system: systemPrompt,
       messages: [{ role: "user", content: prompt }],
@@ -95,6 +97,58 @@ export async function analyzeWithGemini(prompt: string, context?: string): Promi
     return result;
   } catch (err) {
     return mockAnalysis("gemini", prompt, `Gemini API error: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+export async function analyzeWithGeminiGrounded(prompt: string, context?: string): Promise<LLMAnalysis> {
+  const apiKey = process.env.GOOGLE_AI_API_KEY;
+  if (!apiKey) {
+    return mockAnalysis("gemini", prompt, "Google AI API key not configured. Set GOOGLE_AI_API_KEY environment variable.");
+  }
+
+  try {
+    const fullPrompt = context ? `${context}\n\n${prompt}` : prompt;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: fullPrompt }] }],
+        tools: [{ google_search: {} }],
+        generationConfig: { maxOutputTokens: 2048, temperature: 0.3 },
+      }),
+      signal: AbortSignal.timeout(30000),
+    });
+
+    if (!res.ok) throw new Error(`Gemini API ${res.status}`);
+    const json = await res.json();
+    const candidate = json?.candidates?.[0];
+    const text = candidate?.content?.parts?.map((p: any) => p?.text ?? "").join("") || "No response";
+    const tokens = json?.usageMetadata?.totalTokenCount ?? 0;
+
+    const meta = candidate?.groundingMetadata ?? {};
+    const sources: { title: string; uri: string }[] = (meta.groundingChunks ?? [])
+      .map((c: any) => c?.web)
+      .filter(Boolean)
+      .map((w: any) => ({ title: w.title ?? w.uri ?? "source", uri: w.uri ?? "" }));
+    const searchQueries: string[] = meta.webSearchQueries ?? [];
+
+    const result: LLMAnalysis = {
+      id: `gemini_grounded_${Date.now()}`,
+      provider: "gemini",
+      prompt,
+      response: text,
+      model: "gemini-2.0-flash",
+      tokens,
+      ts: Date.now(),
+      sources,
+      searchQueries,
+    };
+    analysisHistory.unshift(result);
+    if (analysisHistory.length > MAX_HISTORY) analysisHistory.length = MAX_HISTORY;
+    return result;
+  } catch (err) {
+    return mockAnalysis("gemini", prompt, `Gemini grounded API error: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
