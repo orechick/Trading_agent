@@ -1,4 +1,5 @@
 import type { AssetAllocation } from "./optimizer.js";
+import { searchContract, placeOrder, type IBKRPlaceResult } from "./ibkr.js";
 
 export interface OrderProposal {
   id: string;
@@ -165,6 +166,38 @@ export function listExecutionPlans(limit = 20): ExecutionPlan[] {
 
 export function getOrderHistory(limit = 50): OrderProposal[] {
   return orderHistory.slice(0, limit);
+}
+
+export async function executeApprovedOrder(
+  planId: string,
+  orderId: string,
+  accountId = "SIM123456",
+): Promise<{ ok: boolean; result?: IBKRPlaceResult; error?: string }> {
+  const plan = executionPlans.get(planId);
+  if (!plan) return { ok: false, error: "Plan not found" };
+  const order = plan.proposals.find((p) => p.id === orderId);
+  if (!order) return { ok: false, error: "Order not found" };
+  if (order.status !== "approved") return { ok: false, error: `Order not approved (status: ${order.status})` };
+
+  const contract = await searchContract(order.ticker);
+  const conid = contract.conid ?? 0;
+
+  const result = await placeOrder(accountId, {
+    conid,
+    ticker: order.ticker,
+    side: order.action,
+    quantity: order.quantity,
+    orderType: order.orderType,
+    tif: "DAY",
+    price: order.limitPrice,
+  });
+
+  if (result.status === "placed" || result.status === "simulated") {
+    if (result.orderId) markOrderSent(planId, orderId, result.orderId);
+    return { ok: true, result };
+  }
+  // needs_confirmation or error — surface to caller without marking sent.
+  return { ok: result.status === "needs_confirmation", result };
 }
 
 export function generateIBKRCommands(orders: OrderProposal[]): string[] {

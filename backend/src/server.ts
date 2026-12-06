@@ -5,9 +5,11 @@ import { evaluateAllIndicators, updateSlowIndicator } from "./services/indicator
 import { fetchAllNews, fetchNewsByCategory } from "./services/news.js";
 import { checkAlerts, getAlertHistory } from "./services/alerts.js";
 import { optimizePortfolio, getLastOptimization, setLastOptimization, type OptimizationRequest } from "./services/optimizer.js";
-import { generateExecutionPlan, approveOrders, rejectOrders, getApprovedOrders, getExecutionPlan, listExecutionPlans, getOrderHistory, generateIBKRCommands, markOrderSent, markOrderFilled } from "./services/execution.js";
+import { generateExecutionPlan, approveOrders, rejectOrders, getApprovedOrders, getExecutionPlan, listExecutionPlans, getOrderHistory, generateIBKRCommands, markOrderSent, markOrderFilled, executeApprovedOrder } from "./services/execution.js";
+import { authStatus, tickle, getAccounts, getPositions, getLedger, confirmOrderReply, cancelOrder, isLive as ibkrIsLive } from "./services/ibkr.js";
 import { fetchAllResearch, fetchResearchByCategory, searchResearch } from "./services/research.js";
 import { analyzeWithClaude, analyzeWithGemini, generateMarketInsight, getAnalysisHistory } from "./services/llm.js";
+import { queryGoogleFinance, getTickerInsight } from "./services/google-finance.js";
 import { startCronJobs, getLastIndicatorRun } from "./cron.js";
 
 const app = express();
@@ -246,6 +248,65 @@ app.get("/api/orders/history", (_req, res) => {
   res.json({ orders: getOrderHistory(limit) });
 });
 
+// === IBKR Direct Execution ===
+app.get("/api/ibkr/status", async (_req, res) => {
+  try {
+    const [auth, tick] = await Promise.all([authStatus(), tickle()]);
+    res.json({ live: ibkrIsLive(), auth, tickle: tick });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to get IBKR status" });
+  }
+});
+
+app.get("/api/ibkr/accounts", async (_req, res) => {
+  try {
+    res.json(await getAccounts());
+  } catch (err) {
+    res.status(500).json({ error: "Failed to get IBKR accounts" });
+  }
+});
+
+app.get("/api/ibkr/positions", async (req, res) => {
+  try {
+    const accountId = (req.query.accountId as string) || "SIM123456";
+    const [positions, ledger] = await Promise.all([getPositions(accountId), getLedger(accountId)]);
+    res.json({ ...positions, ledger: ledger.ledger });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to get IBKR positions" });
+  }
+});
+
+app.post("/api/ibkr/execute", async (req, res) => {
+  try {
+    const { planId, orderId, accountId } = req.body;
+    if (!planId || !orderId) return res.status(400).json({ error: "Missing planId or orderId" });
+    const result = await executeApprovedOrder(planId, orderId, accountId);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: "Failed to execute order" });
+  }
+});
+
+app.post("/api/ibkr/confirm", async (req, res) => {
+  try {
+    const { replyId, confirmed = true } = req.body;
+    if (!replyId) return res.status(400).json({ error: "Missing replyId" });
+    res.json(await confirmOrderReply(replyId, confirmed));
+  } catch (err) {
+    res.status(500).json({ error: "Failed to confirm order" });
+  }
+});
+
+app.delete("/api/ibkr/order", async (req, res) => {
+  try {
+    const { accountId, orderId } = req.body;
+    if (!accountId || !orderId) return res.status(400).json({ error: "Missing accountId or orderId" });
+    res.json(await cancelOrder(accountId, orderId));
+  } catch (err) {
+    res.status(500).json({ error: "Failed to cancel order" });
+  }
+});
+
 // === Research ===
 app.get("/api/research", async (req, res) => {
   try {
@@ -289,6 +350,27 @@ app.post("/api/llm/insight", async (req, res) => {
 app.get("/api/llm/history", (_req, res) => {
   const limit = parseInt((_req.query.limit as string) || "20", 10);
   res.json({ analyses: getAnalysisHistory(limit) });
+});
+
+// === Google Finance (Gemini + Google Search grounding) ===
+app.get("/api/google-finance", async (req, res) => {
+  try {
+    const q = (req.query.q as string | undefined)?.trim();
+    if (!q) return res.status(400).json({ error: "Missing query parameter 'q'" });
+    const result = await queryGoogleFinance(q);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: "Google Finance query failed" });
+  }
+});
+
+app.get("/api/google-finance/ticker/:symbol", async (req, res) => {
+  try {
+    const result = await getTickerInsight(req.params.symbol);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: "Ticker insight failed" });
+  }
 });
 
 // === Strategy Builders ===
