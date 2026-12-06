@@ -22,6 +22,9 @@ export interface MarketInsight {
 const analysisHistory: LLMAnalysis[] = [];
 const MAX_HISTORY = 100;
 
+// Direct Google Generative Language API model (env-overridable). "gemini-2.0-flash" now 404s for new keys.
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
+
 export async function analyzeWithClaude(prompt: string, context?: string): Promise<LLMAnalysis> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
@@ -67,7 +70,7 @@ export async function analyzeWithGemini(prompt: string, context?: string): Promi
 
   try {
     const fullPrompt = context ? `${context}\n\n${prompt}` : prompt;
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -88,7 +91,7 @@ export async function analyzeWithGemini(prompt: string, context?: string): Promi
       provider: "gemini",
       prompt,
       response: text,
-      model: "gemini-2.0-flash",
+      model: GEMINI_MODEL,
       tokens,
       ts: Date.now(),
     };
@@ -170,7 +173,7 @@ export async function analyzeWithGeminiGrounded(prompt: string, context?: string
 
   try {
     const fullPrompt = context ? `${context}\n\n${prompt}` : prompt;
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -200,7 +203,7 @@ export async function analyzeWithGeminiGrounded(prompt: string, context?: string
       provider: "gemini",
       prompt,
       response: text,
-      model: "gemini-2.0-flash",
+      model: GEMINI_MODEL,
       tokens,
       ts: Date.now(),
       sources,
