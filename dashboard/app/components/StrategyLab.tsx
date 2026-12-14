@@ -30,6 +30,42 @@ export default function StrategyLab() {
   const consensus: any[] = algoData?.consensus ?? [];
   const insights: any[] = algoData?.insights ?? [];
 
+  // --- safe metric helpers (algo-compare has no backtest fields; show real allocation data) ---
+  const BOND_TICKERS = new Set(["BND", "TLT", "TIP", "AGG", "IEF", "SHY", "LQD", "GOVT", "BNDX", "TLH"]);
+  const ALT_TICKERS = new Set(["GLD", "SLV", "DBC", "VNQ", "GSG"]);
+  const num = (v: any): number | null => (typeof v === "number" && isFinite(v) ? v : null);
+  const f = (v: any, digits = 2, suffix = ""): string => {
+    const n = num(v);
+    return n == null ? "—" : n.toFixed(digits) + suffix;
+  };
+  const weights = (alloc: any) => {
+    let equity = 0, bond = 0, alt = 0;
+    if (alloc && typeof alloc === "object") {
+      for (const [t, w] of Object.entries(alloc)) {
+        const pct = (num(w) ?? 0) * 100;
+        if (BOND_TICKERS.has(t)) bond += pct;
+        else if (ALT_TICKERS.has(t)) alt += pct;
+        else equity += pct;
+      }
+    }
+    return { equity, bond, alt };
+  };
+  const metricsOf = (s: any) => {
+    const bt = s?.backtest ?? {};
+    const md = s?.metadata ?? {};
+    const w = weights(s?.allocations);
+    return {
+      sharpe: num(bt.sharpe),
+      sortino: num(bt.sortino),
+      winRate: num(bt.winRate),
+      maxDrawdown: num(bt.maxDrawdown),
+      equityWeight: num(md.equityWeight) ?? w.equity,
+      bondWeight: num(md.bondWeight) ?? w.bond,
+      turnover: num(md.turnover),
+      holdings: s?.allocations && typeof s.allocations === "object" ? Object.keys(s.allocations).length : 0,
+    };
+  };
+
   const mockRuns = [
     { date: "2026-12-01", regime: "Bull", top: "SPY +2.1%", change: "Rotated 5% from bonds to equities" },
     { date: "2026-11-30", regime: "Bull", top: "XLK +1.8%", change: "Increased tech allocation by 3%" },
@@ -54,8 +90,11 @@ export default function StrategyLab() {
       ) : strategies.length > 0 ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {strategies.map((s: any) => {
-            const borderColor =
-              s.backtest.sharpe > 1 ? "#34d399" : s.backtest.sharpe > 0 ? "#fbbf24" : "#fb7185";
+            const m = metricsOf(s);
+            const hasSharpe = m.sharpe != null;
+            const borderColor = !hasSharpe
+              ? "var(--accent)"
+              : m.sharpe! > 1 ? "#34d399" : m.sharpe! > 0 ? "#fbbf24" : "#fb7185";
             return (
               <div
                 key={s.id}
@@ -68,23 +107,36 @@ export default function StrategyLab() {
                 <p className="text-xs font-medium mb-3" style={{ color: "var(--text-muted)" }}>
                   {s.name}
                 </p>
-                <div className="text-3xl font-bold tracking-tight">
-                  {s.backtest.sharpe.toFixed(2)}
-                </div>
-                <p className="text-[10px] mt-0.5" style={{ color: "var(--text-muted)" }}>
-                  Sharpe Ratio
-                </p>
+                {hasSharpe ? (
+                  <>
+                    <div className="text-3xl font-bold tracking-tight">{f(m.sharpe)}</div>
+                    <p className="text-[10px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                      Sharpe Ratio
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-3xl font-bold tracking-tight">{f(m.equityWeight, 0, "%")}</div>
+                    <p className="text-[10px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                      Equity allocation
+                    </p>
+                  </>
+                )}
                 <div className="flex gap-4 mt-4 text-xs" style={{ color: "var(--text-secondary)" }}>
                   <div>
-                    <span className="font-semibold">{s.backtest.winRate}%</span>
-                    <span className="ml-1" style={{ color: "var(--text-muted)" }}>win</span>
+                    <span className="font-semibold">{f(m.bondWeight, 0, "%")}</span>
+                    <span className="ml-1" style={{ color: "var(--text-muted)" }}>bonds</span>
                   </div>
                   <div>
-                    <span className="font-semibold text-rose-400">
-                      {s.backtest.maxDrawdown.toFixed(1)}%
-                    </span>
-                    <span className="ml-1" style={{ color: "var(--text-muted)" }}>max DD</span>
+                    <span className="font-semibold">{m.holdings}</span>
+                    <span className="ml-1" style={{ color: "var(--text-muted)" }}>holdings</span>
                   </div>
+                  {hasSharpe && (
+                    <div>
+                      <span className="font-semibold text-rose-400">{f(m.maxDrawdown, 1, "%")}</span>
+                      <span className="ml-1" style={{ color: "var(--text-muted)" }}>max DD</span>
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -116,7 +168,9 @@ export default function StrategyLab() {
                 </tr>
               </thead>
               <tbody>
-                {strategies.map((s: any, i: number) => (
+                {strategies.map((s: any, i: number) => {
+                  const m = metricsOf(s);
+                  return (
                   <tr
                     key={s.id}
                     className="border-b"
@@ -128,38 +182,35 @@ export default function StrategyLab() {
                     <td className="py-3">
                       <div className="font-semibold">{s.name}</div>
                       <div className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-                        {s.source}
+                        {s.source ?? s.description ?? ""}
                       </div>
                     </td>
                     <td
                       className={`py-3 text-right font-bold tabular-nums ${
-                        s.backtest.sharpe > 0 ? "text-emerald-400" : "text-rose-400"
+                        m.sharpe == null ? "" : m.sharpe > 0 ? "text-emerald-400" : "text-rose-400"
                       }`}
                     >
-                      {s.backtest.sharpe.toFixed(2)}
+                      {f(m.sharpe)}
                     </td>
                     <td
                       className={`py-3 text-right tabular-nums ${
-                        s.backtest.sortino > 0 ? "text-emerald-400" : "text-rose-400"
+                        m.sortino == null ? "" : m.sortino > 0 ? "text-emerald-400" : "text-rose-400"
                       }`}
                     >
-                      {s.backtest.sortino.toFixed(2)}
+                      {f(m.sortino)}
                     </td>
-                    <td className="py-3 text-right tabular-nums">{s.backtest.winRate}%</td>
+                    <td className="py-3 text-right tabular-nums">{f(m.winRate, 0, "%")}</td>
                     <td className="py-3 text-right tabular-nums text-rose-400">
-                      {s.backtest.maxDrawdown.toFixed(1)}%
+                      {f(m.maxDrawdown, 1, "%")}
                     </td>
+                    <td className="py-3 text-right tabular-nums">{f(m.equityWeight, 0, "%")}</td>
+                    <td className="py-3 text-right tabular-nums">{f(m.bondWeight, 0, "%")}</td>
                     <td className="py-3 text-right tabular-nums">
-                      {s.metadata.equityWeight.toFixed(0)}%
-                    </td>
-                    <td className="py-3 text-right tabular-nums">
-                      {s.metadata.bondWeight.toFixed(0)}%
-                    </td>
-                    <td className="py-3 text-right tabular-nums">
-                      {(s.metadata.turnover * 100).toFixed(0)}%
+                      {m.turnover == null ? "—" : (m.turnover * 100).toFixed(0) + "%"}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

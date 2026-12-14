@@ -122,8 +122,27 @@ export default function DashboardView({ tier, onNavigate }: DashboardViewProps) 
       if (results[0].status === "fulfilled") setSummary(results[0].value);
       if (results[1].status === "fulfilled") {
         const d = results[1].value;
-        setIndicators(d.indicators || []);
-        setQuotes(d.quotes || {});
+        // Backend returns indicators as an object { values, triggers, activeTriggers, activeCount }.
+        // The UI needs the flat array and maps currentValue/triggerValue -> value/threshold.
+        const raw = Array.isArray(d?.indicators?.triggers)
+          ? d.indicators.triggers
+          : Array.isArray(d?.indicators)
+            ? d.indicators
+            : [];
+        setIndicators(
+          raw.map((t: Record<string, unknown>) => ({
+            name: String(t.name ?? ""),
+            nameHe: t.nameHe as string | undefined,
+            triggered: Boolean(t.triggered),
+            type: String(t.type ?? ""),
+            value: (typeof t.currentValue === "number" ? t.currentValue : t.value) as number,
+            threshold: (t.triggerValue ?? t.threshold) as number | undefined,
+            action: t.action as string | undefined,
+            actionHe: t.actionHe as string | undefined,
+            priority: t.priority as string | undefined,
+          }))
+        );
+        setQuotes(d?.quotes && typeof d.quotes === "object" ? d.quotes : {});
       }
       if (results[2].status === "fulfilled") {
         const d = results[2].value;
@@ -131,10 +150,10 @@ export default function DashboardView({ tier, onNavigate }: DashboardViewProps) 
       }
       if (results[3].status === "fulfilled") {
         const d = results[3].value;
-        const plans = d.plans || [];
+        const plans = Array.isArray(d?.plans) ? d.plans : [];
         let count = 0;
         for (const p of plans) {
-          if (p.proposals) count += p.proposals.filter((o: { status: string }) => o.status === "pending").length;
+          if (Array.isArray(p?.proposals)) count += p.proposals.filter((o: { status: string }) => o.status === "pending").length;
         }
         setPendingOrders(count);
       }
@@ -145,7 +164,7 @@ export default function DashboardView({ tier, onNavigate }: DashboardViewProps) 
     return () => clearInterval(interval);
   }, []);
 
-  const triggeredAlerts = indicators.filter(i => i.triggered);
+  const triggeredAlerts = Array.isArray(indicators) ? indicators.filter(i => i.triggered) : [];
   const usCapital = 4100;
   const ilCapitalILS = 85000;
   const ilCapitalUSD = ilCapitalILS / USD_ILS_RATE;
