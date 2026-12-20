@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CartesianGrid, LabelList, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, arr, dateStr, dateTime, errMsg, HORIZONS, horizonLabel, num, pct } from "@/lib/engine";
-import { Badge, Empty, EquityChart, ErrorBox, inputStyle, muted, Note, rowBorder, Section, signColor, Spinner, Stat, Table, Td, Th, tooltipStyle, WeightsBars } from "./ui";
+import { Badge, Empty, EquityChart, ErrorBox, inputStyle, InvestorBlock, muted, Note, RobustnessBlock, VerdictBadge, rowBorder, Section, signColor, Spinner, Stat, Table, Td, Th, tooltipStyle, WeightsBars } from "./ui";
 
 const SEG_LABEL: Record<string, string> = { train: "Past (train)", validation: "Present (validation)", test: "Future (held-out test)" };
 const yearsAgo = (y: number) => new Date(Date.now() - y * 365.25 * 86400000).toISOString().slice(0, 10);
@@ -86,7 +86,7 @@ function Sweep() {
 
           <Table>
             <thead><tr style={rowBorder}>
-              <Th>Risk</Th><Th>Best strategy</Th><Th right>Future return/yr</Th><Th right>Future max DD</Th><Th right>Future Sharpe</Th><Th right>Present return/yr</Th>
+              <Th>Risk</Th><Th>Best strategy</Th><Th right>Future return/yr</Th><Th right>Future max DD</Th><Th right>Future Sharpe</Th><Th right>Present return/yr</Th><Th right>After tax/yr</Th><Th>Luck check</Th>
               <Th right>{horizonLabel(result.horizonDays)} weak</Th><Th right>{horizonLabel(result.horizonDays)} typical</Th><Th right>{horizonLabel(result.horizonDays)} strong</Th><Th right>Chance of loss</Th>
             </tr></thead>
             <tbody>
@@ -97,6 +97,7 @@ function Sweep() {
                     <Td mono color="var(--accent-light)">{l.riskLevel}</Td><Td color="var(--text)">{l?.best?.name ?? "—"}</Td>
                     <Td right mono color={signColor(t?.cagr)}>{pct(t?.cagr)}</Td><Td right mono color="var(--red)">{pct(t?.maxDrawdown)}</Td><Td right mono>{num(t?.sharpe)}</Td>
                     <Td right mono color={signColor(v?.cagr)}>{pct(v?.cagr)}</Td>
+                    <Td right mono color={signColor(l?.investor?.afterTaxCagr)}>{pct(l?.investor?.afterTaxCagr)}</Td><Td><VerdictBadge r={l?.robustness} /></Td>
                     <Td right mono color={signColor(f?.p10)}>{pct(f?.p10, 1, true)}</Td><Td right mono color={signColor(f?.p50)}>{pct(f?.p50, 1, true)}</Td><Td right mono color={signColor(f?.p90)}>{pct(f?.p90, 1, true)}</Td><Td right mono>{pct(f?.probLoss, 0)}</Td>
                   </tr>
                 );
@@ -105,7 +106,7 @@ function Sweep() {
                 <tr style={rowBorder}>
                   <Td mono>—</Td><Td>Benchmark: {bench.symbol} buy &amp; hold (whole period)</Td>
                   <Td right mono color={signColor(bench.metrics.cagr)}>{pct(bench.metrics.cagr)}</Td><Td right mono color="var(--red)">{pct(bench.metrics.maxDrawdown)}</Td><Td right mono>{num(bench.metrics.sharpe)}</Td>
-                  <Td right>—</Td><Td right>—</Td><Td right>—</Td><Td right>—</Td><Td right>—</Td>
+                  <Td right>—</Td><Td right>—</Td><Td>—</Td><Td right>—</Td><Td right>—</Td><Td right>—</Td><Td right>—</Td>
                 </tr>
               )}
             </tbody>
@@ -119,6 +120,8 @@ function Sweep() {
                 { name: sel.best?.name ?? "Strategy", color: "#7c5cfc", points: arr(sel.equity) },
                 ...(bench ? [{ name: `${bench.symbol} buy & hold`, color: "#64748b", points: arr<any>(bench.equity) }] : []),
               ]} />
+              <RobustnessBlock r={sel.robustness} method={sel.method} />
+              <InvestorBlock v={sel.investor} preTaxCagr={sel.best?.metrics?.full?.cagr} />
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div><p className="stat-label mb-2">Weights if rebalanced today</p><WeightsBars weights={sel.weights} /></div>
                 <div>
@@ -208,6 +211,7 @@ function Sandbox({ strategies }: { strategies: any[] }) {
             { name: res.strategy?.name ?? "Strategy", color: "#7c5cfc", points: arr(res.equity) },
             ...(res.benchmark ? [{ name: `${res.benchmark.symbol} buy & hold`, color: "#64748b", points: arr<any>(res.benchmark.equity) }] : []),
           ]} />
+          <InvestorBlock v={res.investor} preTaxCagr={m.cagr} />
           <div><p className="stat-label mb-2">Weights if rebalanced today</p><WeightsBars weights={res.currentWeights} /></div>
         </div>
       )}

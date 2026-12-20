@@ -127,3 +127,55 @@ export function WeightsBars({ weights, names }: { weights: Record<string, number
     </div>
   );
 }
+
+
+const VERDICT: Record<string, { tone: "green" | "yellow" | "red"; text: string }> = {
+  robust: { tone: "green", text: "Holds up" }, plausible: { tone: "yellow", text: "Plausible" }, fragile: { tone: "red", text: "Likely over-fitted" },
+};
+export function VerdictBadge({ r }: { r: any }) {
+  const v = VERDICT[r?.verdict as string];
+  return v ? <Badge tone={v.tone}>{v.text}</Badge> : <span style={muted}>—</span>;
+}
+const fmtPct = (x: unknown, d = 1) => (typeof x === "number" && Number.isFinite(x) ? `${(x * 100).toFixed(d)}%` : "—");
+
+/** How much of the winning backtest is likely to be luck. */
+export function RobustnessBlock({ r, method }: { r: any; method?: string }) {
+  if (!r) return null;
+  return (
+    <div className="rounded-xl p-4" style={{ background: "rgba(255,255,255,0.03)", border: "1px solid var(--border)" }} data-testid="robustness">
+      <div className="flex items-center gap-2 mb-3 flex-wrap">
+        <p className="text-xs font-bold">Is this result luck?</p><VerdictBadge r={r} />
+        {method === "ensemble" && <Badge tone="accent">Blend of the top three</Badge>}
+      </div>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <Stat label="Chance the edge is real" value={fmtPct(r.deflatedSharpe, 0)} hint="deflated Sharpe ratio" />
+        <Stat label="Chance of over-fitting" value={fmtPct(r.pbo, 0)} hint="winner lands in the bottom half later" />
+        <Stat label="Edge kept out of sample" value={fmtPct(r.retention, 0)} hint="typical share of the backtest edge" />
+        <Stat label="Return after that haircut" value={fmtPct(r.adjustedCagr)} hint="a more cautious yearly figure" />
+      </div>
+      <p className="text-[11px] mt-3 leading-relaxed" style={muted}>
+        {r.trials} strategies were compared at this risk level (about {r.effectiveTrials} independent ones, since many move together). The best of that many would show a Sharpe of about {typeof r.expectedMaxSharpe === "number" ? r.expectedMaxSharpe.toFixed(2) : "—"} by chance alone; this one shows {typeof r.sharpe === "number" ? r.sharpe.toFixed(2) : "—"}. These checks use only the past and present segments.
+      </p>
+    </div>
+  );
+}
+
+/** The same result after capital-gains tax and restated in shekels. */
+export function InvestorBlock({ v, preTaxCagr }: { v: any; preTaxCagr?: number }) {
+  if (!v) return null;
+  return (
+    <div className="rounded-xl p-4" style={{ background: "rgba(255,255,255,0.03)", border: "1px solid var(--border)" }} data-testid="investor-view">
+      <p className="text-xs font-bold mb-3">What you would keep (whole backtest period)</p>
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+        <Stat label="Before tax" value={fmtPct(preTaxCagr)} hint="per year, in dollars" />
+        <Stat label={`After ${fmtPct(v.taxRate, 0)} tax`} value={fmtPct(v.afterTaxCagr)} hint="per year, on realised gains" />
+        <Stat label="Lost to tax" value={fmtPct(v.taxDrag, 2)} hint="per year" />
+        <Stat label="In shekels" value={v.ils ? fmtPct(v.ils.cagr) : "—"} hint={v.ils ? `USD/ILS moved ${fmtPct(v.ils.fxChange, 0)}` : "exchange rate not stored"} />
+        <Stat label="Worst drop in shekels" value={v.ils ? fmtPct(v.ils.maxDrawdown) : "—"} color="var(--red)" />
+      </div>
+      <p className="text-[11px] mt-3 leading-relaxed" style={muted}>
+        Tax is charged on gains realised at each monthly rebalance, losses offset gains and carry forward, and trading costs are deductible. Gains not yet sold would still owe about {fmtPct(v.deferredTax)} of the final value. Dividend tax and the Israeli inflation adjustment are not modelled. The shekel figures are before tax.
+      </p>
+    </div>
+  );
+}

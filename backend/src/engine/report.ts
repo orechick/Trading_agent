@@ -57,7 +57,7 @@ export async function generateReport(kind: "daily" | "manual" = "daily"): Promis
   const strong = views.filter((v) => Math.abs(v.view) >= 0.1).sort((a, b) => b.view - a.view);
   L.push(``, `## Sentiment`);
   if (strong.length) {
-    L.push(`Most positive: ${strong.slice(0, 5).map((v) => `${v.symbol} ${v.view.toFixed(2)} (${v.items})`).join(", ")}.`);
+    L.push(`Most positive: ${strong.filter((v) => v.view > 0).slice(0, 5).map((v) => `${v.symbol} ${v.view.toFixed(2)} (${v.items})`).join(", ") || "none"}.`);
     L.push(`Most negative: ${strong.slice(-5).reverse().filter((v) => v.view < 0).map((v) => `${v.symbol} ${v.view.toFixed(2)} (${v.items})`).join(", ") || "none"}.`);
   } else L.push(`No asset has a strong sentiment reading right now.`);
 

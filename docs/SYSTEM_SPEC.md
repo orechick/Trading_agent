@@ -244,3 +244,24 @@ prices (provider chain → Postgres)          signals (news / Reddit / StockTwit
 5. Monthly rebalance only; no intraday or event-driven logic.
 6. ML return model (phase P8) not built — learning is calibration + trust weights + LLM-proposed strategies.
 7. Live IBKR execution still needs a running Client Portal gateway.
+
+---
+
+## v4 — components added after the first production run
+
+| Gap found in v3 | What was built | Where |
+|---|---|---|
+| No API authentication | Optional `API_TOKEN` on every backend route (health and ingest excepted), per-client rate limiting, dashboard login (`DASHBOARD_PASSWORD`), key forwarded server-side only (`BACKEND_API_TOKEN`) | `backend/src/auth.ts`, `dashboard/middleware.ts`, `dashboard/lib/session.ts`, `dashboard/lib/backend.ts` |
+| The best of hundreds of backtests is optimistic | Deflated Sharpe Ratio and Probability of Backtest Overfitting (CSCV, 8 blocks) per risk level, on train+validation only; a luck-adjusted return | `backend/src/engine/robustness.ts` |
+| A single winner can be a lucky winner | Equal blend of the top three non-blend strategies, used when the winner is flagged fragile (PBO > 0.4) or the blend outscores it | `runScenarios` in `scenarios.ts` |
+| No tax or currency model | Capital-gains tax on realised gains (average cost, losses carried forward, costs deductible, settled yearly) and the curve restated in ILS with the stored USD/ILS series | `simulate` in `backtest.ts`, `investorView` in `scenarios.ts` |
+| No ML return model | `ml_ridge` family: ridge regression of next-month relative return on six price features, refitted on past data at each rebalance; inspectable via `/api/ml/explain` | `strategies.ts` |
+| No scheduled reports | Digest written after every cycle, stored in `reports`, shown in the Learning tab, sent to Telegram when configured | `backend/src/engine/report.ts` |
+| Google Finance tab failed on quota errors | Falls back to stored prices and collected headlines (with an LLM summary when one answers) and labels the answer as such | `backend/src/services/google-finance.ts` |
+
+### Still open
+
+- **Continuous prices** need a keyed provider (`TWELVEDATA_API_KEY`). Yahoo refuses Railway's addresses, and no key-less source was found that permits automated access.
+- **Survivorship bias**: the stock universe is today's large caps. It is only handled by the 4% return haircut in the fitness function; point-in-time index membership is not available.
+- **Tax model simplifications**: dividends and the Israeli inflation adjustment are not modelled; ILS figures are before tax.
+- **Learning loop**: forecasts are graded 7–30 days after they are made, so real-outcome learning starts only after the first evaluation date.

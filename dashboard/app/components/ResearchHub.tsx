@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import TradingViewWidget from "./TradingViewWidget";
 import SignalsPanel from "./SignalsPanel";
+import SymbolBrief from "./SymbolBrief";
 
 const QUICK_SYMBOLS = ["SPY", "QQQ", "AAPL", "NVDA", "TA35"];
 
@@ -148,6 +149,7 @@ export default function ResearchHub(_props: Partial<ResearchHubProps> = {}) {
   return (
     <div className="fade-in">
       <div className="mb-6"><SignalsPanel /></div>
+      <div className="mb-6"><SymbolBrief /></div>
       {/* Filter Bar */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 mb-6">
         <div className="flex gap-1.5 flex-wrap">

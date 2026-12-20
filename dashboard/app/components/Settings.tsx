@@ -22,6 +22,9 @@ export default function Settings() {
   const [form, setForm] = useState({ symbol: "", name: "", kind: "stock", asset_class: "equity" });
   const [adding, setAdding] = useState(false);
   const [showSymbols, setShowSymbols] = useState(false);
+  const [auth, setAuth] = useState<any>(null);
+  const [backendAuth, setBackendAuth] = useState<boolean | null>(null);
+  const [taxPct, setTaxPct] = useState("25");
 
   const load = useCallback(async () => {
     setLoading(true); setError(null); setDbError(null);
@@ -29,6 +32,9 @@ export default function Settings() {
     const [h, u] = await Promise.allSettled([api("data/health"), api("universe")]);
     if (h.status === "fulfilled") setHealth(h.value); else setDbError(errMsg(h.reason));
     if (u.status === "fulfilled") setUniverse(arr(u.value?.assets));
+    try { setAuth(await (await fetch("/api/auth/status", { cache: "no-store" })).json()); } catch { /* shown as unknown */ }
+    try { setBackendAuth(!!(await (await fetch("/api/health", { cache: "no-store" })).json())?.services?.apiAuth); } catch { /* unknown */ }
+    try { const p = (await api("profile"))?.profile; if (typeof p?.taxRate === "number") setTaxPct(String(Math.round(p.taxRate * 1000) / 10)); } catch { /* database off */ }
     setLoading(false);
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -55,6 +61,14 @@ export default function Settings() {
     } catch (e) { setMsg({ tone: "warn", text: errMsg(e) }); }
     setAdding(false);
   };
+
+  const saveTax = async () => {
+    const v = Number(taxPct);
+    if (!Number.isFinite(v) || v < 0 || v > 60) { setMsg({ tone: "warn", text: "Enter a tax rate between 0 and 60 percent." }); return; }
+    try { await api("profile", { method: "PUT", body: { taxRate: v / 100 } }); setMsg({ tone: "info", text: `Capital-gains tax rate saved as ${v}%. It is used from the next sweep or backtest.` }); }
+    catch (e) { setMsg({ tone: "warn", text: errMsg(e) }); }
+  };
+  const signOut = async () => { await fetch("/api/auth/logout", { method: "POST" }); window.location.href = "/login"; };
 
   const remove = async (symbol: string) => {
     setMsg(null);
@@ -119,6 +133,21 @@ export default function Settings() {
                 <div><p className="mono font-semibold" style={{ color: "var(--text)" }}>{k.name}</p><p style={muted}>{k.why}</p></div>
               </div>
             ))}
+          </div>
+        </Section>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Section title="Access" subtitle="Who can reach this system.">
+          <Row label="Dashboard password" ok={!!auth?.loginEnabled} detail={auth?.loginEnabled ? "required to open this app" : "off — anyone with the link can open this app. Set DASHBOARD_PASSWORD on the dashboard service."} />
+          <Row label="Backend API key" ok={!!backendAuth} detail={backendAuth ? "the backend refuses requests without the key" : "off — the backend URL answers anyone. Set API_TOKEN on the backend and BACKEND_API_TOKEN on the dashboard."} />
+          <Row label="Dashboard holds the key" ok={!!auth?.backendKey} detail={auth?.backendKey ? "sent server-side only, never to the browser" : "not set"} />
+          {auth?.loginEnabled && <button onClick={signOut} className="btn-outline mt-3" data-testid="signout-btn">Sign out</button>}
+        </Section>
+        <Section title="Tax" subtitle="Used for the after-tax figures. Israel charges 25% on real capital gains for most private investors; this is a simplification, not tax advice.">
+          <div className="flex items-end gap-3">
+            <div><label className="stat-label" htmlFor="tax-rate">Capital-gains tax, %</label><br /><input id="tax-rate" value={taxPct} onChange={(e) => setTaxPct(e.target.value)} inputMode="decimal" style={{ ...inputStyle, width: 90 }} className="mono mt-1" /></div>
+            <button onClick={saveTax} className="btn-outline" data-testid="tax-save">Save</button>
           </div>
         </Section>
       </div>

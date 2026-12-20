@@ -1,3 +1,4 @@
+import { backendFetch } from "@/lib/backend";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +20,7 @@ export async function GET(req: Request) {
         : resource === "accounts"
         ? "/api/ibkr/accounts"
         : "/api/ibkr/status";
-    const res = await fetch(`${BACKEND_URL}${path}`, { next: { revalidate: 0 } });
+    const res = await backendFetch(`${BACKEND_URL}${path}`, { next: { revalidate: 0 } });
     if (!res.ok) throw new Error(`Backend ${res.status}`);
     return NextResponse.json(await res.json());
   } catch {
@@ -39,7 +40,7 @@ export async function POST(req: Request) {
       action === "confirm" ? "/api/ibkr/confirm" : "/api/ibkr/execute";
     const method = action === "cancel" ? "DELETE" : "POST";
     const target = action === "cancel" ? "/api/ibkr/order" : path;
-    const res = await fetch(`${BACKEND_URL}${target}`, {
+    const res = await backendFetch(`${BACKEND_URL}${target}`, {
       method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),

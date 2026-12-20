@@ -1,3 +1,4 @@
+import { backendFetch } from "@/lib/backend";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
@@ -10,7 +11,7 @@ export async function POST(req: Request) {
     const action = url.searchParams.get("action") || "analyze";
     const body = await req.json();
     const endpoint = action === "insight" ? "/api/llm/insight" : "/api/llm/analyze";
-    const res = await fetch(`${BACKEND_URL}${endpoint}`, {
+    const res = await backendFetch(`${BACKEND_URL}${endpoint}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -27,7 +28,7 @@ export async function GET(req: Request) {
   try {
     const url = new URL(req.url);
     const limit = url.searchParams.get("limit") || "20";
-    const res = await fetch(`${BACKEND_URL}/api/llm/history?limit=${limit}`, { cache: "no-store" });
+    const res = await backendFetch(`${BACKEND_URL}/api/llm/history?limit=${limit}`, { cache: "no-store" });
     if (!res.ok) throw new Error(`Backend ${res.status}`);
     return NextResponse.json(await res.json());
   } catch {

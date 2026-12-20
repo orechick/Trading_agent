@@ -1,3 +1,4 @@
+import { backendFetch } from "@/lib/backend";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +15,7 @@ export async function GET(req: Request) {
     const backendUrl = category
       ? `${BACKEND_URL}/api/news?category=${category}`
       : `${BACKEND_URL}/api/news`;
-    const res = await fetch(backendUrl, { next: { revalidate: 0 } });
+    const res = await backendFetch(backendUrl, { next: { revalidate: 0 } });
     if (!res.ok) throw new Error(`Backend ${res.status}`);
     const data = await res.json();
     return NextResponse.json(data);

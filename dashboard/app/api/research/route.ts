@@ -1,3 +1,4 @@
+import { backendFetch } from "@/lib/backend";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +14,7 @@ export async function GET(req: Request) {
     if (category) params.set("category", category);
     if (query) params.set("q", query);
     const qs = params.toString() ? `?${params}` : "";
-    const res = await fetch(`${BACKEND_URL}/api/research${qs}`, { cache: "no-store" });
+    const res = await backendFetch(`${BACKEND_URL}/api/research${qs}`, { cache: "no-store" });
     if (!res.ok) throw new Error(`Backend ${res.status}`);
     return NextResponse.json(await res.json());
   } catch {

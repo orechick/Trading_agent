@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import { api, arr, dateStr, dateTime, errMsg, HORIZONS, horizonLabel, num, pct, usd } from "@/lib/engine";
-import { Badge, Empty, EquityChart, ErrorBox, inputStyle, muted, Note, PALETTE, rowBorder, Section, signColor, Spinner, Stat, Table, Td, Th, tooltipStyle } from "./ui";
+import { Badge, Empty, EquityChart, ErrorBox, inputStyle, InvestorBlock, muted, Note, PALETTE, RobustnessBlock, rowBorder, Section, signColor, Spinner, Stat, Table, Td, Th, tooltipStyle } from "./ui";
 
 const RISK_TEXT: Record<number, string> = {
   1: "Capital preservation — at most ~28% outside bonds", 2: "Very conservative — up to ~36% outside bonds", 3: "Conservative — up to ~44% outside bonds",
@@ -217,6 +217,10 @@ export default function PortfolioView(_props: { onNavigate?: (v: string) => void
                   </p>
                 </>
               ) : <p className="text-xs" style={muted}>Not enough history to measure a {horizonLabel(target.horizonDays)} outcome range for this period.</p>}
+            </div>
+            <div className="mt-5 space-y-5">
+              <RobustnessBlock r={ex?.robustness} method={ex?.selection?.method} />
+              <InvestorBlock v={ex?.investor} preTaxCagr={target?.metrics?.full?.cagr} />
             </div>
           </Section>
 

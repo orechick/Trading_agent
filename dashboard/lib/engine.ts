@@ -6,6 +6,7 @@ export async function api<T = any>(path: string, init?: { method?: string; body?
     body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
     cache: "no-store",
   });
+  if (res.status === 401 && typeof window !== "undefined") { window.location.href = "/login"; throw new Error("Your session has ended. Please sign in again."); }
   let data: any = null;
   try { data = await res.json(); } catch { /* handled below */ }
   if (!res.ok) throw new Error(data?.error ? String(data.error) : `Request failed (HTTP ${res.status})`);

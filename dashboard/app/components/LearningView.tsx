@@ -41,6 +41,81 @@ function LogEntry({ e }: { e: any }) {
   );
 }
 
+function Reports() {
+  const [reports, setReports] = useState<any[]>([]);
+  const [open, setOpen] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try { const r = arr<any>((await api("reports"))?.reports); setReports(r); setOpen((o) => o ?? r[0]?.id ?? null); } catch (e) { setError(errMsg(e)); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const generate = async () => {
+    setBusy(true); setError(null);
+    try { const r = await api("reports/generate", { method: "POST", body: {} }); await load(); setOpen(r?.id ?? null); } catch (e) { setError(errMsg(e)); }
+    setBusy(false);
+  };
+  const cur = reports.find((r) => r.id === open);
+  return (
+    <Section title="Reports" subtitle="A plain-language digest written after every daily cycle from what is stored in the database. It is also sent to Telegram when a bot is configured."
+      right={<button onClick={generate} disabled={busy} className="btn-outline flex items-center gap-2" data-testid="report-btn" style={busy ? { opacity: 0.6 } : undefined}>{busy ? <><Spinner /> Writing…</> : "Write a report now"}</button>}>
+      <ErrorBox error={error} />
+      {reports.length ? (
+        <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
+          <div className="space-y-1" style={{ maxHeight: 420, overflowY: "auto" }}>
+            {reports.map((r) => <button key={r.id} onClick={() => setOpen(r.id)} className="block w-full text-left rounded-lg px-3 py-2 text-xs"
+              style={open === r.id ? { background: "rgba(124,92,252,0.12)", color: "var(--text)" } : { color: "var(--text-muted)" }}>{dateTime(r.created_at)}<br /><span className="text-[10px]">{r.kind}</span></button>)}
+          </div>
+          <div className="lg:col-span-3 text-xs leading-relaxed space-y-1" data-testid="report-body" style={{ color: "var(--text-secondary)", wordBreak: "break-word" }}>
+            {String(cur?.body ?? "").split("\n").map((line, i) => line.startsWith("## ")
+              ? <p key={i} className="font-bold pt-2" style={{ color: "var(--text)" }}>{line.slice(3)}</p>
+              : line.trim() ? <p key={i}>{line}</p> : null)}
+          </div>
+        </div>
+      ) : <Empty>No report yet. One is written at the end of every cycle, or press “Write a report now”.</Empty>}
+    </Section>
+  );
+}
+
+function MlModel() {
+  const [data, setData] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { api("ml/explain").then(setData).catch((e) => setError(errMsg(e))); }, []);
+  const coef = arr<any>(data?.coefficients), rank = arr<any>(data?.ranking);
+  const maxB = Math.max(1e-9, ...coef.map((c) => Math.abs(c.beta ?? 0)));
+  return (
+    <Section title="Machine-learned return model" subtitle="A ridge regression refitted every month on past data only. It predicts which assets will beat their peers over the next month from six price features, and competes in the sweep like any other strategy.">
+      {error ? <Empty>{error}</Empty> : !data ? <div className="text-xs flex items-center gap-2" style={muted}><Spinner /> Fitting on stored history…</div> : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div>
+            <p className="stat-label mb-2">What the model currently weighs ({data.strategy?.name}, as of {dateStr(data.asOf)}, {num(data.samples, 0)} samples)</p>
+            <div className="space-y-2">
+              {coef.map((c) => (
+                <div key={c.feature} className="flex items-center gap-3 text-xs">
+                  <span className="w-40 shrink-0" style={{ color: "var(--text-secondary)" }}>{c.feature}</span>
+                  <div className="flex-1 h-2 rounded-full" style={{ background: "rgba(255,255,255,0.05)" }}>
+                    <div className="h-2 rounded-full" style={{ width: `${(Math.abs(c.beta) / maxB) * 100}%`, background: c.beta >= 0 ? "var(--green)" : "var(--red)" }} />
+                  </div>
+                  <span className="mono w-14 text-right" style={{ color: signColor(c.beta) }}>{num(c.beta, 3)}</span>
+                </div>
+              ))}
+            </div>
+            <p className="text-[11px] mt-3 leading-relaxed" style={muted}>Green: a higher value has gone with beating peers the following month. Red: with lagging them. Small numbers are normal — next-month returns are mostly noise.</p>
+          </div>
+          <div>
+            <p className="stat-label mb-2">Predicted ranking for the coming month</p>
+            <Table>
+              <thead><tr style={rowBorder}><Th>Top</Th><Th right>Score</Th><Th>Bottom</Th><Th right>Score</Th></tr></thead>
+              <tbody>{rank.slice(0, 6).map((r, i) => { const b = rank[rank.length - 1 - i]; return (
+                <tr key={r.symbol} style={rowBorder}><Td color="var(--text)">{r.symbol}</Td><Td right mono color={signColor(r.score)}>{num(r.score, 2)}</Td><Td color="var(--text)">{b?.symbol}</Td><Td right mono color={signColor(b?.score)}>{num(b?.score, 2)}</Td></tr>); })}</tbody>
+            </Table>
+          </div>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 function stepSummary(s: any): string {
   if (!s || typeof s !== "object") return "—";
   const parts: string[] = [];
@@ -170,6 +245,8 @@ export default function LearningView() {
         </div>
       </div>
 
+      <Reports />
+
       <Section title="Daily cycle runs" subtitle="Prices → signals → grade forecasts → (weekly) new strategies → sweep → proposal → committee → paper portfolio. Runs automatically on weekdays at 22:30 UTC.">
         {runs.length ? (
           <Table>
@@ -198,6 +275,8 @@ export default function LearningView() {
           ) : <Empty>{loading ? "Loading…" : "No strategies yet."}</Empty>}
         </Section>
       </div>
+
+      <MlModel />
 
       <Section title="Graded forecasts — predicted vs realised">
         {graded.length ? (

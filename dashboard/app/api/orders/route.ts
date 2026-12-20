@@ -1,3 +1,4 @@
+import { backendFetch } from "@/lib/backend";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +15,7 @@ export async function POST(req: Request) {
       : action === "send" ? "/api/orders/send"
       : action === "filled" ? "/api/orders/filled"
       : "/api/orders/plan";
-    const res = await fetch(`${BACKEND_URL}${endpoint}`, {
+    const res = await backendFetch(`${BACKEND_URL}${endpoint}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -36,7 +37,7 @@ export async function GET(req: Request) {
       : type === "history" ? "/api/orders/history"
       : type === "approved" && url.searchParams.get("id") ? `/api/orders/approved/${url.searchParams.get("id")}`
       : "/api/orders/plans";
-    const res = await fetch(`${BACKEND_URL}${endpoint}`, { cache: "no-store" });
+    const res = await backendFetch(`${BACKEND_URL}${endpoint}`, { cache: "no-store" });
     if (!res.ok) throw new Error(`Backend ${res.status}`);
     return NextResponse.json(await res.json());
   } catch {

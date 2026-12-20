@@ -109,6 +109,8 @@ export async function getTickerInsight(ticker: string): Promise<GoogleFinanceRes
 
   if (!process.env.GOOGLE_AI_API_KEY) {
     if (!process.env.COMPOSIO_API_KEY) {
+      const alt = await fromStored(`Briefing on ${ticker}: latest price, recent news, sentiment`, ticker, "no Gemini key is configured");
+      if (alt) return alt;
       return {
         query: ticker,
         answer: `Gemini is not configured. Set COMPOSIO_API_KEY (Composio Gemini) or GOOGLE_AI_API_KEY (direct, adds live grounding) on the backend to get insight for ${ticker}.`,

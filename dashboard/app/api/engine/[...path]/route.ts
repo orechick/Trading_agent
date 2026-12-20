@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { backendFetch } from "@/lib/backend";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -12,7 +13,7 @@ async function forward(req: Request, ctx: { params: Promise<{ path: string[] }> 
   const hasBody = req.method !== "GET" && req.method !== "DELETE";
   try {
     const body = hasBody ? await req.text() : undefined;
-    const res = await fetch(url, {
+    const res = await backendFetch(url, {
       method: req.method,
       headers: { "Content-Type": "application/json" },
       body: hasBody ? body || "{}" : undefined,
