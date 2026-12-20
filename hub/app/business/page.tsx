@@ -6,6 +6,15 @@ import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { addRule, deleteRule, setBusiness } from "@/lib/actions";
 
+/** Tax payments are not business expenses: they are shown apart so the P&L is profit before tax. */
+function taxKind(name: string): "vat" | "income" | "bl" | null {
+  if (/מ\. ?ע\. ?מ|מע"?מ|מע״מ/.test(name)) return "vat";
+  if (/מס הכנסה/.test(name)) return "income";
+  if (/ביטוח לאומי/.test(name)) return "bl";
+  return null;
+}
+const TAX_LABEL = { vat: "מע״מ", income: "מקדמות מס הכנסה", bl: "ביטוח לאומי" } as const;
+
 export default async function BusinessPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
   const thisYear = Number(currentMonth().slice(0, 4));
@@ -40,14 +49,20 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
   const byMonth = months.map((month) => {
     const rows = txs.filter((t) => t.cashflow_month === month);
     const income = rows.filter((t) => t.is_income).reduce((s, t) => s + Number(t.amount), 0);
-    const expense = rows.filter((t) => !t.is_income).reduce((s, t) => s + Number(t.amount), 0);
+    const expense = rows.filter((t) => !t.is_income && !taxKind(t.business_name)).reduce((s, t) => s + Number(t.amount), 0);
     return { month, income, expense, net: income - expense, missing: rows.filter((t) => !t.doc_id).length, count: rows.length };
   });
   const income = byMonth.reduce((s, m) => s + m.income, 0);
   const expense = byMonth.reduce((s, m) => s + m.expense, 0);
   const missing = txs.filter((t) => !t.doc_id);
+  const taxes = { vat: 0, income: 0, bl: 0 };
+  for (const t of txs) {
+    const k = taxKind(t.business_name);
+    if (k) taxes[k] += (t.is_income ? -1 : 1) * Number(t.amount);
+  }
+  const taxTotal = taxes.vat + taxes.income + taxes.bl;
   const byCategory = new Map<string, number>();
-  for (const t of txs.filter((t) => !t.is_income)) byCategory.set(t.category, (byCategory.get(t.category) ?? 0) + Number(t.amount));
+  for (const t of txs.filter((t) => !t.is_income && !taxKind(t.business_name))) byCategory.set(t.category, (byCategory.get(t.category) ?? 0) + Number(t.amount));
   const shown = onlyMissing ? missing : txs;
 
   return (
@@ -58,10 +73,11 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
         <a className="btn" href={`/api/business/export?year=${year}`}>ייצוא לרו״ח (CSV)</a>
       </PageHeader>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Stat label="הכנסות העסק" value={ils(income)} />
         <Stat label="הוצאות העסק" value={ils(expense)} />
         <Stat label="רווח לפני מס" value={ils(income - expense)} tone={income - expense >= 0 ? "pos" : "neg"} />
+        <Stat label="מסים ששולמו" value={ils(taxTotal)} hint={`מע״מ ${ils(taxes.vat)} · מס הכנסה ${ils(taxes.income)} · ב״ל ${ils(taxes.bl)}`} />
         <Stat label="עסקאות בלי חשבונית" value={String(missing.length)} tone={missing.length ? "warn" : "pos"} hint={`מתוך ${txs.length} עסקאות`} />
       </div>
 
@@ -78,6 +94,14 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
               <tr className="font-semibold"><td>סה״כ</td><td className="text-end"><Money value={expense} /></td></tr>
             </tbody></table>
           ) : <Empty>אין הוצאות מתויגות</Empty>}
+          {taxTotal ? (
+            <>
+              <div className="card-title mt-4">תשלומי מסים (לא נכללים ברווח)</div>
+              <table className="tbl"><tbody>
+                {(Object.keys(taxes) as (keyof typeof taxes)[]).filter((k) => taxes[k]).map((k) => <tr key={k}><td>{TAX_LABEL[k]}</td><td className="text-end"><Money value={taxes[k]} /></td></tr>)}
+              </tbody></table>
+            </>
+          ) : null}
         </div>
       </div>
 

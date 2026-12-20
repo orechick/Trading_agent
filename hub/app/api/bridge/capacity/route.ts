@@ -12,7 +12,7 @@ export async function GET() {
       typicalIncome: Math.round(cap.baseline.income),
       typicalExpense: Math.round(cap.baseline.expense),
       surplus: Math.round(cap.monthlySurplus),
-      alreadyCommittedToInvestments: Math.round(cap.plannedMonthlyDeposits),
+      alreadyCommittedToInvestments: Math.round(Math.max(cap.plannedMonthlyDeposits, cap.baseline.investOut)),
       reserveForPlannedExpenses: Math.round(cap.reserveMonthly),
       additionalInvestable: Math.round(cap.additionalMonthly),
     },

@@ -187,6 +187,20 @@ CREATE TABLE IF NOT EXISTS hub.settings (
 ALTER TABLE hub.tx_meta ADD COLUMN IF NOT EXISTS invest_account_id integer;
 
 INSERT INTO hub.business_rules (field, pattern) VALUES ('category', 'עסק איילת') ON CONFLICT DO NOTHING;
+
+-- Where a document came from (upload, gmail) and its id there, so imports never duplicate.
+ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'upload';
+ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS source_ref text;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_source_ref_idx ON hub.documents (source, source_ref) WHERE source_ref IS NOT NULL;
+
+-- One-time: tax authorities only a business pays (VAT, self-employed income tax) belong to Ayelet's business.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM hub.settings WHERE key = 'seed_tax_rules') THEN
+    INSERT INTO hub.business_rules (field, pattern) VALUES
+      ('business_name', 'מ. ע. מ.'), ('business_name', 'מס הכנסה עצמאים'), ('business_name', 'החזרי מע"מ');
+    INSERT INTO hub.settings (key, value) VALUES ('seed_tax_rules', 'true');
+  END IF;
+END $$;
 `;
 
 async function ensureSchema(): Promise<void> {

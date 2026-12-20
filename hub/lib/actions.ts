@@ -1,5 +1,6 @@
 "use server";
 
+import { DOC_TYPES, insertDocument, isBusinessTx, matchTransaction } from "./documents";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
@@ -333,20 +334,7 @@ export async function pullIbkr(_prev: string | null, f: FormData): Promise<strin
 }
 
 // ---------- documents ----------
-const DOC_TYPES = ["receipt", "invoice", "vehicle", "contract", "other"];
 const MAX_FILE = 12 * 1024 * 1024;
-
-async function suggestTransaction(amount: number | null, date: string | null): Promise<string | null> {
-  if (!amount || !date) return null;
-  const rows = await q<{ transaction_id: string }>(
-    `SELECT t.transaction_id FROM transactions t
-     WHERE abs(t.amount - $1) <= 0.5 AND t.tx_date BETWEEN $2::date - 3 AND $2::date + 10
-       AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.transaction_id = t.transaction_id)
-     LIMIT 2`,
-    [amount, date],
-  );
-  return rows.length === 1 ? rows[0].transaction_id : null;
-}
 
 export async function uploadDocuments(_prev: string | null, f: FormData): Promise<string | null> {
   await guard();
@@ -362,28 +350,20 @@ export async function uploadDocuments(_prev: string | null, f: FormData): Promis
     const data = Buffer.from(await file.arrayBuffer());
     const mime = file.type || "application/octet-stream";
     const ocr = await extractDocument(data, mime);
-    const txId = presetTx ?? (await suggestTransaction(ocr?.amount ?? null, ocr?.date ?? null));
-    const txBusiness = txId
-      ? Boolean((await q1<{ b: boolean }>("SELECT coalesce(is_business,false) AS b FROM tx_meta WHERE transaction_id = $1", [txId]))?.b)
-      : false;
-    await q(
-      `INSERT INTO documents (filename, mime, size, data, doc_type, vendor, amount, doc_date, doc_number, is_business, transaction_id, ocr)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-      [
-        file.name.slice(0, 200),
-        mime,
-        file.size,
-        data,
-        presetType ?? ocr?.doc_type ?? "receipt",
-        ocr?.vendor ?? null,
-        ocr?.amount ?? null,
-        ocr?.date ?? null,
-        ocr?.doc_number ?? null,
-        business || txBusiness,
-        txId,
-        ocr ? JSON.stringify(ocr) : null,
-      ],
-    );
+    const txId = presetTx ?? (await matchTransaction(ocr?.amount ?? null, ocr?.date ?? null, [ocr?.vendor, file.name]));
+    await insertDocument({
+      filename: file.name,
+      mime,
+      data,
+      docType: presetType ?? ocr?.doc_type ?? "receipt",
+      vendor: ocr?.vendor ?? null,
+      amount: ocr?.amount ?? null,
+      docDate: ocr?.date ?? null,
+      docNumber: ocr?.doc_number ?? null,
+      isBusiness: business || (await isBusinessTx(txId)),
+      transactionId: txId,
+      ocr,
+    });
     saved++;
     if (txId) linked++;
   }

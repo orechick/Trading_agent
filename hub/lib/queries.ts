@@ -386,7 +386,8 @@ export async function capacity(): Promise<Capacity> {
   const future = proj.slice(1);
   const plannedNetNext12 = future.reduce((s, m) => s + m.planExpense - m.planIncome, 0);
   const reserveMonthly = Math.max(0, plannedNetNext12) / 12;
-  const committed = Math.max(deposits, 0);
+  // Money already flowing to pension/gemel/investments each month is not free cash, whether or not it was planned.
+  const committed = Math.max(deposits, base.investOut, 0);
   const additionalMonthly = Math.max(0, base.net - committed - reserveMonthly - emergencyGap / 12);
   const lowest = Math.min(...proj.map((m) => m.balance ?? Infinity));
   const lumpSumAvailable = Math.max(0, (Number.isFinite(lowest) ? lowest : liquidNow) - emergencyTarget);
