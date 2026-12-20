@@ -1,0 +1,50 @@
+/** Client helper for the backend engine API (proxied through /api/engine). */
+export async function api<T = any>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+  const res = await fetch(`/api/engine/${path.replace(/^\//, "")}`, {
+    method: init?.method ?? (init?.body !== undefined ? "POST" : "GET"),
+    headers: { "Content-Type": "application/json" },
+    body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+    cache: "no-store",
+  });
+  let data: any = null;
+  try { data = await res.json(); } catch { /* handled below */ }
+  if (!res.ok) throw new Error(data?.error ? String(data.error) : `Request failed (HTTP ${res.status})`);
+  return data as T;
+}
+
+const ok = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+
+export function pct(x: unknown, digits = 1, signed = false): string {
+  if (!ok(x)) return "—";
+  const v = x * 100;
+  return `${signed && v > 0 ? "+" : ""}${v.toFixed(digits)}%`;
+}
+export function usd(x: unknown, digits = 0): string {
+  if (!ok(x)) return "—";
+  return x.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+export function num(x: unknown, digits = 2): string {
+  if (!ok(x)) return "—";
+  return x.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+export function dateStr(x: unknown): string {
+  if (typeof x !== "string" || !x) return "—";
+  return x.slice(0, 10);
+}
+export function dateTime(x: unknown): string {
+  if (typeof x !== "string" || !x) return "—";
+  const d = new Date(x);
+  return isNaN(+d) ? "—" : d.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+}
+export const arr = <T = any>(x: unknown): T[] => (Array.isArray(x) ? (x as T[]) : []);
+export const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export const HORIZONS = [
+  { label: "1m", days: 30 }, { label: "3m", days: 91 }, { label: "6m", days: 182 },
+  { label: "1y", days: 365 }, { label: "3y", days: 1095 }, { label: "5y", days: 1825 },
+];
+export const horizonLabel = (days: unknown) => {
+  if (!ok(days)) return "—";
+  const h = HORIZONS.find((x) => x.days === days);
+  return h ? h.label : days >= 365 ? `${(days / 365).toFixed(1)}y` : `${days}d`;
+};

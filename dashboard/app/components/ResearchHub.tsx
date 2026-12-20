@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import TradingViewWidget from "./TradingViewWidget";
+import SignalsPanel from "./SignalsPanel";
 
 const QUICK_SYMBOLS = ["SPY", "QQQ", "AAPL", "NVDA", "TA35"];
 
@@ -80,7 +81,7 @@ function sentimentColor(s?: string): string {
   return "var(--yellow)";
 }
 
-export default function ResearchHub({ tier }: ResearchHubProps) {
+export default function ResearchHub(_props: Partial<ResearchHubProps> = {}) {
   const [items, setItems] = useState<ResearchItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -131,7 +132,7 @@ export default function ResearchHub({ tier }: ResearchHubProps) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          portfolioSummary: `Risk tier: ${tier}`,
+          portfolioSummary: "See the current proposal on the Portfolio tab.",
           indicators: "",
           news: items.slice(0, 5).map((i) => i.title).join("; "),
         }),
@@ -146,6 +147,7 @@ export default function ResearchHub({ tier }: ResearchHubProps) {
 
   return (
     <div className="fade-in">
+      <div className="mb-6"><SignalsPanel /></div>
       {/* Filter Bar */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 mb-6">
         <div className="flex gap-1.5 flex-wrap">

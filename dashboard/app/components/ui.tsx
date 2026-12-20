@@ -1,0 +1,129 @@
+"use client";
+
+import type { CSSProperties, ReactNode } from "react";
+import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+
+export const muted: CSSProperties = { color: "var(--text-muted)" };
+export const PALETTE = ["#7c5cfc", "#10b981", "#f59e0b", "#3b82f6", "#ef4444", "#14b8a6", "#ec4899", "#a3e635", "#f97316", "#8b5cf6", "#06b6d4", "#eab308", "#64748b", "#22c55e", "#e11d48", "#0ea5e9"];
+export const tooltipStyle = { background: "#14161f", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8, fontSize: 12, color: "#e5e7eb" };
+
+export function Spinner({ size = 14 }: { size?: number }) {
+  return <span className="spinner inline-block align-middle" style={{ width: size, height: size, borderColor: "var(--accent)", borderTopColor: "transparent" }} />;
+}
+
+export function ErrorBox({ error, onRetry }: { error: string | null; onRetry?: () => void }) {
+  if (!error) return null;
+  return (
+    <div className="rounded-lg px-4 py-3 text-xs flex items-start justify-between gap-3" role="alert"
+      style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.25)", color: "var(--red)" }}>
+      <span style={{ wordBreak: "break-word" }}>{error}</span>
+      {onRetry && <button onClick={onRetry} className="underline shrink-0 font-semibold">Retry</button>}
+    </div>
+  );
+}
+
+export function Note({ children, tone = "info" }: { children: ReactNode; tone?: "info" | "warn" }) {
+  const c = tone === "warn" ? "245,158,11" : "124,92,252";
+  return <div className="rounded-lg px-4 py-3 text-xs leading-relaxed" style={{ background: `rgba(${c},0.07)`, border: `1px solid rgba(${c},0.22)`, color: "var(--text-secondary)" }}>{children}</div>;
+}
+
+export function Empty({ children }: { children: ReactNode }) {
+  return <div className="text-xs py-6 text-center" style={muted}>{children}</div>;
+}
+
+export function Section({ title, subtitle, right, children }: { title: string; subtitle?: ReactNode; right?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="card">
+      <div className="flex items-start justify-between gap-3 mb-4 flex-wrap">
+        <div>
+          <h3 className="text-sm font-bold">{title}</h3>
+          {subtitle && <p className="text-[11px] mt-0.5 leading-relaxed" style={muted}>{subtitle}</p>}
+        </div>
+        {right}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function Stat({ label, value, color, hint }: { label: string; value: ReactNode; color?: string; hint?: string }) {
+  return (
+    <div>
+      <p className="stat-label">{label}</p>
+      <p className="text-lg font-bold mono" style={{ color: color ?? "var(--text)" }}>{value}</p>
+      {hint && <p className="text-[10px]" style={muted}>{hint}</p>}
+    </div>
+  );
+}
+
+export function Badge({ children, tone = "neutral" }: { children: ReactNode; tone?: "green" | "red" | "neutral" | "accent" | "yellow" }) {
+  if (tone === "green") return <span className="badge-green">{children}</span>;
+  if (tone === "red") return <span className="badge-red">{children}</span>;
+  const s: CSSProperties = tone === "accent" ? { background: "var(--accent-glow)", color: "var(--accent-light)" }
+    : tone === "yellow" ? { background: "rgba(245,158,11,0.12)", color: "#f59e0b" }
+    : { background: "rgba(255,255,255,0.06)", color: "var(--text-secondary)" };
+  return <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={s}>{children}</span>;
+}
+
+export const Th = ({ children, right }: { children?: ReactNode; right?: boolean }) => (
+  <th className={`px-2 py-2 text-[10px] uppercase font-semibold whitespace-nowrap ${right ? "text-right" : "text-left"}`} style={muted}>{children}</th>
+);
+export const Td = ({ children, right, mono, color, title }: { children?: ReactNode; right?: boolean; mono?: boolean; color?: string; title?: string }) => (
+  <td title={title} className={`px-2 py-2 text-xs ${right ? "text-right" : "text-left"} ${mono ? "mono" : ""}`} style={{ color: color ?? "var(--text-secondary)" }}>{children}</td>
+);
+export function Table({ children }: { children: ReactNode }) {
+  return <div className="overflow-x-auto"><table className="w-full">{children}</table></div>;
+}
+export const rowBorder: CSSProperties = { borderBottom: "1px solid var(--border)" };
+export const inputStyle: CSSProperties = { background: "rgba(255,255,255,0.04)", border: "1px solid var(--border)", color: "var(--text)", borderRadius: 8, padding: "6px 10px", fontSize: 12 };
+
+export const signColor = (x: unknown) => (typeof x !== "number" || !Number.isFinite(x) ? "var(--text-muted)" : x >= 0 ? "var(--green)" : "var(--red)");
+
+/** Equity curve(s), each rebased to 100 at its first point. */
+export function EquityChart({ series, height = 260 }: { series: { name: string; color: string; points: { date: string; value: number }[] }[]; height?: number }) {
+  const valid = series.filter((s) => Array.isArray(s.points) && s.points.length > 1);
+  if (!valid.length) return <Empty>No equity curve available.</Empty>;
+  const byDate = new Map<string, Record<string, number | string>>();
+  for (const s of valid) {
+    const base = s.points[0].value || 1;
+    for (const p of s.points) {
+      const row = byDate.get(p.date) ?? { date: p.date };
+      row[s.name] = Math.round((p.value / base) * 10000) / 100;
+      byDate.set(p.date, row);
+    }
+  }
+  const data = [...byDate.values()].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  return (
+    <div style={{ width: "100%", height }}>
+      <ResponsiveContainer>
+        <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+          <CartesianGrid stroke="rgba(255,255,255,0.05)" vertical={false} />
+          <XAxis dataKey="date" tick={{ fontSize: 10, fill: "#8b8fa3" }} minTickGap={50} tickFormatter={(d) => String(d).slice(0, 7)} />
+          <YAxis tick={{ fontSize: 10, fill: "#8b8fa3" }} width={44} domain={["auto", "auto"]} />
+          <Tooltip contentStyle={tooltipStyle} formatter={(v) => (typeof v === "number" ? v.toFixed(1) : String(v))} />
+          <Legend wrapperStyle={{ fontSize: 11 }} />
+          {valid.map((s) => <Line key={s.name} type="monotone" dataKey={s.name} stroke={s.color} dot={false} strokeWidth={1.8} connectNulls isAnimationActive={false} />)}
+        </LineChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+export function WeightsBars({ weights, names }: { weights: Record<string, number> | undefined | null; names?: Record<string, string> }) {
+  const rows = Object.entries(weights ?? {}).filter(([, w]) => typeof w === "number" && w > 0.0005).sort((a, b) => b[1] - a[1]);
+  if (!rows.length) return <Empty>No weights.</Empty>;
+  const max = rows[0][1];
+  return (
+    <div className="space-y-1.5">
+      {rows.map(([s, w], i) => (
+        <div key={s} className="flex items-center gap-2 text-xs" title={names?.[s] ?? s}>
+          <span className="mono font-semibold w-20 shrink-0" style={{ color: "var(--text)" }}>{s}</span>
+          <div className="flex-1 h-2 rounded-full" style={{ background: "rgba(255,255,255,0.05)" }}>
+            <div className="h-2 rounded-full" style={{ width: `${(w / max) * 100}%`, background: PALETTE[i % PALETTE.length] }} />
+          </div>
+          <span className="mono w-14 text-right" style={{ color: "var(--text-secondary)" }}>{(w * 100).toFixed(1)}%</span>
+        </div>
+      ))}
+    </div>
+  );
+}

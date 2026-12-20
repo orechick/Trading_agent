@@ -67,7 +67,7 @@ function statusBadgeClass(status: string): string {
   }
 }
 
-export default function OrderDesk({ tier }: OrderDeskProps) {
+export default function OrderDesk(_props: Partial<OrderDeskProps> = {}) {
   const [plans, setPlans] = useState<ExecutionPlan[]>([]);
   const [activePlan, setActivePlan] = useState<ExecutionPlan | null>(null);
   const [history, setHistory] = useState<OrderProposal[]>([]);
@@ -117,37 +117,29 @@ export default function OrderDesk({ tier }: OrderDeskProps) {
     setLoading((p) => ({ ...p, generate: true }));
     setError(null);
     try {
-      const optRes = await fetch("/api/optimize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          riskLevel: tier === "conservative" ? 3 : tier === "aggressive" ? 8 : 5,
-          horizon: "1y",
-          capitalUS: 4000,
-          capitalIL: 23000,
-        }),
-      });
-      const optData = await optRes.json();
-      if (optData.error) {
-        setError(optData.error);
+      // Orders are built from the latest portfolio proposal; nothing is sent to a broker here.
+      const tRes = await fetch("/api/engine/target/latest", { cache: "no-store" });
+      const target = await tRes.json();
+      if (!tRes.ok || target?.error) {
+        setError(target?.error || "Could not load the current proposal.");
         setLoading((p) => ({ ...p, generate: false }));
         return;
       }
-
-      const planRes = await fetch("/api/orders?action=plan", {
+      if (!target?.id) {
+        setError("There is no portfolio proposal yet. Open the Portfolio tab and press \"Find optimal portfolio\" first.");
+        setLoading((p) => ({ ...p, generate: false }));
+        return;
+      }
+      const planRes = await fetch(`/api/engine/target/${target.id}/plan`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          allocations: optData.consensus || optData.allocations || [],
-          currentPositions: {},
-          cashAvailable: (optData.totalCapital || 27000),
-        }),
+        body: JSON.stringify({ currentPositions: {} }),
       });
       const planData = await planRes.json();
-      if (planData.error) {
-        setError(planData.error);
+      if (!planRes.ok || planData?.error || !planData?.plan) {
+        setError(planData?.error || "Failed to build the order plan.");
       } else {
-        setActivePlan(planData);
+        setActivePlan(planData.plan);
         await fetchPlans();
       }
     } catch {
@@ -260,8 +252,8 @@ export default function OrderDesk({ tier }: OrderDeskProps) {
               Generate Execution Plan
             </h2>
             <p className="text-xs mt-0.5" style={{ color: "var(--text-muted)" }}>
-              Run the portfolio optimizer to create trade proposals based on your
-              risk tier ({tier})
+              Build an order plan from the latest portfolio proposal (Portfolio tab). Every order
+              waits here for your approval; nothing is sent to a broker automatically.
             </p>
           </div>
           <button
@@ -272,7 +264,7 @@ export default function OrderDesk({ tier }: OrderDeskProps) {
             {loading.generate && (
               <span className="spinner" style={{ width: 14, height: 14 }} />
             )}
-            {loading.generate ? "Optimizing..." : "Generate from Optimizer"}
+            {loading.generate ? "Building..." : "Build from latest proposal"}
           </button>
         </div>
         {error && (

@@ -1,334 +1,205 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { api, arr, dateStr, dateTime, errMsg, num } from "@/lib/engine";
+import { Badge, Empty, ErrorBox, inputStyle, muted, Note, rowBorder, Section, Spinner, Stat, Table, Td, Th } from "./ui";
 
-interface SettingsProps {
-  tier: string;
-  onTierChange: (t: string) => void;
+const Dot = ({ ok }: { ok: boolean }) => <span className="inline-block w-2 h-2 rounded-full mr-2" style={{ background: ok ? "var(--green)" : "var(--red)" }} />;
+
+function Row({ label, ok, detail }: { label: string; ok: boolean; detail?: React.ReactNode }) {
+  return <div className="flex items-start justify-between gap-3 py-1.5 text-xs" style={rowBorder}><span style={{ color: "var(--text)" }}><Dot ok={ok} />{label}</span><span className="text-right" style={muted}>{detail}</span></div>;
 }
 
-interface HealthStatus {
-  status: string;
-  uptime: number;
-  lastIndicatorCheck: string | null;
-  services: Record<string, boolean>;
-}
+export default function Settings() {
+  const [status, setStatus] = useState<any>(null);
+  const [health, setHealth] = useState<any>(null);
+  const [universe, setUniverse] = useState<any[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [dbError, setDbError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [msg, setMsg] = useState<{ tone: "info" | "warn"; text: string } | null>(null);
+  const [form, setForm] = useState({ symbol: "", name: "", kind: "stock", asset_class: "equity" });
+  const [adding, setAdding] = useState(false);
+  const [showSymbols, setShowSymbols] = useState(false);
 
-const RISK_LABELS: Record<number, string> = {
-  1: "Ultra Conservative — Preserve capital at all costs. Bonds and cash-heavy.",
-  2: "Very Conservative — Minimal equity exposure, inflation protection.",
-  3: "Conservative — Small equity allocation, focus on income.",
-  4: "Moderately Conservative — Balanced with bond tilt.",
-  5: "Moderate — Classic 60/40 balanced approach.",
-  6: "Moderately Aggressive — Equity tilt with some bonds.",
-  7: "Growth — Primarily equities, reduced fixed income.",
-  8: "Aggressive Growth — High equity, tactical positions.",
-  9: "Very Aggressive — Concentrated equity, sector bets.",
-  10: "Maximum Risk — All-in on highest-conviction ideas.",
-};
-
-const HORIZONS = [
-  { value: "1w", label: "1 Week" },
-  { value: "1m", label: "1 Month" },
-  { value: "3m", label: "3 Months" },
-  { value: "6m", label: "6 Months" },
-  { value: "1y", label: "1 Year" },
-  { value: "3y", label: "3 Years" },
-  { value: "5y", label: "5 Years" },
-];
-
-const REBALANCE_FREQ = ["Weekly", "Monthly", "Quarterly"];
-
-export default function Settings({ tier, onTierChange }: SettingsProps) {
-  const [riskLevel, setRiskLevel] = useState(5);
-  const [defaultHorizon, setDefaultHorizon] = useState("1y");
-  const [capitalUS, setCapitalUS] = useState(4100);
-  const [capitalIL, setCapitalIL] = useState(85000);
-  const [rebalanceThreshold, setRebalanceThreshold] = useState(25);
-  const [rebalanceFreq, setRebalanceFreq] = useState("Monthly");
-  const [telegramAlerts, setTelegramAlerts] = useState(false);
-  const [alertPriority, setAlertPriority] = useState<"high" | "medium" | "all">("medium");
-  const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [healthLoading, setHealthLoading] = useState(true);
-  const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    try {
-      const s = localStorage.getItem("app_settings");
-      if (s) {
-        const parsed = JSON.parse(s);
-        if (parsed.riskLevel) setRiskLevel(parsed.riskLevel);
-        if (parsed.defaultHorizon) setDefaultHorizon(parsed.defaultHorizon);
-        if (parsed.capitalUS) setCapitalUS(parsed.capitalUS);
-        if (parsed.capitalIL) setCapitalIL(parsed.capitalIL);
-        if (parsed.rebalanceThreshold) setRebalanceThreshold(parsed.rebalanceThreshold);
-        if (parsed.rebalanceFreq) setRebalanceFreq(parsed.rebalanceFreq);
-        if (parsed.telegramAlerts != null) setTelegramAlerts(parsed.telegramAlerts);
-        if (parsed.alertPriority) setAlertPriority(parsed.alertPriority);
-      }
-    } catch { /* ignore */ }
+  const load = useCallback(async () => {
+    setLoading(true); setError(null); setDbError(null);
+    try { setStatus(await api("system/status")); } catch (e) { setError(errMsg(e)); }
+    const [h, u] = await Promise.allSettled([api("data/health"), api("universe")]);
+    if (h.status === "fulfilled") setHealth(h.value); else setDbError(errMsg(h.reason));
+    if (u.status === "fulfilled") setUniverse(arr(u.value?.assets));
+    setLoading(false);
   }, []);
+  useEffect(() => { load(); }, [load]);
 
-  const saveSettings = useCallback(() => {
+  const refresh = async () => {
+    setRefreshing(true); setMsg(null);
     try {
-      localStorage.setItem("app_settings", JSON.stringify({
-        riskLevel, defaultHorizon, capitalUS, capitalIL,
-        rebalanceThreshold, rebalanceFreq, telegramAlerts, alertPriority,
-      }));
-      localStorage.setItem("optimizer_settings", JSON.stringify({
-        riskLevel, horizon: defaultHorizon, capitalUS, capitalIL,
-      }));
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
-    } catch { /* ignore */ }
-  }, [riskLevel, defaultHorizon, capitalUS, capitalIL, rebalanceThreshold, rebalanceFreq, telegramAlerts, alertPriority]);
+      const r = await api("data/refresh", { method: "POST", body: {} });
+      const failed = arr<any>(r?.failed);
+      setMsg({ tone: failed.length ? "warn" : "info", text: `Prices: ${num(r?.updated, 0)} updated, ${num(r?.upToDate, 0)} already up to date, ${failed.length} failed${failed.length ? ` (${failed.slice(0, 8).map((f) => `${f.symbol}: ${f.error ?? "no data"}`).join("; ")}${failed.length > 8 ? "…" : ""})` : ""}.` });
+      await load();
+    } catch (e) { setMsg({ tone: "warn", text: errMsg(e) }); }
+    setRefreshing(false);
+  };
 
-  useEffect(() => {
-    (async () => {
-      setHealthLoading(true);
-      try {
-        const res = await fetch("/api/health");
-        if (res.ok) setHealth(await res.json());
-      } catch { /* ignore */ }
-      setHealthLoading(false);
-    })();
-  }, []);
+  const add = async () => {
+    if (!form.symbol.trim()) return;
+    setAdding(true); setMsg(null);
+    try {
+      const r = await api("universe", { body: { ...form, symbol: form.symbol.trim().toUpperCase() } });
+      setMsg({ tone: "info", text: `Added ${r?.asset?.symbol ?? form.symbol} with ${num(r?.prices?.rows, 0)} days of price history from ${r?.prices?.provider ?? "the provider"}.` });
+      setForm({ symbol: "", name: "", kind: "stock", asset_class: "equity" });
+      await load();
+    } catch (e) { setMsg({ tone: "warn", text: errMsg(e) }); }
+    setAdding(false);
+  };
 
-  const statusDot = (ok: boolean) => (
-    <span className="inline-block w-2 h-2 rounded-full" style={{ background: ok ? "var(--green)" : "var(--red)" }} />
-  );
+  const remove = async (symbol: string) => {
+    setMsg(null);
+    try { await api(`universe/${encodeURIComponent(symbol)}`, { method: "DELETE" }); setMsg({ tone: "info", text: `${symbol} removed from the active universe (its price history is kept).` }); await load(); }
+    catch (e) { setMsg({ tone: "warn", text: errMsg(e) }); }
+  };
+
+  const db = status?.db ?? {};
+  const providers = arr<any>(status?.providers);
+  const prov = (n: string) => !!providers.find((p) => p.name === n)?.configured;
+  const llm = status?.llm ?? {};
+  const claude = !!llm?.providers?.claude?.configured, gemini = !!llm?.providers?.gemini?.configured;
+  const counts = status?.counts ?? {};
+  const sources = arr<any>(status?.sources);
+  const hp = arr<any>(health?.providers), hs = health?.summary ?? {}, symbols = arr<any>(health?.symbols);
+  const active = universe.filter((a) => a.active !== false);
+
+  const keys = [
+    { name: "DATABASE_URL", ok: !!db.ready, required: true, why: "Postgres. Without it nothing is saved and the engine is off." },
+    { name: "GOOGLE_AI_API_KEY", ok: gemini, required: true, why: "Gemini — scores headlines in bulk and is one of the two committee reviewers." },
+    { name: "ANTHROPIC_API_KEY", ok: claude, required: false, why: "Claude — handles the complex tasks (final review, proposing strategies) and makes the committee two independent models. Without it Gemini does everything." },
+    { name: "TWELVEDATA_API_KEY", ok: prov("twelvedata"), required: false, why: "Backup price source (800 calls/day free, includes Tel Aviv). Without it prices depend on Yahoo alone." },
+    { name: "ALPHAVANTAGE_API_KEY", ok: prov("alphavantage"), required: false, why: "Optional: second backup price source and ready-made news sentiment (25 calls/day free)." },
+    { name: "REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET", ok: null as boolean | null, required: false, why: "Optional: official Reddit API access. Without it Reddit is read through public RSS, which Reddit often blocks from cloud servers — check Reddit under source health." },
+  ];
 
   return (
     <div className="space-y-6 fade-in">
-      <div className="flex items-center justify-between">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <h2 className="text-lg font-bold">Settings</h2>
-          <p className="text-xs" style={{ color: "var(--text-muted)" }}>Configure your portfolio parameters and connections</p>
+          <h2 className="text-lg font-bold">Settings &amp; system status</h2>
+          <p className="text-xs" style={muted}>What is connected, how fresh the data is, and which assets the engine manages. Your risk profile lives on the Portfolio tab.</p>
         </div>
-        <button onClick={saveSettings} className="btn-primary flex items-center gap-2">
-          {saved ? (
-            <><span style={{ color: "var(--green)" }}>&#10003;</span> Saved</>
-          ) : (
-            "Save Settings"
-          )}
-        </button>
+        <button onClick={load} className="btn-outline flex items-center gap-2">{loading ? <><Spinner /> Checking…</> : "Re-check"}</button>
       </div>
+      <ErrorBox error={error} onRetry={load} />
+      {msg && <Note tone={msg.tone}>{msg.text}</Note>}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Risk Profile */}
-        <div className="card">
-          <h3 className="text-sm font-bold mb-4">Risk Profile</h3>
-          <div className="space-y-4">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <label className="stat-label">Risk Level</label>
-                <span className="mono text-sm font-bold" style={{ color: "var(--accent-light)" }}>{riskLevel} / 10</span>
+        <Section title="Connections">
+          {status ? (
+            <>
+              <Row label="Database (Postgres)" ok={!!db.ready} detail={db.ready ? "connected" : db.configured ? String(db.error ?? "not reachable") : "DATABASE_URL is not set"} />
+              {providers.map((p) => <Row key={p.name} label={`Price source: ${p.name}`} ok={!!p.configured} detail={p.configured ? "configured" : "no key"} />)}
+              <Row label="LLM: Gemini" ok={gemini} detail={gemini ? llm?.providers?.gemini?.model : "no key"} />
+              <Row label="LLM: Claude" ok={claude} detail={claude ? llm?.providers?.claude?.model : "no key"} />
+              <div className="text-xs mt-3 space-y-1" style={muted}>
+                <p>Bulk tasks (headline scoring) → {arr<string>(llm?.routing?.bulk).join(" → ") || "no provider"}</p>
+                <p>Complex tasks (review, new strategies) → {arr<string>(llm?.routing?.complex).join(" → ") || "no provider"}</p>
+                <p>Review committee members → {arr<string>(llm?.committee).join(" + ") || "none"}</p>
+                {llm?.usage?.lastError && <p style={{ color: "var(--yellow)" }}>Last LLM error: {String(llm.usage.lastError).slice(0, 200)}</p>}
               </div>
-              <input type="range" min={1} max={10} value={riskLevel} onChange={(e) => setRiskLevel(parseInt(e.target.value))}
-                className="w-full h-1.5 rounded-full appearance-none cursor-pointer"
-                style={{ background: `linear-gradient(to right, var(--green) 0%, var(--yellow) 50%, var(--red) 100%)` }} />
-              <p className="text-[10px] mt-2 leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                {RISK_LABELS[riskLevel]}
-              </p>
-            </div>
+            </>
+          ) : <Empty>{loading ? "Loading…" : "Status unavailable."}</Empty>}
+        </Section>
 
-            <div>
-              <label className="stat-label">Default Investment Horizon</label>
-              <div className="grid grid-cols-4 gap-1.5 mt-1.5">
-                {HORIZONS.map((h) => (
-                  <button key={h.value} onClick={() => setDefaultHorizon(h.value)}
-                    className={`py-1.5 rounded-lg text-[10px] font-bold transition-all ${defaultHorizon === h.value ? "text-white" : ""}`}
-                    style={defaultHorizon === h.value
-                      ? { background: "var(--accent)" }
-                      : { color: "var(--text-muted)", background: "rgba(255,255,255,0.03)" }}>
-                    {h.label}
-                  </button>
-                ))}
+        <Section title="Keys to add in Railway" subtitle="Add these in Railway → backend service → Variables. Never paste a key into this app or a chat.">
+          <div className="space-y-2">
+            {keys.map((k) => (
+              <div key={k.name} className="flex items-start gap-3 text-xs py-1.5" style={rowBorder}>
+                <div className="shrink-0 pt-0.5">{k.ok === null ? <Badge>optional</Badge> : k.ok ? <Badge tone="green">set</Badge> : <Badge tone={k.required ? "red" : "yellow"}>{k.required ? "missing" : "not set"}</Badge>}</div>
+                <div><p className="mono font-semibold" style={{ color: "var(--text)" }}>{k.name}</p><p style={muted}>{k.why}</p></div>
               </div>
-            </div>
+            ))}
           </div>
-        </div>
-
-        {/* Portfolio Config */}
-        <div className="card">
-          <h3 className="text-sm font-bold mb-4">Portfolio Configuration</h3>
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="stat-label">US Capital (USD)</label>
-                <div className="relative mt-1">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs" style={{ color: "var(--text-muted)" }}>$</span>
-                  <input type="number" value={capitalUS} onChange={(e) => setCapitalUS(Number(e.target.value))}
-                    className="w-full mono text-sm font-semibold rounded-lg py-2 pl-7 pr-3 outline-none"
-                    style={{ background: "rgba(255,255,255,0.04)", border: "1px solid var(--border)", color: "var(--text)" }} />
-                </div>
-              </div>
-              <div>
-                <label className="stat-label">IL Capital (ILS)</label>
-                <div className="relative mt-1">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs" style={{ color: "var(--text-muted)" }}>&#8362;</span>
-                  <input type="number" value={capitalIL} onChange={(e) => setCapitalIL(Number(e.target.value))}
-                    className="w-full mono text-sm font-semibold rounded-lg py-2 pl-7 pr-3 outline-none"
-                    style={{ background: "rgba(255,255,255,0.04)", border: "1px solid var(--border)", color: "var(--text)" }} />
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <label className="stat-label">Rebalance Drift Threshold</label>
-              <div className="flex items-center gap-3 mt-1.5">
-                <input type="range" min={5} max={50} value={rebalanceThreshold}
-                  onChange={(e) => setRebalanceThreshold(parseInt(e.target.value))}
-                  className="flex-1 h-1.5 rounded-full appearance-none cursor-pointer"
-                  style={{ background: "rgba(255,255,255,0.1)" }} />
-                <span className="mono text-xs font-bold w-10 text-right" style={{ color: "var(--accent-light)" }}>
-                  {rebalanceThreshold}%
-                </span>
-              </div>
-            </div>
-
-            <div>
-              <label className="stat-label">Rebalance Frequency</label>
-              <div className="flex gap-2 mt-1.5">
-                {REBALANCE_FREQ.map((f) => (
-                  <button key={f} onClick={() => setRebalanceFreq(f)}
-                    className={`flex-1 py-1.5 rounded-lg text-[10px] font-bold transition-all ${rebalanceFreq === f ? "text-white" : ""}`}
-                    style={rebalanceFreq === f
-                      ? { background: "var(--accent)" }
-                      : { color: "var(--text-muted)", background: "rgba(255,255,255,0.03)" }}>
-                    {f}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Connections */}
-        <div className="card">
-          <h3 className="text-sm font-bold mb-4">Connections</h3>
-          {healthLoading ? (
-            <div className="flex items-center gap-3 py-4">
-              <span className="spinner w-4 h-4" style={{ borderColor: "var(--accent)", borderTopColor: "transparent" }} />
-              <span className="text-xs" style={{ color: "var(--text-muted)" }}>Checking connections...</span>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between py-2 px-3 rounded-lg" style={{ background: "rgba(255,255,255,0.02)" }}>
-                <div className="flex items-center gap-2.5">
-                  {statusDot(!!health)}
-                  <span className="text-xs font-semibold">IBKR Connection</span>
-                </div>
-                <span className={health ? "badge-green" : "badge-red"}>
-                  {health ? "Connected" : "Disconnected"}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between py-2 px-3 rounded-lg" style={{ background: "rgba(255,255,255,0.02)" }}>
-                <div className="flex items-center gap-2.5">
-                  {statusDot(!!health?.services?.llm)}
-                  <span className="text-xs font-semibold">Claude API</span>
-                </div>
-                <span className="badge-neutral">{health?.services?.llm ? "Configured" : "Not set"}</span>
-              </div>
-
-              <div className="flex items-center justify-between py-2 px-3 rounded-lg" style={{ background: "rgba(255,255,255,0.02)" }}>
-                <div className="flex items-center gap-2.5">
-                  {statusDot(!!health?.services?.indicators)}
-                  <span className="text-xs font-semibold">FRED API</span>
-                </div>
-                <span className="badge-neutral">{health?.services?.indicators ? "Configured" : "Not set"}</span>
-              </div>
-
-              <div className="flex items-center justify-between py-2 px-3 rounded-lg" style={{ background: "rgba(255,255,255,0.02)" }}>
-                <div className="flex items-center gap-2.5">
-                  {statusDot(false)}
-                  <span className="text-xs font-semibold">Telegram Bot</span>
-                </div>
-                <span className="badge-neutral">Not set</span>
-              </div>
-
-              {health && (
-                <div className="pt-2 mt-2" style={{ borderTop: "1px solid var(--border)" }}>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>Backend uptime</span>
-                    <span className="mono text-[10px]" style={{ color: "var(--text-muted)" }}>
-                      {Math.floor(health.uptime / 3600)}h {Math.floor((health.uptime % 3600) / 60)}m
-                    </span>
-                  </div>
-                  {health.lastIndicatorCheck && (
-                    <div className="flex items-center justify-between mt-1">
-                      <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>Last indicator check</span>
-                      <span className="mono text-[10px]" style={{ color: "var(--text-muted)" }}>
-                        {new Date(health.lastIndicatorCheck).toLocaleTimeString()}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Notifications */}
-        <div className="card">
-          <h3 className="text-sm font-bold mb-4">Notifications</h3>
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-xs font-semibold">Telegram Alerts</p>
-                <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>Receive alerts via Telegram bot</p>
-              </div>
-              <button onClick={() => setTelegramAlerts(!telegramAlerts)}
-                className="relative w-10 h-5 rounded-full transition-all"
-                style={{ background: telegramAlerts ? "var(--accent)" : "rgba(255,255,255,0.1)" }}>
-                <span className="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform"
-                  style={{ transform: telegramAlerts ? "translateX(20px)" : "translateX(0)" }} />
-              </button>
-            </div>
-
-            <div>
-              <label className="stat-label">Alert Priority Threshold</label>
-              <div className="flex gap-2 mt-1.5">
-                {([
-                  { value: "high" as const, label: "High Only" },
-                  { value: "medium" as const, label: "Medium+" },
-                  { value: "all" as const, label: "All" },
-                ]).map((p) => (
-                  <button key={p.value} onClick={() => setAlertPriority(p.value)}
-                    className={`flex-1 py-1.5 rounded-lg text-[10px] font-bold transition-all ${alertPriority === p.value ? "text-white" : ""}`}
-                    style={alertPriority === p.value
-                      ? { background: "var(--accent)" }
-                      : { color: "var(--text-muted)", background: "rgba(255,255,255,0.03)" }}>
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
+        </Section>
       </div>
 
-      {/* About */}
-      <div className="card">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-bold">About</h3>
-            <p className="text-[10px] mt-0.5" style={{ color: "var(--text-muted)" }}>
-              AutoTrader Portfolio Management System v1.0.0
-            </p>
+      <Section title="What is stored">
+        {status?.counts ? (
+          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4">
+            <Stat label="Active assets" value={num(counts.assets, 0)} />
+            <Stat label="Price rows" value={num(counts.price_rows, 0)} />
+            <Stat label="Latest price" value={<span className="text-sm">{dateStr(counts.last_price_date)}</span>} />
+            <Stat label="Strategies" value={num(counts.strategies, 0)} />
+            <Stat label="Signals (14d)" value={num(counts.signals_14d, 0)} />
+            <Stat label="Proposals" value={num(counts.targets, 0)} />
+            <Stat label="Forecasts graded" value={num(counts.forecasts_graded, 0)} />
           </div>
-          <div className="flex items-center gap-4">
-            <a href="https://github.com/orechick/Trading_agent" target="_blank" rel="noopener noreferrer"
-              className="text-[10px] font-semibold hover:underline" style={{ color: "var(--accent-light)" }}>
-              GitHub
-            </a>
-            <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-              Built with Next.js + Express
-            </span>
-          </div>
+        ) : <Empty>{db.ready === false ? "The database is not connected, so nothing is stored." : loading ? "Loading…" : "No counts available."}</Empty>}
+        {status?.lastCycle && <p className="text-xs mt-4" style={muted}>Last daily cycle: #{status.lastCycle.id} <Badge tone={status.lastCycle.status === "done" ? "green" : status.lastCycle.status === "failed" ? "red" : "yellow"}>{status.lastCycle.status}</Badge> started {dateTime(status.lastCycle.started_at)}{status.cycleRunning ? " — running now" : ""}</p>}
+      </Section>
+
+      <Section title="Price data health" subtitle="Prices come only from real providers and are cached in the database. If every provider fails, the engine reports it — it never invents a price."
+        right={<button onClick={refresh} disabled={refreshing} className="btn-outline flex items-center gap-2" style={refreshing ? { opacity: 0.6 } : undefined}>{refreshing ? <><Spinner /> Refreshing…</> : "Refresh prices"}</button>}>
+        <ErrorBox error={dbError} />
+        {health ? (
+          <>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
+              <Stat label="Symbols" value={num(hs.total, 0)} />
+              <Stat label="With history" value={num(hs.withData, 0)} />
+              <Stat label="Up to date" value={num(hs.fresh, 0)} hint={`expected session ${dateStr(health.expectedSession)}`} />
+              <Stat label="Problems" value={num(arr(hs.noData).length + arr(hs.stale).length, 0)} color={arr(hs.noData).length + arr(hs.stale).length ? "var(--yellow)" : "var(--green)"} />
+            </div>
+            {arr<string>(hs.noData).length > 0 && <div className="mb-3"><Note tone="warn">No price history at all: {arr<string>(hs.noData).join(", ")}</Note></div>}
+            {arr<string>(hs.stale).length > 0 && <div className="mb-3"><Note tone="warn">Out of date: {arr<string>(hs.stale).join(", ")}</Note></div>}
+            <Table>
+              <thead><tr style={rowBorder}><Th>Provider</Th><Th>Key</Th><Th right>Successes (48h)</Th><Th right>Failures (48h)</Th><Th>Last success</Th><Th>Last error</Th></tr></thead>
+              <tbody>{hp.map((p) => <tr key={p.name} style={rowBorder}><Td color="var(--text)">{p.name}</Td><Td><Badge tone={p.configured ? "green" : "neutral"}>{p.configured ? "configured" : "no key"}</Badge></Td><Td right mono>{num(p.successes48h, 0)}</Td><Td right mono color={p.failures48h ? "var(--yellow)" : undefined}>{num(p.failures48h, 0)}</Td><Td>{dateTime(p.lastSuccess)}</Td><Td>{p.lastError ? String(p.lastError).slice(0, 120) : "—"}</Td></tr>)}</tbody>
+            </Table>
+            <button onClick={() => setShowSymbols((x) => !x)} className="text-xs underline mt-3" style={muted}>{showSymbols ? "Hide" : "Show"} per-symbol coverage ({symbols.length})</button>
+            {showSymbols && (
+              <div className="mt-2" style={{ maxHeight: 320, overflowY: "auto" }}>
+                <Table>
+                  <thead><tr style={rowBorder}><Th>Symbol</Th><Th right>Days</Th><Th>First</Th><Th>Last</Th><Th>Source</Th><Th>Fresh</Th></tr></thead>
+                  <tbody>{symbols.map((s) => <tr key={s.symbol} style={rowBorder}><Td mono color="var(--text)">{s.symbol}</Td><Td right mono>{num(s.bars, 0)}</Td><Td mono>{dateStr(s.first)}</Td><Td mono>{dateStr(s.last)}</Td><Td>{s.source ?? "—"}</Td><Td><Badge tone={s.fresh ? "green" : "yellow"}>{s.fresh ? "yes" : "no"}</Badge></Td></tr>)}</tbody>
+                </Table>
+              </div>
+            )}
+          </>
+        ) : !dbError && <Empty>{loading ? "Loading…" : "No data."}</Empty>}
+      </Section>
+
+      <Section title="News &amp; social sources">
+        {sources.length ? (
+          <Table>
+            <thead><tr style={rowBorder}><Th>Source</Th><Th>Status</Th><Th right>Items</Th><Th>Last run</Th><Th>Problem</Th></tr></thead>
+            <tbody>{sources.map((s) => <tr key={s.source} style={rowBorder}><Td color="var(--text)">{s.source}</Td><Td><Badge tone={s.ok ? "green" : "red"}>{s.ok ? "ok" : "failed"}</Badge></Td><Td right mono>{num(s.items, 0)}</Td><Td>{dateTime(s.ts)}</Td><Td>{s.error ?? "—"}</Td></tr>)}</tbody>
+          </Table>
+        ) : <Empty>No collection has run yet (Research → Collect now).</Empty>}
+      </Section>
+
+      <Section title={`Universe (${active.length} active)`} subtitle="The assets the engine may hold. A new symbol is only accepted if a price provider actually has history for it. Tel Aviv stocks use the .TA suffix (e.g. LUMI.TA).">
+        <div className="flex items-end gap-2 flex-wrap mb-4">
+          <div><label className="stat-label" htmlFor="u-sym">Symbol</label><br /><input id="u-sym" value={form.symbol} onChange={(e) => setForm({ ...form, symbol: e.target.value })} placeholder="e.g. NVDA" style={{ ...inputStyle, width: 120 }} className="mono mt-1" /></div>
+          <div><label className="stat-label" htmlFor="u-name">Name</label><br /><input id="u-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Company or fund name" style={{ ...inputStyle, width: 220 }} className="mt-1" /></div>
+          <div><label className="stat-label" htmlFor="u-kind">Type</label><br /><select id="u-kind" value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })} style={inputStyle} className="mt-1">{["stock", "etf"].map((k) => <option key={k} value={k} style={{ background: "#14161f" }}>{k}</option>)}</select></div>
+          <div><label className="stat-label" htmlFor="u-cls">Class</label><br /><select id="u-cls" value={form.asset_class} onChange={(e) => setForm({ ...form, asset_class: e.target.value })} style={inputStyle} className="mt-1">{["equity", "bond", "gold", "commodity", "reit"].map((k) => <option key={k} value={k} style={{ background: "#14161f" }}>{k}</option>)}</select></div>
+          <button onClick={add} disabled={adding || !form.symbol.trim()} className="btn-primary flex items-center gap-2" style={adding || !form.symbol.trim() ? { opacity: 0.6 } : undefined}>{adding ? <><Spinner /> Checking prices…</> : "Add asset"}</button>
         </div>
-      </div>
+        {universe.length ? (
+          <div style={{ maxHeight: 420, overflowY: "auto" }}>
+            <Table>
+              <thead><tr style={rowBorder}><Th>Symbol</Th><Th>Name</Th><Th>Market</Th><Th>Type</Th><Th>Class</Th><Th right>Days</Th><Th>First</Th><Th>Last</Th><Th /></tr></thead>
+              <tbody>{universe.map((a) => (
+                <tr key={a.symbol} style={{ ...rowBorder, opacity: a.active === false ? 0.45 : 1 }}>
+                  <Td mono color="var(--text)">{a.symbol}</Td><Td>{a.name}</Td><Td>{a.market}</Td><Td>{a.kind}</Td><Td>{a.asset_class}</Td>
+                  <Td right mono color={a.history ? undefined : "var(--yellow)"}>{a.history ? num(a.history.rows, 0) : "none"}</Td><Td mono>{dateStr(a.history?.first)}</Td><Td mono>{dateStr(a.history?.last)}</Td>
+                  <Td right>{a.active === false ? <span style={muted}>removed</span> : <button onClick={() => remove(a.symbol)} className="text-[11px] underline" style={{ color: "var(--red)" }}>Remove</button>}</Td>
+                </tr>
+              ))}</tbody>
+            </Table>
+          </div>
+        ) : <Empty>{loading ? "Loading…" : "Universe unavailable (database not connected)."}</Empty>}
+      </Section>
     </div>
   );
 }

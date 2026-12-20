@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import type { RiskTier } from "@/lib/types";
+import { api } from "@/lib/engine";
 import dynamic from "next/dynamic";
 
 const LoadingFallback = () => (
@@ -15,9 +15,10 @@ const PortfolioView = dynamic(() => import("./components/PortfolioView"), { ssr:
 const ResearchHub = dynamic(() => import("./components/ResearchHub"), { ssr: false, loading: LoadingFallback });
 const OrderDesk = dynamic(() => import("./components/OrderDesk"), { ssr: false, loading: LoadingFallback });
 const StrategyLab = dynamic(() => import("./components/StrategyLab"), { ssr: false, loading: LoadingFallback });
+const LearningView = dynamic(() => import("./components/LearningView"), { ssr: false, loading: LoadingFallback });
 const SettingsView = dynamic(() => import("./components/Settings"), { ssr: false, loading: LoadingFallback });
 
-type View = "dashboard" | "portfolio" | "research" | "orders" | "strategy" | "settings";
+type View = "dashboard" | "portfolio" | "research" | "orders" | "strategy" | "learning" | "settings";
 
 const VIEWS: { id: View; label: string; icon: string }[] = [
   { id: "dashboard", label: "Dashboard", icon: "grid" },
@@ -25,6 +26,7 @@ const VIEWS: { id: View; label: string; icon: string }[] = [
   { id: "research", label: "Research", icon: "search" },
   { id: "orders", label: "Orders", icon: "list" },
   { id: "strategy", label: "Strategy", icon: "bar" },
+  { id: "learning", label: "Learning", icon: "loop" },
   { id: "settings", label: "Settings", icon: "gear" },
 ];
 
@@ -33,6 +35,7 @@ interface TickerQuote {
   price: number;
   change: number;
   changePct: number;
+  source?: string;
 }
 
 function NavIcon({ icon, size = 14 }: { icon: string; size?: number }) {
@@ -71,6 +74,12 @@ function NavIcon({ icon, size = 14 }: { icon: string; size?: number }) {
           <rect x="12" y="1" width="3" height="14" rx="0.5" />
         </svg>
       );
+    case "loop":
+      return (
+        <svg style={s} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <path d="M2.5 8a5.5 5.5 0 0 1 9.6-3.6M13.5 8a5.5 5.5 0 0 1-9.6 3.6" /><path d="M12.5 1.5v3h-3M3.5 14.5v-3h3" />
+        </svg>
+      );
     case "gear":
       return (
         <svg style={s} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
@@ -92,19 +101,22 @@ const TICKER_DISPLAY: Record<string, string> = {
 
 export default function Dashboard() {
   const [view, setView] = useState<View>("dashboard");
-  const [tier, setTier] = useState<RiskTier>("moderate");
+  const [ibkrLive, setIbkrLive] = useState<boolean | null>(null);
+  const [tickersLoaded, setTickersLoaded] = useState(false);
   const [tickerData, setTickerData] = useState<TickerQuote[]>([]);
 
   const fetchTickers = useCallback(async () => {
     try {
-      const res = await fetch("/api/market-data?tickers=SPY,QQQ,^VIX,GC=F,USDILS=X");
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.quotes) {
-        const quotes: TickerQuote[] = Object.values(data.quotes);
-        setTickerData(quotes);
-      }
-    } catch {}
+      const data = await api(`market-data?tickers=${encodeURIComponent("SPY,QQQ,^VIX,GC=F,USDILS=X")}`);
+      const quotes: TickerQuote[] = data?.quotes && typeof data.quotes === "object" ? Object.values(data.quotes) : [];
+      // only show quotes a real provider answered; never a placeholder number
+      setTickerData(quotes.filter((q) => q && q.source !== "unavailable" && typeof q.price === "number" && q.price > 0));
+    } catch { setTickerData([]); }
+    setTickersLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    api("health").then((h) => setIbkrLive(!!h?.services?.ibkrLive)).catch(() => setIbkrLive(null));
   }, []);
 
   useEffect(() => {
@@ -113,7 +125,6 @@ export default function Dashboard() {
     return () => clearInterval(interval);
   }, [fetchTickers]);
 
-  const showRiskSelector = view === "dashboard" || view === "portfolio";
 
   return (
     <div className="min-h-screen" style={{ background: "var(--bg)" }}>
@@ -147,22 +158,9 @@ export default function Dashboard() {
 
             {/* Right: Risk Tier + IBKR Status */}
             <div className="flex items-center gap-3">
-              {showRiskSelector && (
-                <div className="hidden sm:flex items-center gap-1 p-0.5 rounded-lg" style={{ background: "rgba(255,255,255,0.04)" }}>
-                  {(["conservative", "moderate", "aggressive"] as RiskTier[]).map((t) => (
-                    <button key={t} onClick={() => setTier(t)}
-                      className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider transition-all ${
-                        tier === t ? "text-white shadow" : ""
-                      }`}
-                      style={tier === t ? { background: "var(--accent)" } : { color: "var(--text-muted)" }}>
-                      {t.slice(0, 3)}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg" style={{ background: "rgba(16, 185, 129, 0.08)" }}>
-                <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                <span className="text-[10px] font-semibold" style={{ color: "var(--green)" }}>IBKR</span>
+              <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg" style={{ background: ibkrLive ? "rgba(16, 185, 129, 0.08)" : "rgba(255,255,255,0.05)" }} title={ibkrLive ? "Live IBKR execution is enabled" : "Orders are simulated; no broker is connected"}>
+                <div className="w-1.5 h-1.5 rounded-full" style={{ background: ibkrLive ? "var(--green)" : "var(--text-muted)" }} />
+                <span className="text-[10px] font-semibold" style={{ color: ibkrLive ? "var(--green)" : "var(--text-muted)" }}>{ibkrLive ? "IBKR LIVE" : "IBKR SIMULATION"}</span>
               </div>
             </div>
           </div>
@@ -206,8 +204,8 @@ export default function Dashboard() {
               ))
             ) : (
               <div className="flex items-center gap-2">
-                <div className="spinner w-3 h-3" style={{ borderColor: "var(--text-muted)", borderTopColor: "transparent" }} />
-                <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>Loading market data...</span>
+                {!tickersLoaded && <div className="spinner w-3 h-3" style={{ borderColor: "var(--text-muted)", borderTopColor: "transparent" }} />}
+                <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>{tickersLoaded ? "Live quotes unavailable right now" : "Loading market data..."}</span>
               </div>
             )}
           </div>
@@ -216,12 +214,13 @@ export default function Dashboard() {
 
       {/* Main Content */}
       <main className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6">
-        {view === "dashboard" && <DashboardView tier={tier} onTierChange={(t: string) => setTier(t as RiskTier)} onNavigate={(v: string) => setView(v as View)} />}
-        {view === "portfolio" && <PortfolioView tier={tier} onTierChange={(t: string) => setTier(t as RiskTier)} />}
-        {view === "research" && <ResearchHub tier={tier} onTierChange={(t: string) => setTier(t as RiskTier)} />}
-        {view === "orders" && <OrderDesk tier={tier} onTierChange={(t: string) => setTier(t as RiskTier)} />}
+        {view === "dashboard" && <DashboardView onNavigate={(v: string) => setView(v as View)} />}
+        {view === "portfolio" && <PortfolioView onNavigate={(v: string) => setView(v as View)} />}
+        {view === "research" && <ResearchHub />}
+        {view === "orders" && <OrderDesk />}
         {view === "strategy" && <StrategyLab />}
-        {view === "settings" && <SettingsView tier={tier} onTierChange={(t: string) => setTier(t as RiskTier)} />}
+        {view === "learning" && <LearningView />}
+        {view === "settings" && <SettingsView />}
       </main>
     </div>
   );
