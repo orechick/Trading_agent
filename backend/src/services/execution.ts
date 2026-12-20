@@ -1,4 +1,14 @@
-import type { AssetAllocation } from "./optimizer.js";
+export interface AssetAllocation {
+  ticker: string;
+  name: string;
+  market: "US" | "IL";
+  weight: number;
+  currentPrice: number;
+  shares: number;
+  dollarAmount: number;
+  holdPeriod: string;
+  rationale: string;
+}
 import { searchContract, placeOrder, type IBKRPlaceResult } from "./ibkr.js";
 
 export interface OrderProposal {

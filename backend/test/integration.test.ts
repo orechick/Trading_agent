@@ -1,0 +1,212 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || "postgres://trader:trader@localhost/trading_test";
+delete process.env.ANTHROPIC_API_KEY; delete process.env.GOOGLE_AI_API_KEY;
+
+import { closeDb, getPool, migrate, q, q1 } from "../src/db.js";
+import { setProviders } from "../src/data/providers.js";
+import { seedUniverse, listAssets } from "../src/data/universe.js";
+import { dataHealth, liveQuote, loadMatrix, refreshPrices, addDays, today } from "../src/data/prices.js";
+import { runScenarios, latestScenarios, runSingleBacktest } from "../src/engine/scenarios.js";
+import { buildProposal, describeTarget } from "../src/engine/cycle.js";
+import { evaluateDueForecasts, getProfile, paperState, rebalancePaper, recordForecasts, updateMetaWeights } from "../src/engine/learning.js";
+import { aggregate, applyTilt, lexiconScore, matchSymbols } from "../src/engine/signals.js";
+import { applyAdjustments, type Review } from "../src/engine/committee.js";
+import { riskyCap } from "../src/engine/strategies.js";
+import { fakeProvider } from "./fixtures.js";
+
+const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);
+
+beforeAll(async () => {
+  await getPool().query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+  expect(await migrate()).toBe(true);
+  await seedUniverse();
+  setProviders([fakeProvider({ fail: new Set(["PEP"]) }) as any]);
+});
+afterAll(async () => { await closeDb(); });
+
+describe("price store", () => {
+  it("loads history from the provider chain and reports failures instead of inventing data", async () => {
+    const res = await refreshPrices();
+    const bad = res.filter((r) => !r.ok);
+    expect(bad.map((b) => b.symbol)).toEqual(["PEP"]);
+    expect(res.filter((r) => r.ok).length).toBeGreaterThan(55);
+    const m = await loadMatrix();
+    expect(m.missing).toEqual(["PEP"]);
+    expect(m.prices["PEP"]).toBeUndefined();
+    expect(m.dates.length).toBeGreaterThan(2500);
+    const health = await dataHealth();
+    expect(JSON.stringify(health)).toContain("PEP");
+  });
+  it("second refresh is incremental and idempotent", async () => {
+    const before = (await q1<{ n: number }>("SELECT count(*)::int AS n FROM prices"))!.n;
+    const res = await refreshPrices();
+    expect(res.filter((r) => r.ok && !r.skipped && r.rows > 30).length).toBe(0);
+    expect((await q1<{ n: number }>("SELECT count(*)::int AS n FROM prices"))!.n).toBe(before);
+  });
+  it("converts Tel Aviv agorot prices to USD", async () => {
+    const m = await loadMatrix({ symbols: ["LUMI.TA"] });
+    const raw = (await q1<{ close: number }>("SELECT close FROM prices WHERE symbol = 'LUMI.TA' ORDER BY date DESC LIMIT 1"))!.close;
+    const fx = (await q1<{ close: number }>("SELECT close FROM prices WHERE symbol = 'USDILS=X' ORDER BY date DESC LIMIT 1"))!.close;
+    const last = m.prices["LUMI.TA"][m.dates.length - 1] as number;
+    expect(last).toBeCloseTo(raw / 100 / fx, 1);
+  });
+  it("live quote falls back to a labelled stored close, never a made-up value", async () => {
+    setProviders([{ name: "down", configured: () => true, history: async () => { throw new Error("down"); }, quote: async () => { throw new Error("down"); } } as any]);
+    const qv = await liveQuote("SPY");
+    expect(qv?.source).toBe("stored-close");
+    expect(await liveQuote("NOPE")).toBeNull();
+    setProviders([fakeProvider({ fail: new Set(["PEP"]) }) as any]);
+  });
+});
+
+describe("full cycle on the database", () => {
+  let targetId = 0;
+  it("sweeps, persists and builds a proposal for the investor profile", async () => {
+    const profile = await getProfile();
+    const result = await runScenarios({ start: addDays(today(), -3650), horizonDays: profile.horizonDays });
+    expect(result.runId).toBeGreaterThan(0);
+    expect(result.levels.length).toBe(10);
+    expect((await q1<{ n: number }>("SELECT count(*)::int AS n FROM backtests WHERE run_id = $1", [result.runId]))!.n).toBe(result.combinationsTested * 4);
+    expect((await latestScenarios())?.runId).toBe(result.runId);
+
+    const p = await buildProposal(result, profile);
+    targetId = p.targetId;
+    expect(p.committee.status).toBe("unavailable");   // no LLM keys in tests
+    const t = (await describeTarget())!;
+    expect(t.riskLevel).toBe(profile.riskLevel);
+    expect(t.holdings.reduce((a, x) => a + x.weight, 0)).toBeGreaterThan(0.99);
+    const risky = t.holdings.filter((x) => x.assetClass !== "bond").reduce((a, x) => a + x.weight, 0);
+    expect(risky).toBeLessThanOrEqual(riskyCap(profile.riskLevel) + 1e-6);
+    expect(t.holdings.every((x) => x.priceUsd != null && x.shares != null)).toBe(true);
+    expect(t.capitalUsd).toBeGreaterThan(4100);   // ILS capital converted at the stored rate
+    expect(t.metrics.test.cagr).toBeTypeOf("number");
+    expect(t.forecast.p50).toBeTypeOf("number");
+    expect((await q1<{ n: number }>("SELECT count(*)::int AS n FROM forecasts WHERE target_id = $1", [targetId]))!.n).toBeGreaterThanOrEqual(3);
+  });
+
+  it("the same inputs give the same portfolio (no randomness)", async () => {
+    const profile = await getProfile();
+    const a = (await describeTarget())!;
+    const result = await runScenarios({ start: addDays(today(), -3650), horizonDays: profile.horizonDays });
+    await buildProposal(result, profile);
+    const b = (await describeTarget())!;
+    expect(b.id).not.toBe(a.id);
+    expect(b.strategyKey).toBe(a.strategyKey);
+    expect(b.holdings.map((h) => [h.symbol, h.weight])).toEqual(a.holdings.map((h) => [h.symbol, h.weight]));
+  });
+
+  it("a different risk level changes the portfolio composition", async () => {
+    const result = (await latestScenarios())!;
+    const low = result.levels.find((l) => l.riskLevel === 2)!, high = result.levels.find((l) => l.riskLevel === 9)!;
+    const m = await loadMatrix({ start: addDays(today(), -30) });
+    const riskyShare = (w: Record<string, number>) => Object.entries(w).filter(([s]) => m.assets[s].asset_class !== "bond").reduce((a, [, x]) => a + x, 0);
+    expect(riskyShare(low.weights)).toBeLessThan(riskyShare(high.weights) - 0.2);
+    expect(Object.keys(low.weights).sort()).not.toEqual(Object.keys(high.weights).sort().concat('x').slice(0, -1).filter(() => riskyShare(low.weights) === riskyShare(high.weights)));
+  });
+
+  it("the selected period changes the backtest result", async () => {
+    const key = (await latestScenarios())!.levels[4].best.key;
+    const a = await runSingleBacktest({ strategyKey: key, riskLevel: 5, start: addDays(today(), -3000) });
+    const b = await runSingleBacktest({ strategyKey: key, riskLevel: 5, start: addDays(today(), -1200), end: addDays(today(), -200) });
+    expect(b.period.end <= addDays(today(), -200)).toBe(true);
+    expect(a.metrics!.years).toBeGreaterThan(b.metrics!.years + 2);
+  });
+
+  it("the paper portfolio follows the proposal", async () => {
+    const t = (await describeTarget())!;
+    const weights = Object.fromEntries(t.holdings.map((h) => [h.symbol, h.weight]));
+    const r = await rebalancePaper(t.id, weights, t.capitalUsd);
+    expect(r.trades).toBeGreaterThan(3);
+    const s = (await paperState())!;
+    expect(s.nav).toBeGreaterThan(t.capitalUsd * 0.99);
+    expect(s.nav).toBeLessThanOrEqual(t.capitalUsd);
+    for (const p of s.positions) expect(p.weight!).toBeCloseTo(weights[p.symbol], 2);
+    const again = await rebalancePaper(t.id, weights, t.capitalUsd);
+    expect(again.trades).toBe(0);
+  });
+
+  it("grades due forecasts against real outcomes and updates strategy trust", async () => {
+    const result = (await latestScenarios())!;
+    const lvl = result.levels[4];
+    const madeOn = addDays(today(), -60);
+    await recordForecasts(targetId, 365, [
+      { strategyKey: lvl.best.key, weights: { SPY: 1 }, predicted: 0.01 },
+      { strategyKey: lvl.runnersUp[0].key, weights: { TLT: 1 }, predicted: 0.01 },
+      { strategyKey: lvl.runnersUp[1].key, weights: { GLD: 0.5, QQQ: 0.5 }, predicted: 0.01 },
+    ], madeOn);
+    const r = await evaluateDueForecasts();
+    expect(r.evaluated).toBe(3);
+    expect(r.updated).toBeGreaterThan(0);
+    const log = await q1<any>("SELECT detail FROM learning_log WHERE kind = 'evaluation' ORDER BY id DESC LIMIT 1");
+    expect(log.detail.evaluated).toBe(3);
+    const w = await q<{ meta_weight: number }>("SELECT meta_weight FROM strategies WHERE status <> 'retired'");
+    expect(w.some((x) => Math.abs(x.meta_weight - 1) > 1e-6)).toBe(true);
+    expect((await evaluateDueForecasts()).evaluated).toBe(0);
+  });
+});
+
+describe("signals maths", () => {
+  it("aggregates by confidence, source weight and recency, shrinking thin evidence", async () => {
+    const now = Date.parse("2026-01-10T00:00:00Z");
+    const row = (symbol: string, source: string, score: number, daysAgo: number, confidence = 0.8) =>
+      ({ symbol, source, score, confidence, title: "t", url: "u", published: new Date(now - daysAgo * 86400000).toISOString() });
+    const v = aggregate([
+      ...Array.from({ length: 12 }, () => row("NVDA", "news", 0.8, 0.5)),
+      row("AAPL", "news", 0.8, 0.5),
+      ...Array.from({ length: 12 }, () => row("TSLA", "news", 0.8, 20)),
+      ...Array.from({ length: 12 }, () => row("AMD", "reddit", 0.8, 0.5)),
+    ], { news: 1, reddit: 0.4 }, now);
+    const by = Object.fromEntries(v.map((x) => [x.symbol, x.view]));
+    expect(by.NVDA).toBeGreaterThan(0.6);
+    expect(by.AAPL).toBeLessThan(by.NVDA / 2);     // one headline is not conviction
+    expect(by.TSLA).toBeLessThan(by.NVDA / 2);     // old news fades
+    expect(by.AMD).toBeLessThan(by.NVDA);          // Reddit counts for less than news
+  });
+  it("tilts only the risky sleeve, within bounds, keeping the risk level", async () => {
+    const assets = Object.fromEntries((await listAssets()).map((a) => [a.symbol, a]));
+    const base = { SPY: 0.3, NVDA: 0.06, AAPL: 0.06, GLD: 0.08, BND: 0.5 };
+    const { weights, shifts } = applyTilt(base, { NVDA: 1, AAPL: -1, BND: 1 }, assets, 0.5);
+    expect(sum(weights)).toBeCloseTo(1, 9);
+    expect(weights.BND).toBe(0.5);
+    expect(weights.NVDA).toBeGreaterThan(base.NVDA);
+    expect(weights.AAPL).toBeLessThan(base.AAPL);
+    for (const s of Object.keys(base)) expect(Math.abs(weights[s] - (base as any)[s])).toBeLessThanOrEqual(0.05 + 1e-9);
+    expect(Object.keys(shifts)).toContain("NVDA");
+    expect(applyTilt(base, { NVDA: 1 }, assets, 0).weights).toEqual(base);
+  });
+  it("scores obvious headlines and matches tickers conservatively", async () => {
+    expect(lexiconScore("Nvidia beats estimates, shares surge to record high").score).toBeGreaterThan(0);
+    expect(lexiconScore("Company faces fraud probe, stock plunges").score).toBeLessThan(0);
+    const assets = await listAssets();
+    expect(matchSymbols("Thinking of buying $V and NVDA before earnings", assets).sort()).toEqual(["NVDA", "V"]);
+    expect(matchSymbols("V shaped recovery? MA crossover says HD video is back", assets)).toEqual([]);
+    expect(matchSymbols("Microsoft and Alphabet both report tonight", assets).sort()).toEqual(["GOOGL", "MSFT"]);
+  });
+});
+
+describe("committee bounds", () => {
+  const rev = (adjustments: Review["adjustments"], verdict = "adjust"): Review => ({ provider: "gemini", model: "x", score: 7, verdict, concerns: [], adjustments, reasoning: "" });
+  it("averages, clamps and cannot break the risk cap or stock cap", async () => {
+    const assets = Object.fromEntries((await listAssets()).map((a) => [a.symbol, a]));
+    const base = { SPY: 0.3, NVDA: 0.08, GLD: 0.22, BND: 0.4 };   // 60% risky = cap for level 5
+    const one = applyAdjustments(base, [rev([{ symbol: "SPY", delta: 0.5 }, { symbol: "NVDA", delta: 0.05 }, { symbol: "ZZZ", delta: 0.05 }])], assets, 5);
+    expect(sum(one.weights)).toBeCloseTo(1, 9);
+    expect(one.weights.NVDA).toBeLessThanOrEqual(0.08 + 1e-9);
+    const risky = one.weights.SPY + one.weights.NVDA + one.weights.GLD;
+    expect(risky).toBeLessThanOrEqual(riskyCap(5) + 1e-9);
+    expect(Math.abs(one.weights.SPY - base.SPY)).toBeLessThanOrEqual(0.05 + 1e-9);
+    const two = applyAdjustments(base, [rev([{ symbol: "GLD", delta: -0.04 }]), rev([])], assets, 5);
+    expect(two.applied.GLD).toBeLessThan(0);
+    expect(two.applied.GLD).toBeGreaterThan(-0.03);   // averaged over two members
+    expect(applyAdjustments(base, [], assets, 5).weights).toEqual(base);
+  });
+  it("trust update rewards relative winners and stays bounded", () => {
+    const w = updateMetaWeights({ a: 1, b: 1, c: 1, d: 1 }, { a: 0.05, b: -0.03, c: 0.0 });
+    expect(w.a).toBeGreaterThan(w.c);
+    expect(w.c).toBeGreaterThan(w.b);
+    let x = { a: 1, b: 1 };
+    for (let i = 0; i < 50; i++) x = updateMetaWeights(x, { a: 0.1, b: -0.1 }) as any;
+    expect(x.a).toBeLessThanOrEqual(5);
+    expect(x.b).toBeGreaterThanOrEqual(0.2);
+  });
+});

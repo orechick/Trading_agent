@@ -1,5 +1,4 @@
-const YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart";
-const TIMEOUT = 8000;
+import { getProviders } from "../data/providers.js";
 
 export interface Quote {
   ticker: string;
@@ -9,111 +8,49 @@ export interface Quote {
   volume: number;
   high52w?: number;
   low52w?: number;
-  source: "yahoo" | "fallback";
+  /** provider name, or "unavailable" when no provider answered — never a made-up number */
+  source: string;
 }
 
 export interface HistoricalData {
   ticker: string;
   dates: string[];
   prices: number[];
-  source: "yahoo" | "fallback";
+  source: string;
 }
 
-const US_FALLBACKS: Record<string, number> = {
-  SPY: 754, VT: 155, XLK: 170, XLF: 59, XLE: 65, XLV: 189,
-  EFA: 104, EEM: 61, IWM: 278, BND: 71, TLT: 79, TIP: 105,
-  GLD: 355, VNQ: 96, DBC: 31, QQQ: 530,
-  "^VIX": 18, "^GSPC": 6050, "GC=F": 2650, "USDILS=X": 3.65,
-  "^TA125.TA": 2200, "SI=F": 31,
-};
-
-const IL_FALLBACKS: Record<string, number> = {
-  "1159250.TA": 48, "5121481.TA": 15, "1159169.TA": 95,
-  "5118435.TA": 18, "5113345.TA": 22, "1115864.TA": 45,
-  "1146547.TA": 12, "1159235.TA": 32, "1159094.TA": 60,
-  "5131529.TA": 110,
-};
-
-const ALL_FALLBACKS = { ...US_FALLBACKS, ...IL_FALLBACKS };
-
-function ctrl(ms: number): AbortSignal {
-  const c = new AbortController();
-  setTimeout(() => c.abort(), ms);
-  return c.signal;
-}
+const unavailable = (ticker: string): Quote => ({ ticker, price: 0, change: 0, changePct: 0, volume: 0, source: "unavailable" });
+export const isLive = (q: Quote | undefined | null): q is Quote => !!q && q.source !== "unavailable" && q.price > 0;
 
 export async function fetchQuote(ticker: string): Promise<Quote> {
-  try {
-    const url = `${YAHOO}/${encodeURIComponent(ticker)}?interval=1d&range=1d`;
-    const res = await fetch(url, { signal: ctrl(TIMEOUT) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = await res.json();
-    const meta = json?.chart?.result?.[0]?.meta;
-    if (!meta?.regularMarketPrice) throw new Error("No price");
-    const price = meta.regularMarketPrice;
-    const prev = meta.chartPreviousClose ?? price;
-    return {
-      ticker, price, change: price - prev,
-      changePct: prev ? ((price - prev) / prev) * 100 : 0,
-      volume: meta.regularMarketVolume ?? 0,
-      high52w: meta.fiftyTwoWeekHigh, low52w: meta.fiftyTwoWeekLow,
-      source: "yahoo",
-    };
-  } catch {
-    const fb = ALL_FALLBACKS[ticker] ?? 0;
-    return { ticker, price: fb, change: 0, changePct: 0, volume: 0, source: "fallback" };
+  for (const p of getProviders()) {
+    try {
+      const q = p.quote ? await p.quote(ticker) : null;
+      if (!q || !(q.price > 0)) continue;
+      const prev = q.prevClose || q.price;
+      return { ticker, price: q.price, change: q.price - prev, changePct: prev ? ((q.price - prev) / prev) * 100 : 0, volume: q.volume ?? 0, high52w: q.high52w, low52w: q.low52w, source: p.name };
+    } catch { /* try the next provider */ }
   }
+  return unavailable(ticker);
 }
 
 export async function fetchQuotes(tickers: string[]): Promise<Record<string, Quote>> {
-  const results = await Promise.allSettled(tickers.map(fetchQuote));
-  const out: Record<string, Quote> = {};
-  for (let i = 0; i < tickers.length; i++) {
-    const r = results[i];
-    out[tickers[i]] = r.status === "fulfilled" ? r.value
-      : { ticker: tickers[i], price: ALL_FALLBACKS[tickers[i]] ?? 0, change: 0, changePct: 0, volume: 0, source: "fallback" };
-  }
-  return out;
+  const results = await Promise.all(tickers.map(fetchQuote));
+  return Object.fromEntries(tickers.map((t, i) => [t, results[i]]));
 }
 
-export async function fetchHistorical(ticker: string, range = "1y", interval = "1wk"): Promise<HistoricalData> {
-  try {
-    const url = `${YAHOO}/${encodeURIComponent(ticker)}?interval=${interval}&range=${range}`;
-    const res = await fetch(url, { signal: ctrl(TIMEOUT) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = await res.json();
-    const result = json?.chart?.result?.[0];
-    if (!result?.timestamp?.length) throw new Error("No data");
-    const timestamps: number[] = result.timestamp;
-    const closes: number[] = result.indicators.quote[0].close;
-    const dates: string[] = [];
-    const prices: number[] = [];
-    for (let i = 0; i < timestamps.length; i++) {
-      if (closes[i] != null) {
-        dates.push(new Date(timestamps[i] * 1000).toISOString().slice(0, 10));
-        prices.push(closes[i]);
-      }
-    }
-    return { ticker, dates, prices, source: "yahoo" };
-  } catch {
-    return generateFallbackHistory(ticker, range);
-  }
-}
+const RANGE_DAYS: Record<string, number> = { "1mo": 31, "3mo": 92, "6mo": 183, "1y": 366, "2y": 731, "5y": 1827 };
 
-function generateFallbackHistory(ticker: string, range: string): HistoricalData {
-  const basePrice = ALL_FALLBACKS[ticker] ?? 100;
-  const weeks = range === "1y" ? 52 : range === "6mo" ? 26 : 12;
-  const dates: string[] = [];
-  const prices: number[] = [];
-  const now = Date.now();
-  for (let i = weeks; i >= 0; i--) {
-    const d = new Date(now - i * 7 * 86400000);
-    dates.push(d.toISOString().slice(0, 10));
-    const drift = (Math.random() - 0.48) * 0.03;
-    const prev = prices.length > 0 ? prices[prices.length - 1] : basePrice * 0.92;
-    prices.push(prev * (1 + drift));
+export async function fetchHistorical(ticker: string, range = "1y", _interval = "1d"): Promise<HistoricalData> {
+  const to = new Date().toISOString().slice(0, 10);
+  const from = new Date(Date.now() - (RANGE_DAYS[range] ?? 366) * 86400000).toISOString().slice(0, 10);
+  for (const p of getProviders()) {
+    try {
+      const bars = (await p.history(ticker, from)).filter((b) => b.date <= to);
+      if (bars.length) return { ticker, dates: bars.map((b) => b.date), prices: bars.map((b) => b.close), source: p.name };
+    } catch { /* try the next provider */ }
   }
-  return { ticker, dates, prices, source: "fallback" };
+  return { ticker, dates: [], prices: [], source: "unavailable" };
 }
 
 export function generateSignals(prices: number[]): {

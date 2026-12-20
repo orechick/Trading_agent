@@ -1,4 +1,4 @@
-import { fetchQuote, fetchQuotes } from "./market.js";
+import { fetchHistorical, fetchQuotes } from "./market.js";
 
 export interface IndicatorResult {
   id: string;
@@ -54,14 +54,12 @@ async function getFedRate(): Promise<{ value: number; source: string }> {
   return { value: SLOW_INDICATORS.FED_RATE.value, source: SLOW_INDICATORS.FED_RATE.source };
 }
 
-async function getTA125YTD(): Promise<{ value: number; source: string }> {
-  const q = await fetchQuote("^TA125.TA");
-  if (q.source === "yahoo" && q.price > 0) {
-    const startOfYear = q.price / (1 + (q.changePct ?? 0) / 100);
-    const ytd = startOfYear > 0 ? ((q.price - startOfYear) / startOfYear) * 100 : 0;
-    return { value: ytd, source: "yahoo calc" };
-  }
-  return { value: 12, source: "estimate" };
+async function getTA125YTD(): Promise<{ value: number | null; source: string }> {
+  const h = await fetchHistorical("^TA125.TA", "1y");
+  const year = new Date().toISOString().slice(0, 4);
+  const ytd = h.prices.filter((_, i) => h.dates[i] >= `${year}-01-01`);
+  if (ytd.length < 2) return { value: null, source: "unavailable" };
+  return { value: (ytd[ytd.length - 1] / ytd[0] - 1) * 100, source: `${h.source} YTD` };
 }
 
 function geopoliticalScore(vix: number, goldChange: number): number {
@@ -117,7 +115,7 @@ export async function evaluateAllIndicators(): Promise<IndicatorResult[]> {
     {
       id: "ta125_rally", name: "TA-125 Annual Rally", nameHe: "ת\"א-125 עלייה שנתית",
       type: "sell_signal", indicator: "TA125_YTD", condition: ">", triggerValue: 25,
-      currentValue: ta125ytd.value, triggered: ta125ytd.value > 25,
+      currentValue: ta125ytd.value, triggered: (ta125ytd.value ?? 0) > 25,
       action: "Sell half TA-125, move to gold/EM", actionHe: "מכור חצי מהרכיב, העבר לזהב/EM",
       priority: "medium", source: ta125ytd.source,
     },
@@ -161,7 +159,7 @@ export async function evaluateAllIndicators(): Promise<IndicatorResult[]> {
       type: "buy_signal", indicator: "GEOPOLITICAL", condition: "<", triggerValue: 0.5,
       currentValue: geoScore, triggered: geoScore < 0.3,
       action: "Reduce gold to 5%, increase TA-125", actionHe: "הקטן זהב ל-5%, הגדל ת\"א-125",
-      priority: "low", source: "VIX+Gold composite proxy",
+      priority: "low", source: vix.source === "unavailable" || gold.source === "unavailable" ? "unavailable" : "VIX+Gold composite proxy",
     },
     {
       id: "quarterly_rebalance", name: "Quarterly Rebalance", nameHe: "בדיקת איזון רבעונית",
@@ -172,7 +170,8 @@ export async function evaluateAllIndicators(): Promise<IndicatorResult[]> {
     },
   ];
 
-  return triggers;
+  // a missing quote means "unknown", never a signal
+  return triggers.map((t) => (t.source === "unavailable" ? { ...t, currentValue: null, triggered: false } : t));
 }
 
 export function updateSlowIndicator(key: string, value: number, source: string) {

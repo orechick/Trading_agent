@@ -1,0 +1,142 @@
+/**
+ * The autonomous daily cycle:
+ *   prices → signals → learn from due forecasts → (weekly) new candidate strategies
+ *   → scenario sweep → proposal for the investor's profile → sentiment tilt → committee
+ *   → paper portfolio follows the proposal → forecasts recorded for the next evaluation.
+ * Nothing here places a real order; approving a proposal only marks it as the active target.
+ */
+import { q, q1, getSetting, setSetting } from "../db.js";
+import { addDays, latestUsdPrices, loadMatrix, refreshPrices, today } from "../data/prices.js";
+import { applyTilt, collectSignals, currentViews } from "./signals.js";
+import { reviewProposal } from "./committee.js";
+import { capitalUsd, evalDays, evaluateDueForecasts, getProfile, markPaper, proposeStrategies, rebalancePaper, recordForecasts, reviewCandidates, TILT_KEY, type ForecastInput, type Profile } from "./learning.js";
+import { currentWeights, loadPool, runScenarios, type ScenarioResult } from "./scenarios.js";
+
+let running: Promise<any> | null = null;
+export const cycleRunning = () => running != null;
+
+export async function buildProposal(result: ScenarioResult, profile: Profile, opts: { committee?: boolean } = {}) {
+  const level = result.levels.find((l) => l.riskLevel === profile.riskLevel) ?? result.levels[Math.min(result.levels.length - 1, Math.max(0, profile.riskLevel - 1))];
+  const m = await loadMatrix({ start: addDays(today(), -900) });
+  const pool = await loadPool();
+  const spec = pool.find((s) => s.key === level.best.key);
+  const base = level.weights;
+
+  const views = await currentViews();
+  const viewMap = Object.fromEntries(views.map((v) => [v.symbol, v.view]));
+  const strength = await getSetting("tilt_strength", 0.5);
+  const tilt = applyTilt(base, viewMap, m.assets, strength);
+
+  const held = views.filter((v) => v.symbol in base);
+  const committee = opts.committee === false
+    ? { reviews: [], weights: tilt.weights, applied: {}, consensusScore: null, status: "skipped" as const }
+    : await reviewProposal({
+        riskLevel: level.riskLevel, horizonDays: profile.horizonDays, strategyName: level.best.name, strategyFamily: level.best.family, rationale: spec?.rationale,
+        weights: tilt.weights, assets: m.assets,
+        metrics: { train: level.best.metrics.train, validation: level.best.metrics.validation, test: level.best.metrics.test },
+        forecast: level.forecast, runnersUp: level.runnersUp.map((r) => ({ name: r.name, score: r.score })),
+        views: held.slice(0, 15).map((v) => ({ symbol: v.symbol, view: v.view, items: v.items, headline: v.top[0]?.title })),
+        combinationsTested: result.combinationsTested,
+      });
+
+  const cap = await capitalUsd(profile);
+  const explain = {
+    strategy: { key: level.best.key, name: level.best.name, family: level.best.family, origin: level.best.origin, rationale: spec?.rationale ?? null, score: level.best.score, fitness: level.best.fitness, trust: level.best.metaWeight },
+    runnersUp: level.runnersUp.map((r) => ({ key: r.key, name: r.name, score: r.score, testCagr: r.metrics.test?.cagr ?? null })),
+    selection: { combinationsTested: result.combinationsTested, strategiesTested: result.strategiesTested, period: result.period, segments: result.segments, costBps: result.costBps },
+    tilt: { strength, shifts: tilt.shifts, views: held.slice(0, 12).map((v) => ({ symbol: v.symbol, view: v.view, items: v.items, bySource: v.bySource, headline: v.top[0]?.title ?? null, url: v.top[0]?.url ?? null })) },
+    committee: { status: committee.status, consensusScore: committee.consensusScore, applied: committee.applied, members: committee.reviews.map((r) => ({ provider: r.provider, model: r.model, verdict: r.verdict, score: r.score, error: r.error ?? null })) },
+    capital: cap, warnings: result.warnings,
+  };
+  const row = await q1<{ id: number }>(
+    `INSERT INTO portfolio_targets (risk_level, horizon_days, capital_usd, strategy_key, weights, base_weights, metrics, forecast, explain, run_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+    [level.riskLevel, profile.horizonDays, cap.usd, level.best.key, JSON.stringify(committee.weights), JSON.stringify(base),
+     JSON.stringify(level.best.metrics), JSON.stringify(level.forecast ?? {}), JSON.stringify(explain), result.runId]);
+  const targetId = row!.id;
+  for (const r of committee.reviews)
+    await q(`INSERT INTO llm_reviews (target_id, model, provider, score, verdict, concerns, adjustments, reasoning) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [targetId, r.model || "n/a", r.provider, r.score, r.error ? `error: ${r.error}` : r.verdict, JSON.stringify(r.concerns), JSON.stringify(r.adjustments), r.reasoning]);
+
+  // forecasts the learning loop will grade later: the pick, its runners-up, and the pick after tilt + committee
+  const h = evalDays(profile.horizonDays);
+  const scale = (cagr: number) => Math.pow(1 + cagr, h / 365) - 1;
+  const full = await loadMatrix();
+  const forecasts: ForecastInput[] = [{ strategyKey: level.best.key, weights: base, predicted: scale(level.best.metrics.full.cagr) }];
+  for (const r of level.runnersUp) {
+    const s = pool.find((p) => p.key === r.key);
+    if (s) forecasts.push({ strategyKey: r.key, weights: currentWeights(full, s, pool, level.riskLevel), predicted: scale(r.metrics.full.cagr) });
+  }
+  forecasts.push({ strategyKey: level.best.key + TILT_KEY, weights: committee.weights, predicted: scale(level.best.metrics.full.cagr) });
+  const madeOn = full.dates[full.dates.length - 1] ?? today();
+  await recordForecasts(targetId, profile.horizonDays, forecasts, madeOn);
+  return { targetId, level, weights: committee.weights, committee, capitalUsd: cap.usd };
+}
+
+export interface CycleOptions { trigger?: string; refresh?: boolean; signals?: boolean; propose?: boolean | "auto"; committee?: boolean }
+
+async function cycle(opts: CycleOptions) {
+  const steps: Record<string, any> = {};
+  const profile = await getProfile();
+  const run = await q1<{ id: number }>(`INSERT INTO runs (kind, params) VALUES ('cycle', $1) RETURNING id`, [JSON.stringify({ trigger: opts.trigger ?? "manual", profile })]);
+  try {
+    if (opts.refresh !== false) {
+      const res = await refreshPrices();
+      const failed = res.filter((r) => !r.ok);
+      steps.prices = { symbols: res.length, updated: res.filter((r) => r.ok && !r.skipped).length, upToDate: res.filter((r) => r.skipped).length, failed: failed.map((f) => ({ symbol: f.symbol, error: f.error })) };
+    }
+    if (opts.signals !== false) { try { steps.signals = await collectSignals(); } catch (e) { steps.signals = { error: String(e) }; } }
+    steps.learning = await evaluateDueForecasts();
+
+    const lastProposed = await getSetting("last_strategy_proposal", "1970-01-01");
+    if (opts.propose === true || (opts.propose !== false && addDays(lastProposed, 7) <= today())) {
+      steps.newStrategies = await proposeStrategies();
+      if (!steps.newStrategies.skipped) await setSetting("last_strategy_proposal", today());
+    }
+
+    const result = await runScenarios({ start: addDays(today(), -Math.round(365.25 * profile.backtestYears)), horizonDays: profile.horizonDays, trigger: opts.trigger ?? "cycle" });
+    steps.scenarios = { runId: result.runId, combinations: result.combinationsTested, strategies: result.strategiesTested, period: result.period };
+    if (result.runId) steps.pool = await reviewCandidates(result.runId);
+
+    const proposal = await buildProposal(result, profile, { committee: opts.committee });
+    steps.proposal = { targetId: proposal.targetId, riskLevel: proposal.level.riskLevel, strategy: proposal.level.best.name, committee: proposal.committee.status, consensusScore: proposal.committee.consensusScore };
+    steps.paper = await rebalancePaper(proposal.targetId, proposal.weights, proposal.capitalUsd);
+
+    await q(`UPDATE runs SET status = 'done', summary = $2, finished_at = now() WHERE id = $1`, [run!.id, JSON.stringify(steps)]);
+    return { ok: true, runId: run!.id, steps };
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    await q(`UPDATE runs SET status = 'failed', summary = $2, finished_at = now() WHERE id = $1`, [run!.id, JSON.stringify({ ...steps, error })]);
+    return { ok: false, runId: run!.id, steps, error };
+  }
+}
+
+export function runCycle(opts: CycleOptions = {}) {
+  if (running) return running;
+  running = cycle(opts).finally(() => { running = null; });
+  return running;
+}
+
+/** Light intraday job: pull the latest closes and mark the paper portfolio. */
+export async function intradayRefresh() {
+  if (running) return { skipped: "cycle running" };
+  const res = await refreshPrices();
+  return { updated: res.filter((r) => r.ok && !r.skipped).length, failed: res.filter((r) => !r.ok).length, paperNav: await markPaper() };
+}
+
+/** A stored target, enriched with names and a concrete share list at the latest prices. */
+export async function describeTarget(where = `ORDER BY id DESC LIMIT 1`, params: unknown[] = []) {
+  const t = await q1<any>(`SELECT * FROM portfolio_targets ${where}`, params);
+  if (!t) return null;
+  const symbols = Object.keys(t.weights);
+  const assets = Object.fromEntries((await q<any>(`SELECT symbol, name, market, kind, asset_class FROM assets WHERE symbol = ANY($1)`, [symbols])).map((a) => [a.symbol, a]));
+  const px = await latestUsdPrices(symbols);
+  const holdings = symbols.map((s) => {
+    const w = t.weights[s], usd = w * t.capital_usd;
+    return { symbol: s, name: assets[s]?.name ?? s, market: assets[s]?.market, kind: assets[s]?.kind, assetClass: assets[s]?.asset_class,
+      weight: w, baseWeight: t.base_weights[s] ?? 0, usd, priceUsd: px[s]?.price ?? null, priceDate: px[s]?.date ?? null, shares: px[s] ? usd / px[s].price : null };
+  }).sort((a, b) => b.weight - a.weight);
+  const reviews = await q(`SELECT provider, model, score, verdict, concerns, adjustments, reasoning, created_at FROM llm_reviews WHERE target_id = $1 ORDER BY id`, [t.id]);
+  return { id: t.id, status: t.status, riskLevel: t.risk_level, horizonDays: t.horizon_days, capitalUsd: t.capital_usd, strategyKey: t.strategy_key,
+    createdAt: t.created_at, activatedAt: t.activated_at, runId: t.run_id, metrics: t.metrics, forecast: t.forecast, explain: t.explain, holdings, reviews };
+}

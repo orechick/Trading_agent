@@ -33,3 +33,26 @@ export function syntheticMatrix(years = 9, seed = 7): PriceMatrix {
   });
   return { dates, prices, assets, missing: [] };
 }
+
+/** Test-only price provider: deterministic per-symbol random walk on weekdays up to today. */
+export function fakeProvider(opts: { fail?: Set<string> } = {}) {
+  const series = (symbol: string) => {
+    let seed = 0; for (const c of symbol) seed = (seed * 31 + c.charCodeAt(0)) >>> 0;
+    const r = rng(seed || 1);
+    const bond = ["BND", "TLT", "IEF", "TIP", "SHY"].includes(symbol), fx = symbol.includes("=X");
+    const vol = (fx ? 0.06 : bond ? 0.05 : 0.2) / Math.sqrt(252), drift = (fx ? 0 : bond ? 0.03 : 0.04 + (seed % 9) * 0.012) / 252;
+    let p = fx ? 3.6 : symbol.endsWith(".TA") ? 3000 + (seed % 5000) : 40 + (seed % 200);
+    const out: { date: string; close: number }[] = [];
+    const d = new Date(Date.UTC(2014, 0, 2)), end = Date.now();
+    while (d.getTime() <= end) {
+      if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) { p *= 1 + drift + vol * gauss(r); out.push({ date: d.toISOString().slice(0, 10), close: p }); }
+      d.setUTCDate(d.getUTCDate() + 1);
+    }
+    return out;
+  };
+  return {
+    name: "fake", configured: () => true,
+    async history(symbol: string, from: string) { if (opts.fail?.has(symbol)) throw new Error("no data"); return series(symbol).filter((b) => b.date >= from); },
+    async quote(symbol: string) { const s = series(symbol); return { price: s[s.length - 1].close, prevClose: s[s.length - 2].close }; },
+  };
+}
