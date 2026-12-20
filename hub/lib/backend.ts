@@ -60,6 +60,7 @@ interface TargetHolding { symbol: string; name: string; market?: string; weight:
 interface TargetPeriod { cagr?: number; vol?: number; sharpe?: number }
 interface TradingTarget {
   empty?: boolean; id: number; status: string; riskLevel: number; horizonDays: number; capitalUsd: number; strategyKey: string;
+  explain?: { strategy?: { name?: string } };
   createdAt: string; metrics?: { test?: TargetPeriod; validation?: TargetPeriod; full?: TargetPeriod }; holdings: TargetHolding[];
 }
 
@@ -79,7 +80,7 @@ export const tradingOptimization = async (): Promise<TradingOptimization | null>
   return {
     id: String(t.id),
     riskLevel: t.riskLevel,
-    horizon: `${t.horizonDays} ימים · ${t.status === "active" ? "פעיל" : "הצעה"} · ${t.strategyKey}`,
+    horizon: `${t.horizonDays} ימים · ${t.status === "active" ? "פעיל" : "הצעה"} · ${t.explain?.strategy?.name || (t.strategyKey.length > 40 ? t.strategyKey.split("(")[0] : t.strategyKey)}`,
     totalCapital: t.capitalUsd,
     consensus: allocations,
     allocations,
