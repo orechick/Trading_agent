@@ -19,23 +19,48 @@ export const routeFor = (tier: Tier): Provider[] =>
 
 const usage = { calls: { claude: 0, gemini: 0 } as Record<Provider, number>, tokens: { claude: 0, gemini: 0 } as Record<Provider, number>, lastError: null as string | null };
 
-async function callGemini(prompt: string, system: string | undefined, json: boolean, maxTokens: number): Promise<LlmResult> {
-  const model = GEMINI_MODEL();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function geminiOnce(model: string, prompt: string, system: string | undefined, json: boolean, maxTokens: number, fast: boolean, timeoutMs: number): Promise<LlmResult> {
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GOOGLE_AI_API_KEY! },
     body: JSON.stringify({
       ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
       contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: { maxOutputTokens: maxTokens, temperature: 0.2, ...(json ? { responseMimeType: "application/json" } : {}) },
+      generationConfig: {
+        maxOutputTokens: maxTokens, temperature: 0.2,
+        ...(json ? { responseMimeType: "application/json" } : {}),
+        ...(fast ? { thinkingConfig: { thinkingBudget: 0 } } : {}),   // classification does not need a reasoning pass
+      },
     }),
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`Gemini HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const body: any = await res.json();
   const text = (body?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("");
   if (!text) throw new Error(`Gemini returned no text (${body?.candidates?.[0]?.finishReason ?? "unknown"})`);
   return { text, provider: "gemini", model, tokens: body?.usageMetadata?.totalTokenCount ?? 0 };
+}
+
+/** Gemini's shared endpoint is often overloaded (503) or slow: retry with backoff, then fall back to a lighter model. */
+async function callGemini(prompt: string, system: string | undefined, json: boolean, maxTokens: number, fast = false): Promise<LlmResult> {
+  const models = [...new Set([GEMINI_MODEL(), process.env.GEMINI_FALLBACK_MODEL || "gemini-flash-lite-latest"])];
+  let lastErr: unknown;
+  for (const model of models) {
+    let thinkingOff = fast;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { return await geminiOnce(model, prompt, system, json, maxTokens, thinkingOff, fast ? 45000 : 120000); }
+      catch (e) {
+        lastErr = e;
+        const msg = String(e);
+        if (/HTTP 400/.test(msg) && thinkingOff) { thinkingOff = false; continue; }   // model does not accept a thinking budget
+        if (/HTTP (429|500|502|503|504)|timeout|aborted|fetch failed/i.test(msg)) { await sleep(2000 * (attempt + 1) ** 2); continue; }
+        break;
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
 async function callClaude(prompt: string, system: string | undefined, maxTokens: number): Promise<LlmResult> {
@@ -47,21 +72,21 @@ async function callClaude(prompt: string, system: string | undefined, maxTokens:
   return { text, provider: "claude", model, tokens: (msg.usage?.input_tokens ?? 0) + (msg.usage?.output_tokens ?? 0) };
 }
 
-export async function callProvider(provider: Provider, prompt: string, opts: { system?: string; json?: boolean; maxTokens?: number } = {}): Promise<LlmResult> {
+export async function callProvider(provider: Provider, prompt: string, opts: { system?: string; json?: boolean; maxTokens?: number; fast?: boolean } = {}): Promise<LlmResult> {
   if (!hasProvider(provider)) throw new LlmUnavailable(`${provider} is not configured`);
   const max = opts.maxTokens ?? 4096;
   const system = opts.json && provider === "claude" ? `${opts.system ?? ""}\nRespond with valid JSON only, no prose and no code fences.`.trim() : opts.system;
-  const r = provider === "claude" ? await callClaude(prompt, system, max) : await callGemini(prompt, system, !!opts.json, max);
+  const r = provider === "claude" ? await callClaude(prompt, system, max) : await callGemini(prompt, system, !!opts.json, max, !!opts.fast);
   usage.calls[provider]++; usage.tokens[provider] += r.tokens;
   return r;
 }
 
-export async function callLLM(tier: Tier, prompt: string, opts: { system?: string; json?: boolean; maxTokens?: number } = {}): Promise<LlmResult> {
+export async function callLLM(tier: Tier, prompt: string, opts: { system?: string; json?: boolean; maxTokens?: number; fast?: boolean } = {}): Promise<LlmResult> {
   const route = routeFor(tier);
   if (!route.length) throw new LlmUnavailable("No LLM provider is configured (set GOOGLE_AI_API_KEY and/or ANTHROPIC_API_KEY).");
   let lastErr: unknown;
   for (const p of route) {
-    try { return await callProvider(p, prompt, opts); }
+    try { return await callProvider(p, prompt, { fast: tier === "bulk", ...opts }); }
     catch (e) { lastErr = e; usage.lastError = `${p}: ${e instanceof Error ? e.message : String(e)}`; }
   }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));

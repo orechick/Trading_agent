@@ -121,8 +121,9 @@ export function lexiconScore(text: string): { score: number; confidence: number 
 async function scoreWithLLM(items: RawItem[]): Promise<{ scored: number; model: string } | null> {
   if (!routeFor("bulk").length || !items.length) return null;
   let scored = 0, model = "";
-  for (let i = 0; i < items.length; i += 40) {
-    const batch = items.slice(i, i + 40);
+  let failures = 0;
+  for (let i = 0; i < items.length && failures < 2; i += 25) {
+    const batch = items.slice(i, i + 25);
     const prompt = `You are a financial sentiment classifier. For each numbered item decide what it implies for the NAMED ticker's stock price over the next few weeks.
 Return a JSON array, one object per item: {"i": <number>, "score": <-1..1, negative=bearish, positive=bullish, 0=neutral or irrelevant>, "confidence": <0..1, low for jokes, memes, vague or off-topic text>}.
 
@@ -130,8 +131,8 @@ ${batch.map((it, k) => `${k}. [${it.symbol}] (${it.source}) ${it.title.slice(0, 
     try {
       const r = await callLLM("bulk", prompt, { json: true, maxTokens: 4096 });
       const arr = parseJson<any[]>(r.text);
-      if (!Array.isArray(arr)) continue;
-      model = r.model;
+      if (!Array.isArray(arr)) { failures++; continue; }
+      model = r.model; failures = 0;
       for (const o of arr) {
         const it = batch[Number(o?.i)];
         if (!it || typeof o.score !== "number") continue;
@@ -139,7 +140,7 @@ ${batch.map((it, k) => `${k}. [${it.symbol}] (${it.source}) ${it.title.slice(0, 
         it.confidence = Math.max(0, Math.min(1, typeof o.confidence === "number" ? o.confidence : 0.5));
         it.model = r.model; scored++;
       }
-    } catch { /* this batch falls back to the lexicon */ }
+    } catch { failures++; /* this batch falls back to the lexicon; stop after two failed batches in a row */ }
   }
   return { scored, model };
 }
@@ -196,8 +197,17 @@ export async function collectSignals(): Promise<{ fetched: number; stored: numbe
              FROM jsonb_to_recordset($1::jsonb) AS t(symbol text, source text, score numeric, confidence numeric, title text, url text, model text, item_hash text, published timestamptz)
              ON CONFLICT (item_hash) DO NOTHING`, [JSON.stringify(rows)]);
   }
+  // items that could only be scored by the keyword lexicon earlier get a proper LLM score once a model is reachable
+  let rescored = 0;
+  if (routeFor("bulk").length) {
+    const weak = await q<any>(`SELECT id, symbol, source, title FROM signals WHERE model = 'lexicon' AND published > now() - interval '10 days' ORDER BY published DESC LIMIT 300`);
+    const items: (RawItem & { id: number })[] = weak.map((w) => ({ id: w.id, symbol: w.symbol, source: w.source, title: w.title, url: "", published: new Date() }));
+    await scoreWithLLM(items);
+    for (const it of items) if (it.model && it.score != null) { await q(`UPDATE signals SET score = $2, confidence = $3, model = $4 WHERE id = $1`, [it.id, it.score, it.confidence, it.model]); rescored++; }
+  }
   for (const [name, s] of Object.entries(sources)) await setHealth(name, s.ok, s.items, s.error);
-  return { fetched: all.length, stored: novel.length, llmScored: llm?.scored ?? 0, sources };
+  await setHealth("llm-scoring", !!llm?.scored || rescored > 0 || !novel.some((i) => i.model === "lexicon"), (llm?.scored ?? 0) + rescored, routeFor("bulk").length ? undefined : "no LLM key configured");
+  return { fetched: all.length, stored: novel.length, llmScored: (llm?.scored ?? 0) + rescored, sources };
 }
 
 // ---------- aggregation ----------
