@@ -178,3 +178,69 @@ Pipeline בן 4 שלבים (היום מנותק לגמרי):
 ---
 
 *v2 — אחרי grill בן 4 סבבים. הצעד הבא: P0 (Postgres + מודל מצב) ו‑P1 (מקור נתונים אמין). מחכה לאישורך להתחיל.*
+
+---
+
+## v3 — As built (2026-12-20)
+
+### Round-5 decisions
+| # | Topic | Decision |
+|---|---|---|
+| 17 | Sentiment sources | News (Google News RSS per asset), Reddit, StockTwits, optional Alpha Vantage news sentiment; arXiv feeds strategy generation, not per-asset views. Facebook / Instagram are out: no public API and scraping breaks their terms. |
+| 18 | LLM routing | By complexity: bulk classification → Gemini; critique, strategy authoring → Claude. Falls back to whichever key exists. |
+| 19 | Price providers | Yahoo → Twelve Data (key) → Alpha Vantage (key) → stored close. Never fabricated. Stooq dropped (JS challenge). |
+| 20 | Stock universe | 19 US ETFs, 30 large US stocks, 10 large Tel Aviv stocks; editable in Settings. |
+
+### Findings that changed the design
+- **Yahoo rate-limits Railway's addresses (HTTP 429 on every request).** This was the root cause of the old "random" optimiser: every fetch failed and a `Math.random()` fallback filled in. The fallback is gone; a failed fetch is reported as failed.
+- The previous Israeli tickers (`1159250.TA` …) do not exist on Yahoo — that universe never had real prices. Replaced with real TASE symbols quoted in agorot (ILA) and converted to USD with the stored USD/ILS rate.
+- A keyed provider is therefore required for a continuous feed from Railway (`TWELVEDATA_API_KEY`). Initial history was loaded through the token-protected `/api/data/ingest` endpoint.
+
+### Flow
+```
+prices (provider chain → Postgres)          signals (news / Reddit / StockTwits → score·confidence)
+        │                                              │
+        ▼                                              ▼
+ strategy pool (≈46 systematic + LLM candidates)   per-asset view ∈ [-1, 1]
+        │  × risk levels 1–10                          │
+        ▼                                              │
+ walk-forward backtest, costs, no lookahead            │
+ split: past (train 50%) / present (validation 25%) / future (test 25%)
+        │                                              │
+        ▼                                              │
+ selection = 0.4·fit_train + 0.6·fit_val − 0.25·|Δ| + 0.15·ln(trust)
+        │                                              │
+        ▼                                              ▼
+ base weights ───────────────► sentiment tilt (risky sleeve only, ±5pp per asset, strength learned)
+                                        │
+                                        ▼
+                         committee (Claude + Gemini): score, concerns, ±5pp per asset, ≤15pp total,
+                         cannot exceed the risk cap or the 8% single-stock cap
+                                        │
+                                        ▼
+                proposal → investor approves → order plan for manual review (IBKR)
+                                        │
+                                        ▼
+        paper portfolio follows every proposal; forecasts graded after 7–30 days;
+        strategy trust (exponentiated gradient), tilt strength and forecast bias updated
+```
+
+### How web messages enter the model
+`view(asset) = Σ score·confidence·sourceWeight·0.5^(age/3d) / (Σ confidence·sourceWeight·0.5^(age/3d) + 2)`
+- `score` ∈ [-1, 1] from the LLM classifier (lexicon fallback, StockTwits' own bullish/bearish tag, Alpha Vantage's score).
+- `confidence` is low for memes, jokes and vague text. Source weights: news 1.0, Alpha Vantage 1.0, StockTwits 0.5, Reddit 0.4.
+- The `+2` shrinks assets with only a few mentions toward zero.
+- The view multiplies the asset's weight by `1 + strength·view`, capped at ±5 percentage points, renormalised inside the risky sleeve so the risk level is unchanged.
+- Sentiment cannot be backtested honestly (no historical archive), so it is bounded and judged forward: each proposal records a forecast with and without the tilt, and `strength` moves ±0.05 depending on which did better.
+
+### API (backend `src/routes/engine.ts`)
+`/api/system/status`, `/api/data/health|refresh|ingest`, `/api/quote/:symbol`, `/api/universe`, `/api/profile`, `/api/strategies[/propose]`, `/api/scenarios/run|latest`, `/api/backtest/run`, `/api/signals[/:symbol|/collect]`, `/api/target/latest|active|history|:id[/approve|/plan]`, `/api/optimize`, `/api/paper`, `/api/learning`, `/api/cycle/run|status`, `/api/sql[/schema]`.
+
+### Known gaps (next)
+1. No API authentication — required before live trading or sharing the URL.
+2. Survivorship bias: today's large caps are backtested as if known in 2014 (a 4%/yr haircut per unit of stock weight is applied in selection; point-in-time constituents would be the real fix).
+3. No tax or FX-hedging model (US vs IL), no dividend-withholding treatment.
+4. Selection-bias correction is structural (held-out test, stability penalty) but not statistical (deflated Sharpe / White's reality check).
+5. Monthly rebalance only; no intraday or event-driven logic.
+6. ML return model (phase P8) not built — learning is calibration + trust weights + LLM-proposed strategies.
+7. Live IBKR execution still needs a running Client Portal gateway.
