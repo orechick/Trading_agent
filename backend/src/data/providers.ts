@@ -16,7 +16,7 @@ export interface PriceProvider {
 
 // Yahoo rejects requests without a browser-like User-Agent (the root cause of the old "random data" fallback).
 const UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
-const TIMEOUT = 15000;
+const TIMEOUT = 20000;
 
 async function getJson(url: string, headers: Record<string, string> = {}): Promise<any> {
   const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json", ...headers }, signal: AbortSignal.timeout(TIMEOUT) });
@@ -27,16 +27,43 @@ async function getJson(url: string, headers: Record<string, string> = {}): Promi
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 // ---------- Yahoo Finance (no key) ----------
+// Yahoo rate-limits many cloud IP ranges (HTTP 429). A cookie + crumb session sometimes gets through;
+// when it does not, a circuit breaker stops hammering it and the next provider takes over.
+let session: { cookie: string; crumb: string; exp: number } | null = null;
+let yahooFailures = 0, yahooPausedUntil = 0;
+
+async function yahooSession(): Promise<{ cookie: string; crumb: string }> {
+  if (session && session.exp > Date.now()) return session;
+  const first = await fetch("https://fc.yahoo.com/", { headers: { "User-Agent": UA }, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT) });
+  const cookie = (first.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ");
+  if (!cookie) throw new Error("no session cookie");
+  const res = await fetch("https://query2.finance.yahoo.com/v1/test/getcrumb", { headers: { "User-Agent": UA, Cookie: cookie }, signal: AbortSignal.timeout(TIMEOUT) });
+  const crumb = (await res.text()).trim();
+  if (!res.ok || !crumb || crumb.length > 40 || crumb.includes("<")) throw new Error(`crumb HTTP ${res.status}`);
+  session = { cookie, crumb, exp: Date.now() + 3600_000 };
+  return session;
+}
+
 async function yahooChart(symbol: string, query: string): Promise<any> {
+  if (Date.now() < yahooPausedUntil) throw new Error("paused after repeated failures (rate-limited)");
   let lastErr: unknown;
+  const parse = (json: any) => { const result = json?.chart?.result?.[0]; if (!result) throw new Error(json?.chart?.error?.description || "No data"); return result; };
   for (const host of ["query1", "query2"]) {
     try {
-      const json = await getJson(`https://${host}.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${query}`);
-      const result = json?.chart?.result?.[0];
-      if (!result) throw new Error(json?.chart?.error?.description || "No data");
-      return result;
+      const r = parse(await getJson(`https://${host}.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${query}`));
+      yahooFailures = 0;
+      return r;
     } catch (e) { lastErr = e; }
   }
+  if (/HTTP (401|429)/.test(String(lastErr))) {
+    try {
+      const s = await yahooSession();
+      const r = parse(await getJson(`https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${query}&crumb=${encodeURIComponent(s.crumb)}`, { Cookie: s.cookie }));
+      yahooFailures = 0;
+      return r;
+    } catch (e) { session = null; lastErr = new Error(`${String(lastErr).replace("Error: ", "")}; session retry: ${e instanceof Error ? e.message : e}`); }
+  }
+  if (/HTTP (401|429)|session retry/.test(String(lastErr)) && ++yahooFailures >= 6) { yahooPausedUntil = Date.now() + 30 * 60_000; yahooFailures = 0; }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
@@ -76,18 +103,26 @@ function tdSymbol(symbol: string): string {
   if (symbol === "USDILS=X") return "symbol=USD%2FILS";
   return `symbol=${encodeURIComponent(symbol.replace("-", "."))}`;
 }
+// The free plan allows 8 requests a minute, so calls are spaced out through one queue.
+let tdQueue: Promise<unknown> = Promise.resolve();
+function tdThrottled<T>(fn: () => Promise<T>): Promise<T> {
+  const gap = Math.ceil(60_000 / Math.max(1, Number(process.env.TWELVEDATA_RPM) || 8)) + 250;
+  const run = tdQueue.then(fn);
+  tdQueue = run.catch(() => {}).then(() => new Promise((r) => setTimeout(r, gap)));
+  return run;
+}
 export const twelveData: PriceProvider = {
   name: "twelvedata",
   configured: () => !!process.env.TWELVEDATA_API_KEY,
   async history(symbol, from) {
-    const json = await getJson(`https://api.twelvedata.com/time_series?${tdSymbol(symbol)}&interval=1day&start_date=${from}&outputsize=5000&adjust=all&order=ASC&apikey=${process.env.TWELVEDATA_API_KEY}`);
+    const json = await tdThrottled(() => getJson(`https://api.twelvedata.com/time_series?${tdSymbol(symbol)}&interval=1day&start_date=${from}&outputsize=5000&adjust=all&order=ASC&apikey=${process.env.TWELVEDATA_API_KEY}`));
     if (json?.status === "error" || !Array.isArray(json?.values)) throw new Error(json?.message || "No data");
     const bars = (json.values as any[]).map((v) => ({ date: String(v.datetime).slice(0, 10), close: parseFloat(v.close) })).filter((b) => b.close > 0);
     if (bars.length === 0) throw new Error("No bars");
     return bars;
   },
   async quote(symbol) {
-    const json = await getJson(`https://api.twelvedata.com/quote?${tdSymbol(symbol)}&apikey=${process.env.TWELVEDATA_API_KEY}`);
+    const json = await tdThrottled(() => getJson(`https://api.twelvedata.com/quote?${tdSymbol(symbol)}&apikey=${process.env.TWELVEDATA_API_KEY}`));
     const price = parseFloat(json?.close);
     if (!(price > 0)) throw new Error(json?.message || "No price");
     return { price, prevClose: parseFloat(json.previous_close) || price, currency: json.currency };
