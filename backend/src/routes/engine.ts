@@ -1,6 +1,6 @@
-import { Router, type Request, type Response } from "express";
+import express, { Router, type Request, type Response } from "express";
 import { dbConfigured, dbError, dbReady, getPool, q, q1, getSetting, setSetting } from "../db.js";
-import { dataHealth, liveQuote, refreshPrices, refreshSymbol, addDays, today } from "../data/prices.js";
+import { dataHealth, ingestBars, liveQuote, refreshPrices, refreshSymbol, addDays, today } from "../data/prices.js";
 import { allProviders } from "../data/providers.js";
 import { deactivateAsset, listAssets, normalizeSymbol, upsertAsset } from "../data/universe.js";
 import { latestScenarios, loadPool, runScenarios, runSingleBacktest } from "../engine/scenarios.js";
@@ -50,6 +50,16 @@ engine.get("/api/quote/:symbol", h(async (req, res) => {
   const quote = await liveQuote(req.params.symbol);
   if (!quote) return res.status(404).json({ error: `No provider returned a price for ${req.params.symbol} and none is stored.` });
   res.json(quote);
+}));
+
+/** Operator-only history load, enabled only when INGEST_TOKEN is set. Symbols must already be in the universe. */
+engine.post("/api/data/ingest", express.json({ limit: "4mb" }), h(async (req, res) => {
+  const token = process.env.INGEST_TOKEN;
+  if (!token || req.get("x-ingest-token") !== token) return res.status(403).json({ error: "Ingest is disabled or the token is wrong." });
+  const symbol = String(req.body?.symbol ?? "");
+  const known = new Set([...(await listAssets(false)).map((a) => a.symbol), "USDILS=X"]);
+  if (!known.has(symbol)) return res.status(400).json({ error: `Unknown symbol ${symbol}` });
+  res.json(await ingestBars(symbol, Array.isArray(req.body?.bars) ? req.body.bars : [], `${String(req.body?.source ?? "manual").slice(0, 20)}-ingest`));
 }));
 
 // ---------- universe ----------

@@ -26,7 +26,8 @@ app.use(cors({
     else cb(null, false);
   },
 }));
-app.use(express.json());
+const json = express.json();
+app.use((req, res, next) => (req.path === "/api/data/ingest" ? next() : json(req, res, next)));
 
 // === Health ===
 app.get("/api/health", (_req, res) => {

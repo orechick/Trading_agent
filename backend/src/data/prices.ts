@@ -197,3 +197,12 @@ export async function dataHealth() {
     },
   };
 }
+
+/** Store bars pushed from outside the provider chain (an operator loading history from a network where a provider is reachable). */
+export async function ingestBars(symbol: string, bars: Bar[], source: string): Promise<{ symbol: string; rows: number; first: string; last: string }> {
+  const clean = bars.filter((b) => /^\d{4}-\d{2}-\d{2}$/.test(b.date) && Number.isFinite(b.close) && b.close > 0).sort((a, b) => a.date.localeCompare(b.date));
+  if (!clean.length) throw new Error("No valid bars");
+  await storeBars(symbol, clean, source, true);
+  await logFetch(symbol, source, true, clean.length);
+  return { symbol, rows: clean.length, first: clean[0].date, last: clean[clean.length - 1].date };
+}
