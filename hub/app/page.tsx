@@ -1,0 +1,115 @@
+import Link from "next/link";
+import { q } from "@/lib/db";
+import { addMonths, agoLabel, currentMonth, dateLabel, ils, monthLabel } from "@/lib/format";
+import { capacity, monthSummaries, netWorth, projection } from "@/lib/queries";
+import { lastSync, riseupConfigured } from "@/lib/sync";
+import { CashflowBars } from "@/components/Charts";
+import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
+import { Submit } from "@/components/Submit";
+import { syncNow } from "@/lib/actions";
+
+export default async function Overview() {
+  const now = currentMonth();
+  const [history, nw, cap, proj, sync, alerts] = await Promise.all([
+    monthSummaries(addMonths(now, -11), now),
+    netWorth(),
+    capacity(),
+    projection(now, 4, null),
+    lastSync(),
+    loadAlerts(now),
+  ]);
+  const cur = history[history.length - 1];
+  const hasData = history.some((m) => m.count > 0);
+  const upcoming = proj.flatMap((m) => m.items.filter((i) => !i.done).map((i) => ({ ...i, at: m.month }))).slice(0, 6);
+
+  return (
+    <>
+      <PageHeader title="סקירה" subtitle={`${monthLabel(now)} · סנכרון אחרון ${agoLabel(sync?.finished_at)}`}>
+        <form action={syncNow}>
+          <input type="hidden" name="months" value="3" />
+          <Submit className="btn-ghost" pendingText="מסנכרן…">סנכרון מ-RiseUp</Submit>
+        </form>
+      </PageHeader>
+
+      {!riseupConfigured() ? (
+        <div className="card mb-4 border-amber-200 bg-amber-50 text-sm text-warn">לא הוגדר טוקן RiseUp (RISEUP_PAT) — אין מקור נתונים.</div>
+      ) : sync && sync.ok === false ? (
+        <div className="card mb-4 border-red-200 bg-red-50 text-sm text-neg">הסנכרון האחרון נכשל: {sync.message}</div>
+      ) : null}
+
+      {!hasData ? (
+        <Empty>עדיין אין נתונים. לחצו על ״סנכרון מ-RiseUp״ כדי למשוך את העסקאות.</Empty>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Stat label={`הכנסות ${monthLabel(now, true)}`} value={ils(cur.income)} hint={`חודש טיפוסי: ${ils(cap.baseline.income)}`} />
+            <Stat label={`הוצאות ${monthLabel(now, true)}`} value={ils(cur.expense)} hint={`חודש טיפוסי: ${ils(cap.baseline.expense)}`} />
+            <Stat label="נטו החודש עד כה" value={ils(cur.net)} tone={cur.net >= 0 ? "pos" : "neg"} hint={`הופקד להשקעות: ${ils(cur.investOut)}`} />
+            <Stat label="יתרת עו״ש" value={ils(nw.bank)} hint={`צפי לסוף החודש: ${ils(proj[0].balance ?? nw.bank)}`} />
+            <Stat label="שווי נקי" value={ils(nw.net)} hint={`נכסים ${ils(nw.assets)} · התחייבויות ${ils(nw.liabilities)}`} />
+            <Stat label="תיק השקעות וחיסכון" value={ils(nw.investments + nw.bankSavings + nw.bankSecurities)} hint={`${nw.accounts.length} חשבונות במעקב`} />
+            <Stat label="פנוי להשקעה נוספת בחודש" value={ils(cap.additionalMonthly)} tone={cap.additionalMonthly > 0 ? "pos" : "warn"} hint="אחרי הפקדות קבועות ורזרבה לתכנון" />
+            <Stat label="כרית ביטחון" value={`${(cap.baseline.expense > 0 ? cap.liquidNow / cap.baseline.expense : 0).toFixed(1)} חודשים`} tone={cap.emergencyGap > 0 ? "warn" : "pos"} hint={`יעד: ${cap.emergencyMonths} חודשי הוצאות`} />
+          </div>
+
+          <div className="mt-4 grid gap-4 lg:grid-cols-3">
+            <div className="card lg:col-span-2">
+              <div className="card-title">12 חודשים אחרונים</div>
+              <CashflowBars data={history.map((m) => ({ label: monthLabel(m.month, true), income: Math.round(m.income), expense: Math.round(m.expense), net: Math.round(m.net) }))} />
+            </div>
+            <div className="card">
+              <div className="card-title">דורש טיפול</div>
+              {alerts.length ? (
+                <ul className="space-y-2 text-sm">
+                  {alerts.map((a) => (
+                    <li key={a.text} className="flex items-start justify-between gap-2">
+                      <Link href={a.href} className="hover:text-brand">{a.text}</Link>
+                      <Chip tone={a.tone}>{a.badge}</Chip>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-muted">אין פריטים פתוחים.</p>
+              )}
+              <div className="card-title mt-5">הוצאות והכנסות מתוכננות קרובות</div>
+              {upcoming.length ? (
+                <ul className="space-y-1.5 text-sm">
+                  {upcoming.map((i) => (
+                    <li key={`${i.id}-${i.at}`} className="flex justify-between gap-2">
+                      <span>{i.title} <span className="text-muted">· {monthLabel(i.at, true)}</span></span>
+                      <Money value={i.kind === "income" ? i.amount : -i.amount} signed />
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-muted">אין תכנון ל-4 החודשים הקרובים. <Link className="text-brand" href="/annual">הוספה</Link></p>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+async function loadAlerts(now: string) {
+  const [biz, docs, expiring] = await Promise.all([
+    q<{ c: string }>(
+      `SELECT count(*) AS c FROM transactions t JOIN tx_meta m USING (transaction_id)
+       WHERE m.is_business AND NOT t.is_excluded AND t.cashflow_month >= $1
+         AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.transaction_id = t.transaction_id)`,
+      [addMonths(now, -2)],
+    ),
+    q<{ c: string }>("SELECT count(*) AS c FROM documents WHERE transaction_id IS NULL AND doc_type IN ('receipt','invoice')"),
+    q<{ filename: string; vendor: string | null; expires_on: Date }>(
+      "SELECT filename, vendor, expires_on FROM documents WHERE expires_on IS NOT NULL AND expires_on <= current_date + 45 ORDER BY expires_on LIMIT 4",
+    ),
+  ]);
+  const out: { text: string; href: string; badge: string; tone: "warn" | "neg" | "muted" }[] = [];
+  if (Number(biz[0].c)) out.push({ text: "עסקאות עסקיות בלי חשבונית", href: "/business", badge: biz[0].c, tone: "warn" });
+  if (Number(docs[0].c)) out.push({ text: "מסמכים שלא קושרו לעסקה", href: "/documents?filter=unlinked", badge: docs[0].c, tone: "muted" });
+  for (const d of expiring) {
+    out.push({ text: `${d.vendor || d.filename} — תוקף עד ${dateLabel(d.expires_on)}`, href: "/documents?filter=expiring", badge: "פג בקרוב", tone: "neg" });
+  }
+  return out;
+}

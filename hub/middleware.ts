@@ -1,0 +1,29 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { SESSION_COOKIE, safeEqual, sessionToken } from "./lib/auth";
+
+export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
+
+export async function middleware(req: NextRequest) {
+  const { pathname } = req.nextUrl;
+  if (pathname === "/api/health" || pathname === "/login") return NextResponse.next();
+
+  if (pathname.startsWith("/api/bridge") || pathname.startsWith("/api/cron")) {
+    const token = process.env.BRIDGE_TOKEN;
+    const given = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
+    if (token && safeEqual(given, token)) return NextResponse.next();
+  }
+
+  const expected = await sessionToken();
+  if (!expected) {
+    if (process.env.NODE_ENV !== "production") return NextResponse.next();
+    return new NextResponse("HUB_PASSWORD is not configured", { status: 503 });
+  }
+  const cookie = req.cookies.get(SESSION_COOKIE)?.value ?? "";
+  if (safeEqual(cookie, expected)) return NextResponse.next();
+
+  if (pathname.startsWith("/api/")) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const url = req.nextUrl.clone();
+  url.pathname = "/login";
+  url.search = "";
+  return NextResponse.redirect(url);
+}

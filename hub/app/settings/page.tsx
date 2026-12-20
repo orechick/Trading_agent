@@ -1,0 +1,71 @@
+import { getSetting, q } from "@/lib/db";
+import { agoLabel } from "@/lib/format";
+import { riseupConfigured } from "@/lib/sync";
+import { ocrConfigured } from "@/lib/ocr";
+import { tradingConfigured, tradingSummary } from "@/lib/backend";
+import { Chip, PageHeader } from "@/components/ui";
+import { Submit } from "@/components/Submit";
+import { logout, saveSettings, syncNow } from "@/lib/actions";
+
+export default async function SettingsPage() {
+  const [logs, counts, emergency, usd, trading] = await Promise.all([
+    q<{ id: number; started_at: Date; finished_at: Date | null; ok: boolean | null; tx_count: number | null; message: string | null }>("SELECT * FROM sync_log ORDER BY id DESC LIMIT 8"),
+    q<{ tx: string; first: string | null; last: string | null; docs: string }>("SELECT (SELECT count(*) FROM transactions) AS tx, (SELECT min(cashflow_month) FROM transactions) AS first, (SELECT max(cashflow_month) FROM transactions) AS last, (SELECT count(*) FROM documents) AS docs"),
+    getSetting<number>("emergency_months", 4),
+    getSetting<number | null>("usd_ils", null),
+    tradingSummary(),
+  ]);
+  const c = counts[0];
+  const CONNECTIONS: [string, boolean, string][] = [
+    ["RiseUp", riseupConfigured(), riseupConfigured() ? "טוקן מוגדר · קריאה בלבד" : "חסר RISEUP_PAT"],
+    ["Trading Agent", Boolean(trading), tradingConfigured() ? (trading ? "מחובר" : "מוגדר אך לא עונה") : "חסר BACKEND_URL"],
+    ["זיהוי מסמכים (OCR)", ocrConfigured(), ocrConfigured() ? "Gemini" : "חסר GOOGLE_AI_API_KEY"],
+    ["גישת מכונה (Bridge)", Boolean(process.env.BRIDGE_TOKEN), process.env.BRIDGE_TOKEN ? "BRIDGE_TOKEN מוגדר" : "חסר BRIDGE_TOKEN"],
+  ];
+
+  return (
+    <>
+      <PageHeader title="הגדרות" subtitle={`${c.tx} עסקאות (${c.first ?? "—"} עד ${c.last ?? "—"}) · ${c.docs} מסמכים`}>
+        <form action={logout}><button className="btn-ghost">התנתק</button></form>
+      </PageHeader>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="card">
+          <div className="card-title">חיבורים</div>
+          <ul className="space-y-2 text-sm">
+            {CONNECTIONS.map(([name, ok, detail]) => (
+              <li key={name} className="flex items-center justify-between"><span>{name}</span><span className="flex items-center gap-2"><span className="text-xs text-muted">{detail}</span><Chip tone={ok ? "pos" : "warn"}>{ok ? "פעיל" : "לא פעיל"}</Chip></span></li>
+            ))}
+          </ul>
+          <p className="mt-3 text-xs text-muted">IBI, קרנות פנסיה, גמל והשתלמות אינם מציעים API ללקוחות פרטיים, ולכן השווי שלהם מתעדכן ידנית במסך ההשקעות.</p>
+        </div>
+        <div className="card">
+          <div className="card-title">פרמטרים</div>
+          <form action={saveSettings} className="flex flex-wrap items-end gap-2">
+            <div><label className="label">כרית ביטחון (חודשי הוצאות)</label><input name="emergency_months" type="number" min="0" max="36" step="0.5" defaultValue={emergency} className="input !w-36" /></div>
+            <div><label className="label">שער דולר–שקל (לגיבוי)</label><input name="usd_ils" type="number" min="1" max="10" step="0.001" defaultValue={usd ?? ""} className="input !w-36" /></div>
+            <Submit>שמור</Submit>
+          </form>
+          <p className="mt-2 text-xs text-muted">שער הדולר נמשך מה-Trading Agent כשהוא זמין; הערך כאן משמש רק כשאין שער חי.</p>
+        </div>
+        <div className="card lg:col-span-2">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="card-title !mb-0">סנכרון RiseUp</div>
+            <div className="flex gap-2">
+              <form action={syncNow}><input type="hidden" name="months" value="3" /><Submit className="btn" pendingText="מסנכרן…">סנכרן 3 חודשים</Submit></form>
+              <form action={syncNow}><input type="hidden" name="months" value="24" /><Submit className="btn-ghost !py-2" pendingText="מסנכרן…">טעינה מלאה (24 חודשים)</Submit></form>
+            </div>
+          </div>
+          <p className="mb-2 text-xs text-muted">סנכרון אוטומטי רץ ברקע כל כמה שעות. RiseUp הוא מקור לקריאה בלבד — תיוגים, קישורי מסמכים ותכנון נשמרים כאן לפי מזהה העסקה.</p>
+          <table className="tbl">
+            <thead><tr><th>מתי</th><th>סטטוס</th><th>עסקאות</th><th>פרטים</th></tr></thead>
+            <tbody>
+              {logs.map((l) => (
+                <tr key={l.id}><td>{agoLabel(l.started_at)}</td><td>{l.ok === null ? <Chip>רץ</Chip> : l.ok ? <Chip tone="pos">הצליח</Chip> : <Chip tone="neg">נכשל</Chip>}</td><td>{l.tx_count ?? "—"}</td><td className="text-xs text-muted">{l.message}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,233 @@
+import { Pool, type QueryResultRow } from "pg";
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __hubPool: Pool | undefined;
+  // eslint-disable-next-line no-var
+  var __hubSchema: Promise<void> | undefined;
+}
+
+function pool(): Pool {
+  if (!globalThis.__hubPool) {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("DATABASE_URL is not set");
+    globalThis.__hubPool = new Pool({
+      connectionString: url,
+      max: 8,
+      options: "-c search_path=hub,public",
+    });
+  }
+  return globalThis.__hubPool;
+}
+
+const SCHEMA = `
+CREATE SCHEMA IF NOT EXISTS hub;
+
+CREATE TABLE IF NOT EXISTS hub.transactions (
+  transaction_id text PRIMARY KEY,
+  tx_date date NOT NULL,
+  billing_date date,
+  business_name text NOT NULL DEFAULT '',
+  amount numeric(14,2) NOT NULL,
+  is_income boolean NOT NULL DEFAULT false,
+  cashflow_month text NOT NULL,
+  category text,
+  expense_type text,
+  actual_type text,
+  source text,
+  source_type text,
+  account_hash text,
+  is_excluded boolean NOT NULL DEFAULT false,
+  is_installment boolean NOT NULL DEFAULT false,
+  raw jsonb,
+  synced_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS tx_month_idx ON hub.transactions (cashflow_month);
+CREATE INDEX IF NOT EXISTS tx_business_idx ON hub.transactions (business_name);
+
+-- Local annotations. RiseUp is read-only, so everything we add is keyed by its transactionId.
+CREATE TABLE IF NOT EXISTS hub.tx_meta (
+  transaction_id text PRIMARY KEY,
+  is_business boolean,
+  business_source text,
+  project_id integer,
+  invest_account_id integer,
+  note text,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hub.snapshots (
+  kind text PRIMARY KEY,
+  data jsonb NOT NULL,
+  synced_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hub.sync_log (
+  id serial PRIMARY KEY,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz,
+  ok boolean,
+  months text,
+  tx_count integer,
+  message text
+);
+
+CREATE TABLE IF NOT EXISTS hub.spreads (
+  id serial PRIMARY KEY,
+  title text NOT NULL,
+  total numeric(14,2) NOT NULL,
+  source_month text,
+  start_month text NOT NULL,
+  months integer NOT NULL CHECK (months > 0),
+  transaction_id text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hub.scenarios (
+  id serial PRIMARY KEY,
+  name text NOT NULL,
+  income_pct numeric(6,2) NOT NULL DEFAULT 0,
+  expense_pct numeric(6,2) NOT NULL DEFAULT 0,
+  notes text
+);
+
+CREATE TABLE IF NOT EXISTS hub.projects (
+  id serial PRIMARY KEY,
+  name text NOT NULL,
+  budget numeric(14,2) NOT NULL DEFAULT 0,
+  start_month text,
+  end_month text,
+  status text NOT NULL DEFAULT 'planned',
+  notes text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hub.plan_items (
+  id serial PRIMARY KEY,
+  title text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('income','expense')),
+  amount numeric(14,2) NOT NULL,
+  month text NOT NULL,
+  repeat_months integer NOT NULL DEFAULT 1 CHECK (repeat_months > 0),
+  project_id integer REFERENCES hub.projects(id) ON DELETE CASCADE,
+  scenario_id integer REFERENCES hub.scenarios(id) ON DELETE CASCADE,
+  done boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hub.investment_accounts (
+  id serial PRIMARY KEY,
+  name text NOT NULL,
+  provider text NOT NULL DEFAULT '',
+  kind text NOT NULL DEFAULT 'brokerage',
+  owner text NOT NULL DEFAULT '',
+  currency text NOT NULL DEFAULT 'ILS',
+  liquid boolean NOT NULL DEFAULT true,
+  monthly_deposit numeric(14,2) NOT NULL DEFAULT 0,
+  yearly_cap numeric(14,2),
+  notes text,
+  active boolean NOT NULL DEFAULT true
+);
+
+CREATE TABLE IF NOT EXISTS hub.investment_snapshots (
+  id serial PRIMARY KEY,
+  account_id integer NOT NULL REFERENCES hub.investment_accounts(id) ON DELETE CASCADE,
+  as_of date NOT NULL,
+  value numeric(16,2) NOT NULL,
+  value_ils numeric(16,2) NOT NULL,
+  source text NOT NULL DEFAULT 'manual',
+  UNIQUE (account_id, as_of)
+);
+
+CREATE TABLE IF NOT EXISTS hub.documents (
+  id serial PRIMARY KEY,
+  filename text NOT NULL,
+  mime text NOT NULL,
+  size integer NOT NULL,
+  data bytea NOT NULL,
+  doc_type text NOT NULL DEFAULT 'receipt',
+  vendor text,
+  amount numeric(14,2),
+  doc_date date,
+  doc_number text,
+  expires_on date,
+  is_business boolean NOT NULL DEFAULT false,
+  transaction_id text,
+  project_id integer,
+  notes text,
+  ocr jsonb,
+  uploaded_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS doc_tx_idx ON hub.documents (transaction_id);
+
+CREATE TABLE IF NOT EXISTS hub.business_rules (
+  id serial PRIMARY KEY,
+  field text NOT NULL CHECK (field IN ('business_name','category')),
+  pattern text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (field, pattern)
+);
+
+CREATE TABLE IF NOT EXISTS hub.savings_targets (
+  id serial PRIMARY KEY,
+  scope text NOT NULL CHECK (scope IN ('category','merchant')),
+  key text NOT NULL,
+  target_monthly numeric(14,2) NOT NULL,
+  note text,
+  UNIQUE (scope, key)
+);
+
+CREATE TABLE IF NOT EXISTS hub.settings (
+  key text PRIMARY KEY,
+  value jsonb NOT NULL
+);
+
+ALTER TABLE hub.tx_meta ADD COLUMN IF NOT EXISTS invest_account_id integer;
+
+INSERT INTO hub.business_rules (field, pattern) VALUES ('category', 'עסק איילת') ON CONFLICT DO NOTHING;
+`;
+
+async function ensureSchema(): Promise<void> {
+  if (!globalThis.__hubSchema) {
+    globalThis.__hubSchema = pool()
+      .query(SCHEMA)
+      .then(() => undefined)
+      .catch((e) => {
+        globalThis.__hubSchema = undefined;
+        throw e;
+      });
+  }
+  return globalThis.__hubSchema;
+}
+
+export async function q<T extends QueryResultRow = QueryResultRow>(
+  text: string,
+  params: unknown[] = [],
+): Promise<T[]> {
+  await ensureSchema();
+  const res = await pool().query<T>(text, params);
+  return res.rows;
+}
+
+export async function q1<T extends QueryResultRow = QueryResultRow>(
+  text: string,
+  params: unknown[] = [],
+): Promise<T | undefined> {
+  return (await q<T>(text, params))[0];
+}
+
+export async function getSetting<T>(key: string, fallback: T): Promise<T> {
+  const row = await q1<{ value: T }>("SELECT value FROM settings WHERE key = $1", [key]);
+  return row ? row.value : fallback;
+}
+
+export async function setSetting(key: string, value: unknown): Promise<void> {
+  await q(
+    "INSERT INTO settings (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    [key, JSON.stringify(value)],
+  );
+}
+
+export async function getSnapshot<T>(kind: string): Promise<{ data: T; synced_at: Date } | undefined> {
+  return q1<{ data: T; synced_at: Date }>("SELECT data, synced_at FROM snapshots WHERE kind = $1", [kind]);
+}
