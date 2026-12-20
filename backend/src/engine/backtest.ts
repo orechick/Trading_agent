@@ -1,0 +1,169 @@
+/**
+ * Walk-forward backtest. Weights are decided on a rebalance date using only prices up to
+ * and including that date, and start earning from the next session — no lookahead.
+ */
+import type { PriceMatrix } from "../data/prices.js";
+import type { Asset } from "../data/universe.js";
+import { computeMetrics, type Metrics } from "./metrics.js";
+import {
+  applyRiskOverlay, bondSleeve, computeWeights, requiredHistory, TACTICAL,
+  type StrategySpec, type Window,
+} from "./strategies.js";
+
+export interface Rebalance { index: number; date: string; symbols: string[]; assets: Asset[]; base: number[]; sleeve: number[] }
+export interface Schedule { spec: StrategySpec; rebalances: Rebalance[]; tactical: boolean }
+export interface Curve { dates: string[]; equity: number[]; turnover: number; avgStock: number; avgRisky: number; lastWeights: Record<string, number> }
+export interface Segment { name: string; start: string; end: string }
+
+/** First session of each calendar month (or quarter) at or after `fromIndex`. */
+export function rebalanceIndices(dates: string[], fromIndex: number, freq: "monthly" | "quarterly" = "monthly"): number[] {
+  const key = (i: number) => {
+    const month = Number(dates[i].slice(5, 7));
+    return freq === "monthly" ? dates[i].slice(0, 7) : `${dates[i].slice(0, 4)}-Q${Math.floor((month - 1) / 3)}`;
+  };
+  const out: number[] = [];
+  for (let i = fromIndex; i < dates.length; i++) if (i === fromIndex || key(i) !== key(i - 1)) out.push(i);
+  return out;
+}
+
+function windowAt(m: PriceMatrix, t: number, lookback: number): Window | null {
+  const from = t - lookback;
+  if (from < 0) return null;
+  const symbols: string[] = [];
+  for (const s of Object.keys(m.prices)) {
+    const col = m.prices[s];
+    if (col[from] != null && col[t] != null) symbols.push(s);   // listed for the whole lookback
+  }
+  if (symbols.length < 2) return null;
+  const prices: number[][] = [];
+  for (let i = from; i <= t; i++) prices.push(symbols.map((s) => m.prices[s][i] as number));
+  return { symbols, assets: symbols.map((s) => m.assets[s]), prices };
+}
+
+/** Resolve a spec (including blends of other specs) to raw weights on one window. */
+function weightsFor(spec: StrategySpec, w: Window, bySpecKey: Map<string, StrategySpec>, depth = 0): number[] {
+  if (spec.family !== "blend") return computeWeights(spec, w);
+  const out = new Array<number>(w.symbols.length).fill(0);
+  if (depth > 1) return out;
+  for (const c of spec.params.components ?? []) {
+    const child = bySpecKey.get(c.key);
+    if (!child) continue;
+    weightsFor(child, w, bySpecKey, depth + 1).forEach((x, i) => (out[i] += x * c.weight));
+  }
+  return out;
+}
+
+export function historyNeeded(spec: StrategySpec, bySpecKey: Map<string, StrategySpec>): number {
+  if (spec.family !== "blend") return requiredHistory(spec);
+  return Math.max(60, ...(spec.params.components ?? []).map((c: any) => { const s = bySpecKey.get(c.key); return s ? requiredHistory(s) : 0; }));
+}
+
+/** The expensive step: run the strategy rule on every rebalance date. Done once per strategy and reused across risk levels. */
+export function buildSchedule(m: PriceMatrix, spec: StrategySpec, startIndex: number, pool: StrategySpec[] = [], freq: "monthly" | "quarterly" = "monthly"): Schedule {
+  const byKey = new Map(pool.map((s) => [s.key, s]));
+  const lookback = historyNeeded(spec, byKey);
+  const first = Math.max(startIndex, lookback);
+  const rebalances: Rebalance[] = [];
+  for (const t of rebalanceIndices(m.dates, first, freq)) {
+    const w = windowAt(m, t, lookback);
+    if (!w) continue;
+    rebalances.push({ index: t, date: m.dates[t], symbols: w.symbols, assets: w.assets, base: weightsFor(spec, w, byKey), sleeve: bondSleeve(w) });
+  }
+  const tactical = spec.family === "blend"
+    ? (spec.params.components ?? []).every((c: any) => TACTICAL.includes(byKey.get(c.key)?.family as any))
+    : TACTICAL.includes(spec.family);
+  return { spec, rebalances, tactical };
+}
+
+/** Final target weights for one rebalance at a given risk level. */
+export function targetWeights(r: Rebalance, riskLevel: number, tactical: boolean): Record<string, number> {
+  const w = applyRiskOverlay(r.base, r.assets, r.sleeve, riskLevel, tactical);
+  const out: Record<string, number> = {};
+  w.forEach((x, i) => { if (x > 1e-6) out[r.symbols[i]] = x; });
+  return out;
+}
+
+/** The cheap step: turn a weight schedule into a daily equity curve for one risk level. */
+export function simulate(m: PriceMatrix, sched: Schedule, riskLevel: number, costBps = 10): Curve | null {
+  const rb = sched.rebalances;
+  if (!rb.length) return null;
+  const dates: string[] = [m.dates[rb[0].index]];
+  const equity: number[] = [1];
+  let holdings: Record<string, number> = {};   // value per symbol; anything not held is cash
+  let cash = 1, nav = 1, turnover = 0, stockSum = 0, riskySum = 0, last: Record<string, number> = {};
+  let next = 0;
+  for (let t = rb[0].index; t < m.dates.length; t++) {
+    if (t > rb[0].index) {
+      for (const s of Object.keys(holdings)) {
+        const p0 = m.prices[s][t - 1], p1 = m.prices[s][t];
+        if (p0 != null && p1 != null && p0 > 0) holdings[s] *= p1 / p0;
+      }
+      nav = cash + Object.values(holdings).reduce((a, b) => a + b, 0);
+      dates.push(m.dates[t]); equity.push(nav);
+    }
+    if (next < rb.length && rb[next].index === t) {
+      const target = targetWeights(rb[next], riskLevel, sched.tactical);
+      let traded = 0;
+      for (const s of new Set([...Object.keys(holdings), ...Object.keys(target)]))
+        traded += Math.abs((target[s] ?? 0) * nav - (holdings[s] ?? 0));
+      const cost = traded * (costBps / 10000);
+      if (next > 0) turnover += traded / nav / 2;
+      nav -= cost;
+      equity[equity.length - 1] = nav;
+      holdings = {};
+      let invested = 0;
+      for (const [s, w] of Object.entries(target)) { holdings[s] = w * nav; invested += w; }
+      cash = nav * (1 - invested);
+      const a = rb[next];
+      a.symbols.forEach((s, i) => {
+        const w = target[s] ?? 0;
+        if (a.assets[i].kind === "stock") stockSum += w;
+        if (a.assets[i].asset_class !== "bond") riskySum += w;
+      });
+      last = target;
+      next++;
+    }
+  }
+  const years = Math.max((Date.parse(dates[dates.length - 1]) - Date.parse(dates[0])) / (365.25 * 86400000), 1e-9);
+  return { dates, equity, turnover: turnover / years, avgStock: stockSum / rb.length, avgRisky: riskySum / rb.length, lastWeights: last };
+}
+
+/** Metrics over one date slice of a curve (re-based to 1 at the slice start). */
+export function sliceMetrics(c: Curve, start: string, end: string): Metrics | null {
+  let i = 0, j = c.dates.length - 1;
+  while (i < c.dates.length && c.dates[i] < start) i++;
+  while (j >= 0 && c.dates[j] > end) j--;
+  if (j - i < 40) return null;
+  const d = c.dates.slice(i, j + 1), e = c.equity.slice(i, j + 1).map((x) => x / c.equity[i]);
+  return { ...computeMetrics(d, e), turnoverAnnual: c.turnover, avgStockWeight: c.avgStock, avgRiskyWeight: c.avgRisky };
+}
+
+/**
+ * Split a period chronologically: the past (train) is used to fit, the present (validation)
+ * to choose between candidates, and the future (test) is never looked at during selection.
+ */
+export function splitSegments(dates: string[], train = 0.5, validation = 0.25): Segment[] {
+  const n = dates.length;
+  const a = Math.floor(n * train), b = Math.floor(n * (train + validation));
+  return [
+    { name: "train", start: dates[0], end: dates[Math.max(0, a - 1)] },
+    { name: "validation", start: dates[a], end: dates[Math.max(a, b - 1)] },
+    { name: "test", start: dates[b], end: dates[n - 1] },
+  ];
+}
+
+export function indexOnOrAfter(dates: string[], date: string): number {
+  let lo = 0, hi = dates.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (dates[mid] < date) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+
+/** Thin an equity curve for charts (keeps first and last points). */
+export function downsample(dates: string[], equity: number[], maxPoints = 260): { date: string; value: number }[] {
+  const step = Math.max(1, Math.ceil(dates.length / maxPoints));
+  const out: { date: string; value: number }[] = [];
+  for (let i = 0; i < dates.length; i += step) out.push({ date: dates[i], value: Math.round(equity[i] * 10000) / 10000 });
+  const lastDate = dates[dates.length - 1];
+  if (out[out.length - 1]?.date !== lastDate) out.push({ date: lastDate, value: Math.round(equity[equity.length - 1] * 10000) / 10000 });
+  return out;
+}

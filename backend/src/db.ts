@@ -1,0 +1,257 @@
+import pg from "pg";
+
+// Postgres returns NUMERIC/BIGINT as strings by default; the engine wants numbers.
+pg.types.setTypeParser(1700, (v) => parseFloat(v));
+pg.types.setTypeParser(20, (v) => parseInt(v, 10));
+// DATE as plain "YYYY-MM-DD" (avoid timezone shifts).
+pg.types.setTypeParser(1082, (v) => v);
+
+let pool: pg.Pool | null = null;
+let ready = false;
+let lastError: string | null = null;
+
+export function dbConfigured(): boolean {
+  return !!process.env.DATABASE_URL;
+}
+export function dbReady(): boolean {
+  return ready;
+}
+export function dbError(): string | null {
+  return lastError;
+}
+
+export function getPool(): pg.Pool {
+  if (!pool) {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new DbUnavailable("DATABASE_URL is not set");
+    const local = /localhost|127\.0\.0\.1|\.railway\.internal/.test(url);
+    pool = new pg.Pool({
+      connectionString: url,
+      max: 8,
+      ssl: local || process.env.PGSSL === "off" ? undefined : { rejectUnauthorized: false },
+    });
+    pool.on("error", (e) => { lastError = e.message; });
+  }
+  return pool;
+}
+
+export class DbUnavailable extends Error {}
+
+export async function q<T extends pg.QueryResultRow = any>(text: string, params: unknown[] = []): Promise<T[]> {
+  const res = await getPool().query<T>(text, params as any[]);
+  return res.rows;
+}
+
+export async function q1<T extends pg.QueryResultRow = any>(text: string, params: unknown[] = []): Promise<T | null> {
+  const rows = await q<T>(text, params);
+  return rows[0] ?? null;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS assets (
+  symbol       TEXT PRIMARY KEY,
+  name         TEXT NOT NULL,
+  market       TEXT NOT NULL,              -- US | IL
+  kind         TEXT NOT NULL,              -- etf | stock
+  asset_class  TEXT NOT NULL,              -- equity | bond | gold | commodity | reit
+  currency     TEXT NOT NULL DEFAULT 'USD',
+  active       BOOLEAN NOT NULL DEFAULT TRUE,
+  added_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS prices (
+  symbol  TEXT NOT NULL,
+  date    DATE NOT NULL,
+  close   NUMERIC NOT NULL,                -- dividend/split adjusted close
+  source  TEXT NOT NULL,
+  PRIMARY KEY (symbol, date)
+);
+
+CREATE TABLE IF NOT EXISTS price_fetch_log (
+  id        BIGSERIAL PRIMARY KEY,
+  symbol    TEXT NOT NULL,
+  provider  TEXT NOT NULL,
+  ok        BOOLEAN NOT NULL,
+  rows      INT NOT NULL DEFAULT 0,
+  error     TEXT,
+  ts        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS price_fetch_log_ts ON price_fetch_log (ts DESC);
+
+CREATE TABLE IF NOT EXISTS strategies (
+  id           SERIAL PRIMARY KEY,
+  key          TEXT UNIQUE NOT NULL,
+  name         TEXT NOT NULL,
+  family       TEXT NOT NULL,
+  params       JSONB NOT NULL DEFAULT '{}',
+  origin       TEXT NOT NULL,              -- builtin | grid | llm
+  status       TEXT NOT NULL DEFAULT 'candidate',  -- candidate | active | retired
+  meta_weight  NUMERIC NOT NULL DEFAULT 1,
+  rationale    TEXT,
+  source_ref   TEXT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+  id          SERIAL PRIMARY KEY,
+  kind        TEXT NOT NULL,               -- scenarios | cycle | backtest
+  params      JSONB NOT NULL DEFAULT '{}',
+  status      TEXT NOT NULL DEFAULT 'running',
+  summary     JSONB,
+  started_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS backtests (
+  id           BIGSERIAL PRIMARY KEY,
+  run_id       INT REFERENCES runs(id) ON DELETE CASCADE,
+  strategy_key TEXT NOT NULL,
+  risk_level   INT NOT NULL,
+  period_start DATE NOT NULL,
+  period_end   DATE NOT NULL,
+  segment      TEXT NOT NULL,              -- train | validation | test | full
+  metrics      JSONB NOT NULL,
+  fitness      NUMERIC,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS backtests_run ON backtests (run_id);
+
+CREATE TABLE IF NOT EXISTS signals (
+  id          BIGSERIAL PRIMARY KEY,
+  symbol      TEXT NOT NULL,
+  source      TEXT NOT NULL,               -- reddit | news | stocktwits | alphavantage
+  score       NUMERIC NOT NULL,            -- -1 (bearish) .. +1 (bullish)
+  confidence  NUMERIC NOT NULL,            -- 0..1
+  title       TEXT,
+  url         TEXT,
+  model       TEXT NOT NULL,               -- llm model name or 'lexicon' / 'native'
+  item_hash   TEXT UNIQUE NOT NULL,
+  published   TIMESTAMPTZ NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS signals_symbol_pub ON signals (symbol, published DESC);
+
+CREATE TABLE IF NOT EXISTS source_health (
+  source   TEXT PRIMARY KEY,
+  ok       BOOLEAN NOT NULL,
+  items    INT NOT NULL DEFAULT 0,
+  error    TEXT,
+  ts       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS portfolio_targets (
+  id            SERIAL PRIMARY KEY,
+  status        TEXT NOT NULL DEFAULT 'proposed',   -- proposed | active | superseded
+  risk_level    INT NOT NULL,
+  horizon_days  INT NOT NULL,
+  capital_usd   NUMERIC NOT NULL,
+  strategy_key  TEXT NOT NULL,
+  weights       JSONB NOT NULL,            -- final weights (after signal tilt + committee)
+  base_weights  JSONB NOT NULL,            -- weights straight from the strategy
+  metrics       JSONB NOT NULL,            -- out-of-sample metrics of the chosen strategy
+  forecast      JSONB NOT NULL,            -- horizon return distribution
+  explain       JSONB NOT NULL DEFAULT '{}',
+  run_id        INT REFERENCES runs(id) ON DELETE SET NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  activated_at  TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS llm_reviews (
+  id          SERIAL PRIMARY KEY,
+  target_id   INT REFERENCES portfolio_targets(id) ON DELETE CASCADE,
+  model       TEXT NOT NULL,
+  provider    TEXT NOT NULL,
+  score       NUMERIC,
+  verdict     TEXT,
+  concerns    JSONB NOT NULL DEFAULT '[]',
+  adjustments JSONB NOT NULL DEFAULT '[]',
+  reasoning   TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS forecasts (
+  id                SERIAL PRIMARY KEY,
+  target_id         INT REFERENCES portfolio_targets(id) ON DELETE CASCADE,
+  strategy_key      TEXT NOT NULL,
+  weights           JSONB NOT NULL,
+  made_on           DATE NOT NULL,
+  due_on            DATE NOT NULL,
+  horizon_days      INT NOT NULL,
+  predicted_return  NUMERIC NOT NULL,
+  predicted_p10     NUMERIC,
+  predicted_p90     NUMERIC,
+  realized_return   NUMERIC,
+  evaluated_at      TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS forecasts_due ON forecasts (due_on) WHERE evaluated_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS paper_account (
+  id         INT PRIMARY KEY DEFAULT 1,
+  cash       NUMERIC NOT NULL,
+  started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (id = 1)
+);
+CREATE TABLE IF NOT EXISTS paper_positions (
+  symbol   TEXT PRIMARY KEY,
+  shares   NUMERIC NOT NULL,
+  avg_cost NUMERIC NOT NULL
+);
+CREATE TABLE IF NOT EXISTS paper_trades (
+  id        BIGSERIAL PRIMARY KEY,
+  target_id INT,
+  symbol    TEXT NOT NULL,
+  side      TEXT NOT NULL,
+  shares    NUMERIC NOT NULL,
+  price     NUMERIC NOT NULL,
+  cost      NUMERIC NOT NULL DEFAULT 0,
+  ts        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS paper_nav (
+  date  DATE PRIMARY KEY,
+  nav   NUMERIC NOT NULL,
+  cash  NUMERIC NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS learning_log (
+  id      BIGSERIAL PRIMARY KEY,
+  kind    TEXT NOT NULL,
+  detail  JSONB NOT NULL,
+  ts      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key    TEXT PRIMARY KEY,
+  value  JSONB NOT NULL
+);
+`;
+
+export async function migrate(): Promise<boolean> {
+  if (!dbConfigured()) {
+    lastError = "DATABASE_URL is not set";
+    return false;
+  }
+  try {
+    await getPool().query(SCHEMA);
+    ready = true;
+    lastError = null;
+    return true;
+  } catch (e) {
+    ready = false;
+    lastError = e instanceof Error ? e.message : String(e);
+    return false;
+  }
+}
+
+export async function closeDb(): Promise<void> {
+  if (pool) await pool.end();
+  pool = null;
+  ready = false;
+}
+
+export async function getSetting<T>(key: string, fallback: T): Promise<T> {
+  const row = await q1<{ value: T }>("SELECT value FROM settings WHERE key=$1", [key]);
+  return row ? row.value : fallback;
+}
+export async function setSetting(key: string, value: unknown): Promise<void> {
+  await q("INSERT INTO settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify(value)]);
+}
