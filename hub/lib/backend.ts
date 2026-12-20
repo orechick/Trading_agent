@@ -6,7 +6,12 @@ async function get<T>(path: string): Promise<T | null> {
   const url = base();
   if (!url) return null;
   try {
-    const res = await fetch(`${url}${path}`, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+    const token = process.env.BACKEND_API_TOKEN;
+    const res = await fetch(`${url}${path}`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+      headers: token ? { "x-api-key": token } : undefined,
+    });
     if (!res.ok) return null;
     return (await res.json()) as T;
   } catch {
