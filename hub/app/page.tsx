@@ -3,6 +3,7 @@ import { after } from "next/server";
 import { q } from "@/lib/db";
 import { addMonths, agoLabel, currentMonth, dateLabel, ils, monthLabel } from "@/lib/format";
 import { capacity, monthSummaries, netWorth, projection } from "@/lib/queries";
+import { budgetRows, largeExpenses, seasonalSpikes } from "@/lib/insights";
 import { lastSync, riseupConfigured, syncIfStale } from "@/lib/sync";
 import { CashflowBars } from "@/components/Charts";
 import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
@@ -98,7 +99,7 @@ export default async function Overview() {
 }
 
 async function loadAlerts(now: string) {
-  const [biz, docs, expiring] = await Promise.all([
+  const [biz, docs, expiring, budgets, large, spikes] = await Promise.all([
     q<{ c: string }>(
       `SELECT count(*) AS c FROM transactions t JOIN tx_meta m USING (transaction_id)
        WHERE m.is_business AND NOT t.is_excluded AND t.cashflow_month >= $1
@@ -109,8 +110,19 @@ async function loadAlerts(now: string) {
     q<{ filename: string; vendor: string | null; expires_on: Date }>(
       "SELECT filename, vendor, expires_on FROM documents WHERE expires_on IS NOT NULL AND expires_on <= current_date + 45 ORDER BY expires_on LIMIT 4",
     ),
+    budgetRows(now),
+    largeExpenses(),
+    seasonalSpikes(1),
   ]);
   const out: { text: string; href: string; badge: string; tone: "warn" | "neg" | "muted" }[] = [];
+  const over = budgets.filter((b) => b.status === "over");
+  const pace = budgets.filter((b) => b.status === "pace");
+  if (over.length) out.push({ text: `חריגה מתקציב: ${over.slice(0, 3).map((b) => b.category).join(", ")}`, href: "/budgets", badge: String(over.length), tone: "neg" });
+  if (pace.length) out.push({ text: `בקצב לחריגה: ${pace.slice(0, 3).map((b) => b.category).join(", ")}`, href: "/budgets", badge: String(pace.length), tone: "warn" });
+  for (const l of large.filter((x) => x.bucket && !x.planned).slice(0, 3)) {
+    out.push({ text: `${l.name} — צפוי ${ils(l.amount)} סביב ${dateLabel(l.dueDate)} (לא בתכנון)`, href: "/budgets", badge: `${l.bucket} יום`, tone: l.bucket === 30 ? "neg" : "warn" });
+  }
+  for (const s of spikes.slice(0, 2)) out.push({ text: `עונתי: ${s.category} בחודש הבא — בערך ${ils(s.expected)}`, href: "/budgets", badge: "עונתי", tone: "muted" });
   if (Number(biz[0].c)) out.push({ text: "עסקאות עסקיות בלי חשבונית", href: "/business", badge: biz[0].c, tone: "warn" });
   if (Number(docs[0].c)) out.push({ text: "מסמכים שלא קושרו לעסקה", href: "/documents?filter=unlinked", badge: docs[0].c, tone: "muted" });
   for (const d of expiring) {

@@ -4,16 +4,8 @@ import { currentMonth, dateLabel, ils, monthLabel } from "@/lib/format";
 import { CashflowBars } from "@/components/Charts";
 import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
-import { addRule, deleteRule, setBusiness } from "@/lib/actions";
-
-/** Tax payments are not business expenses: they are shown apart so the P&L is profit before tax. */
-function taxKind(name: string): "vat" | "income" | "bl" | null {
-  if (/מ\. ?ע\. ?מ|מע"?מ|מע״מ/.test(name)) return "vat";
-  if (/מס הכנסה/.test(name)) return "income";
-  if (/ביטוח לאומי/.test(name)) return "bl";
-  return null;
-}
-const TAX_LABEL = { vat: "מע״מ", income: "מקדמות מס הכנסה", bl: "ביטוח לאומי" } as const;
+import { addRule, deleteRule, saveTaxSettings, setBusiness } from "@/lib/actions";
+import { TAX_LABEL, businessTransactions, taxKind, taxProjection, taxRates, vatReport } from "@/lib/tax";
 
 export default async function BusinessPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -44,6 +36,16 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
     ),
     q<{ category: string }>("SELECT DISTINCT category FROM transactions WHERE category IS NOT NULL ORDER BY 1"),
   ]);
+  const [bizTx, rates, unmatchedDocs] = await Promise.all([
+    businessTransactions(year),
+    taxRates(),
+    q<{ id: number; filename: string; vendor: string | null; amount: string | null; doc_date: string | null }>(
+      `SELECT id, filename, vendor, amount, to_char(doc_date, 'YYYY-MM-DD') AS doc_date FROM documents
+       WHERE is_business AND transaction_id IS NULL ORDER BY doc_date DESC NULLS LAST LIMIT 20`,
+    ),
+  ]);
+  const vat = vatReport(year, bizTx, rates.vat);
+  const proj = taxProjection(year, bizTx, rates);
 
   const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, "0")}`);
   const byMonth = months.map((month) => {
@@ -70,7 +72,8 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
       <PageHeader title="העסק של איילת" subtitle={`שנת ${year} · עסקאות מתויגות אוטומטית לפי כללים, מקושרות לחשבוניות לפי מזהה העסקה ב-RiseUp`}>
         <Link className="btn-ghost" href={`/business?year=${year - 1}`}>→ {year - 1}</Link>
         {year < thisYear ? <Link className="btn-ghost" href={`/business?year=${year + 1}`}>{year + 1} ←</Link> : null}
-        <a className="btn" href={`/api/business/export?year=${year}`}>ייצוא לרו״ח (CSV)</a>
+        <a className="btn-ghost" href={`/api/business/export?year=${year}`}>CSV</a>
+        <a className="btn" href={`/api/business/export-zip?year=${year}`}>חבילה לרו״ח (ZIP + PDF מאוחד)</a>
       </PageHeader>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
@@ -105,6 +108,68 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
         </div>
       </div>
 
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+        <div className="card lg:col-span-2">
+          <div className="card-title">דוח מע״מ דו-חודשי (עסקאות מול תשומות) · שיעור {rates.vat}%</div>
+          <div className="overflow-x-auto">
+            <table className="tbl min-w-[720px]">
+              <thead><tr><th>תקופה</th><th className="!text-end">מחזור (כולל מע״מ)</th><th className="!text-end">מע״מ עסקאות</th><th className="!text-end">תשומות (כל ההוצאות)</th><th className="!text-end">מע״מ תשומות עם חשבונית</th><th className="!text-end">לתשלום (משוער)</th><th className="!text-end">שולם בפועל</th></tr></thead>
+              <tbody>
+                {vat.map((p) => (
+                  <tr key={p.label} className={p.turnover || p.expenses || p.paid ? "" : "text-slate-400"}>
+                    <td className="num">{p.label}</td>
+                    <td className="text-end"><Money value={p.turnover} /></td>
+                    <td className="text-end"><Money value={p.outputVat} /></td>
+                    <td className="text-end"><Money value={p.inputVat} /></td>
+                    <td className="text-end"><Money value={p.inputVatDocumented} /></td>
+                    <td className="text-end font-semibold"><Money value={p.due} signed /></td>
+                    <td className="text-end"><Money value={p.paid - p.refunds} />{p.paid && Math.abs(p.paid - p.refunds - p.due) > 200 ? <span className="mr-1 text-[11px] text-warn">פער {ils(p.paid - p.refunds - p.due)}</span> : null}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-2 text-xs text-muted">מע״מ מחושב מתוך הסכומים בבנק (כוללי מע״מ). רק הוצאות עם חשבונית מצורפת מקוזזות. התשלום לתקופה נבדק בחודשיים שאחריה. זהו כלי בקרה, לא דיווח רשמי.</p>
+        </div>
+        <div className="card">
+          <div className="card-title">תחזית מסים לשנה</div>
+          <table className="tbl"><tbody>
+            <tr><td>מחזור לפני מע״מ עד היום</td><td className="text-end"><Money value={proj.turnoverYtd} /></td></tr>
+            <tr><td>מחזור צפוי לשנה</td><td className="text-end"><Money value={proj.turnoverForecast} /></td></tr>
+            <tr><td>רווח עד היום (לפני מס)</td><td className="text-end"><Money value={proj.profitYtd} /></td></tr>
+            <tr><td>רווח צפוי לשנה</td><td className="text-end"><Money value={proj.profitForecast} /></td></tr>
+            <tr className="bg-paper"><td>מקדמות מס הכנסה ({rates.advance}% מהמחזור)</td><td className="text-end"><Money value={proj.advancesExpected} /></td></tr>
+            <tr><td>שולמו בפועל</td><td className="text-end"><Money value={proj.advancesPaid} /></td></tr>
+            <tr><td>פער</td><td className={`text-end ${proj.advancesGap > 100 ? "text-warn" : ""}`}><Money value={proj.advancesGap} /></td></tr>
+            <tr className="bg-paper"><td>ביטוח לאומי ({rates.bl}% מהרווח)</td><td className="text-end"><Money value={proj.blExpected} /></td></tr>
+            <tr><td>שולם בפועל</td><td className="text-end"><Money value={proj.blPaid} /></td></tr>
+            <tr><td>פער</td><td className={`text-end ${proj.blGap > 100 ? "text-warn" : ""}`}><Money value={proj.blGap} /></td></tr>
+          </tbody></table>
+          {rates.advance ? <p className="mt-2 text-xs text-muted">מקדמה חודשית משוערת: {ils(proj.monthlyAdvance)} · התשלום הבא עד 15 ב{monthLabel(proj.nextAdvanceMonth)}.</p> : null}
+          <form action={saveTaxSettings} className="mt-3 grid grid-cols-3 gap-2 border-t border-line pt-3">
+            <div><label className="label">מע״מ %</label><input name="vat_rate" type="number" step="0.1" defaultValue={rates.vat} className="input" /></div>
+            <div><label className="label">מקדמות %</label><input name="advance_rate" type="number" step="0.1" defaultValue={rates.advance} className="input" /></div>
+            <div><label className="label">ב״ל %</label><input name="bl_rate" type="number" step="0.1" defaultValue={rates.bl} className="input" /></div>
+            <Submit className="btn col-span-3">שמור שיעורים</Submit>
+          </form>
+          <p className="mt-1 text-[11px] text-muted">שיעור המקדמות מופיע בפנקס המקדמות ממס הכנסה; ב״ל — לפי מכתב הקביעה.</p>
+        </div>
+      </div>
+
+      {unmatchedDocs.length ? (
+        <div className="card mt-4">
+          <div className="card-title">חשבוניות עסקיות בלי עסקה מקושרת ({unmatchedDocs.length})</div>
+          <ul className="space-y-1 text-sm">
+            {unmatchedDocs.map((d) => (
+              <li key={d.id} className="flex items-center justify-between gap-2">
+                <span>{d.vendor || d.filename} {d.doc_date ? <span className="text-muted">· {dateLabel(d.doc_date)}</span> : null}</span>
+                <span className="flex items-center gap-2">{d.amount ? <Money value={Number(d.amount)} /> : null}<Link href={`/documents?edit=${d.id}`} className="btn-ghost">קשר לעסקה</Link></span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         <div className="card lg:col-span-2">
           <div className="mb-3 flex items-center justify-between">

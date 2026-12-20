@@ -1,6 +1,6 @@
 import { getSetting, getSnapshot, q } from "@/lib/db";
-import { addMonths, currentMonth, dateLabel, ils, monthLabel, today } from "@/lib/format";
-import { INVEST_SQL, netWorth, type Loan, type Mortgage } from "@/lib/queries";
+import { addMonths, currentMonth, dateLabel, ils, monthLabel, monthsDiff, today } from "@/lib/format";
+import { INVEST_SQL, baseline, netWorth, type Loan, type Mortgage } from "@/lib/queries";
 import { tradingConfigured } from "@/lib/backend";
 import { Donut, SimpleBars, ValueLine } from "@/components/Charts";
 import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
@@ -30,7 +30,7 @@ const MORTGAGE: Record<string, string> = {
 
 export default async function InvestmentsPage() {
   const now = currentMonth();
-  const [nw, history, deposits, flows, transfers, mortgage, loans, usd] = await Promise.all([
+  const [nw, history, deposits, flows, transfers, mortgage, loans, usd, base] = await Promise.all([
     netWorth(),
     q<{ month: string; total: string }>(
       `WITH months AS (SELECT to_char(d, 'YYYY-MM') AS month, (d + interval '1 month - 1 day')::date AS eom
@@ -63,7 +63,18 @@ export default async function InvestmentsPage() {
     getSnapshot<Mortgage>("mortgage"),
     getSnapshot<{ loans: Loan[] }>("loans"),
     getSetting<number | null>("usd_ils", null),
+    baseline(),
   ]);
+  const depositRatio = base.income > 0 ? (base.investOut / base.income) * 100 : 0;
+  const hishtalmut = nw.accounts
+    .filter((a) => a.kind === "hishtalmut")
+    .map((a) => {
+      if (!a.opened_on) return { a, liquidOn: null as string | null, monthsLeft: null as number | null };
+      const d = new Date(a.opened_on);
+      d.setFullYear(d.getFullYear() + 6);
+      const liquidOn = d.toISOString().slice(0, 10);
+      return { a, liquidOn, monthsLeft: Math.max(0, monthsDiff(now, liquidOn.slice(0, 7))) };
+    });
   const accounts = nw.accounts;
   const flowBy = new Map(flows.map((f) => [f.account_id, Number(f.net)]));
   const byKind = new Map<string, number>();
@@ -77,9 +88,10 @@ export default async function InvestmentsPage() {
   return (
     <>
       <PageHeader title="השקעות ושווי נקי" subtitle="IBKR, IBI, פנסיה, גמל והשתלמות במקום אחד. ניתוח המניות עצמו נשאר ב-Trading Agent." />
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Stat label="שווי נקי" value={ils(nw.net)} hint={`נכסים ${ils(nw.assets)}`} />
         <Stat label="השקעות, חיסכון ונכסים" value={ils(nw.investments)} hint={`כולל נדל״ן אם הוזן · נזיל: ${ils(nw.liquidInvestments)}`} />
+        <Stat label="יחס הפקדות להכנסה" value={`${depositRatio.toFixed(1)}%`} hint={`${ils(base.investOut)} בחודש טיפוסי מתוך ${ils(base.income)}`} tone={depositRatio >= 10 ? "pos" : depositRatio < 5 ? "warn" : undefined} />
         <Stat label="עו״ש וחיסכון בבנק" value={ils(nw.bank + nw.bankSavings + nw.bankSecurities)} />
         <Stat label="התחייבויות" value={ils(nw.liabilities)} tone="neg" hint={`משכנתא ${ils(nw.mortgage)}${nw.loans ? ` · הלוואות ${ils(nw.loans)}` : ""}`} />
       </div>
@@ -110,6 +122,7 @@ export default async function InvestmentsPage() {
                           <input type="hidden" name="id" value={a.id} />
                           <input name="monthly_deposit" type="number" min="0" step="any" defaultValue={a.monthly_deposit || ""} placeholder="חודשי" className="input !w-20 !px-2 !py-1 text-xs" />
                           <input name="yearly_cap" type="number" min="0" step="any" defaultValue={a.yearly_cap ?? ""} placeholder="תקרה" className="input !w-20 !px-2 !py-1 text-xs" />
+                          {a.kind === "hishtalmut" || a.kind === "gemel" || a.kind === "gemel_invest" ? <input name="opened_on" type="date" defaultValue={a.opened_on ?? ""} title="תאריך פתיחה" className="input !w-32 !px-2 !py-1 text-xs" /> : null}
                           <button className="btn-ghost">שמור</button>
                         </form>
                       </td>
@@ -143,12 +156,31 @@ export default async function InvestmentsPage() {
           <div><label className="label">בעלים</label><input name="owner" className="input" placeholder="אור / איילת" /></div>
           <div><label className="label">מטבע</label><select name="currency" className="input"><option>ILS</option><option>USD</option></select></div>
           <div><label className="label">שווי נוכחי</label><input name="value" type="number" min="0" step="any" className="input" /></div>
+          <div><label className="label">נפתח בתאריך</label><input name="opened_on" type="date" className="input" /></div>
           <div className="flex items-end"><Submit>הוסף חשבון</Submit></div>
         </form>
         <p className="mt-2 text-xs text-muted">
           ל-IBI, לפנסיה, לגמל ולהשתלמות אין API פתוח — השווי מתעדכן ידנית (מומלץ פעם בחודש/רבעון מהדוח). חשבון דולרי מומר לפי שער {usd ? usd.toFixed(3) : "שלא הוגדר עדיין (הגדרות)"}.
         </p>
       </div>
+
+      {hishtalmut.length ? (
+        <div className="card mt-4">
+          <div className="card-title">קרנות השתלמות — מועד נזילות</div>
+          <table className="tbl"><thead><tr><th>קרן</th><th>נפתחה</th><th>נזילה מ-</th><th className="!text-end">שווי</th><th /></tr></thead><tbody>
+            {hishtalmut.map(({ a, liquidOn, monthsLeft }) => (
+              <tr key={a.id}>
+                <td>{a.name}<div className="text-xs text-muted">{[a.provider, a.owner].filter(Boolean).join(" · ")}</div></td>
+                <td className="num">{a.opened_on ? dateLabel(a.opened_on) : <span className="text-warn">חסר — הזינו בטבלה למעלה</span>}</td>
+                <td className="num">{liquidOn ? dateLabel(liquidOn) : "—"}</td>
+                <td className="text-end"><Money value={a.value_ils} /></td>
+                <td>{monthsLeft === null ? null : monthsLeft === 0 ? <Chip tone="pos">נזילה</Chip> : monthsLeft <= 12 ? <Chip tone="warn">בעוד {monthsLeft} חודשים</Chip> : <Chip>בעוד {Math.round(monthsLeft / 12 * 10) / 10} שנים</Chip>}</td>
+              </tr>
+            ))}
+          </tbody></table>
+          <p className="mt-2 text-xs text-muted">קרן השתלמות נזילה 6 שנים מההפקדה הראשונה (או 3 שנים למטרת לימודים / בגיל פרישה). כספים נזילים אפשר להשאיר לצבירה פטורה ממס — או לשקול אותם כחלק מכרית הביטחון.</p>
+        </div>
+      ) : null}
 
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         <div className="card">

@@ -48,7 +48,7 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
           d.uploaded_at, t.business_name AS tx_name, t.amount AS tx_amount, t.tx_date
        FROM documents d LEFT JOIN transactions t USING (transaction_id)
        WHERE ($1 = '' OR d.doc_type = $1)
-         AND ($2 = '' OR d.vendor ILIKE '%' || $2 || '%' OR d.filename ILIKE '%' || $2 || '%' OR d.notes ILIKE '%' || $2 || '%' OR d.doc_number ILIKE '%' || $2 || '%')
+         AND ($2 = '' OR d.vendor ILIKE '%' || $2 || '%' OR d.filename ILIKE '%' || $2 || '%' OR d.notes ILIKE '%' || $2 || '%' OR d.doc_number ILIKE '%' || $2 || '%' OR d.ocr::text ILIKE '%' || $2 || '%' OR d.amount::text = $2 OR t.business_name ILIKE '%' || $2 || '%')
          AND ($3 = '' OR d.transaction_id = $3)
          AND CASE $4 WHEN 'unlinked' THEN d.transaction_id IS NULL AND d.doc_type IN ('receipt','invoice')
                      WHEN 'business' THEN d.is_business

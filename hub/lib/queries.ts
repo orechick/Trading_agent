@@ -281,11 +281,12 @@ export interface InvestmentAccount {
   value: number;
   as_of: string | null;
   source: string | null;
+  opened_on: string | null;
 }
 
 export async function investmentAccounts(): Promise<InvestmentAccount[]> {
   const rows = await q<Record<string, unknown>>(
-    `SELECT a.*, s.value, s.value_ils, to_char(s.as_of, 'YYYY-MM-DD') AS as_of, s.source
+    `SELECT a.*, to_char(a.opened_on, 'YYYY-MM-DD') AS opened_on, s.value, s.value_ils, to_char(s.as_of, 'YYYY-MM-DD') AS as_of, s.source
      FROM investment_accounts a
      LEFT JOIN LATERAL (
        SELECT value, value_ils, as_of, source FROM investment_snapshots WHERE account_id = a.id ORDER BY as_of DESC LIMIT 1

@@ -267,9 +267,10 @@ export async function addAccount(f: FormData) {
   const deposit = numOf(f, "monthly_deposit");
   const cap = numOf(f, "yearly_cap");
   const row = await q1<{ id: number }>(
-    `INSERT INTO investment_accounts (name, provider, kind, owner, currency, liquid, monthly_deposit, yearly_cap, notes)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-    [name, str(f, "provider"), kind, str(f, "owner"), currency, liquid, deposit > 0 ? deposit : 0, cap > 0 ? cap : null, str(f, "notes") || null],
+    `INSERT INTO investment_accounts (name, provider, kind, owner, currency, liquid, monthly_deposit, yearly_cap, notes, opened_on)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+    [name, str(f, "provider"), kind, str(f, "owner"), currency, liquid, deposit > 0 ? deposit : 0, cap > 0 ? cap : null, str(f, "notes") || null,
+      /^\d{4}-\d{2}-\d{2}$/.test(str(f, "opened_on")) ? str(f, "opened_on") : null],
   );
   const value = numOf(f, "value");
   if (row && value >= 0 && str(f, "value") !== "") await writeSnapshot(row.id, value, currency, today(), "manual");
@@ -304,10 +305,12 @@ export async function updateAccount(f: FormData) {
   const id = intOrNull(f, "id");
   const deposit = numOf(f, "monthly_deposit");
   const cap = numOf(f, "yearly_cap");
-  await q("UPDATE investment_accounts SET monthly_deposit = $2, yearly_cap = $3 WHERE id = $1", [
+  const opened = /^\d{4}-\d{2}-\d{2}$/.test(str(f, "opened_on")) ? str(f, "opened_on") : null;
+  await q("UPDATE investment_accounts SET monthly_deposit = $2, yearly_cap = $3, opened_on = coalesce($4::date, opened_on) WHERE id = $1", [
     id,
     deposit > 0 ? deposit : 0,
     cap > 0 ? cap : null,
+    opened,
   ]);
   done();
 }
@@ -436,5 +439,47 @@ export async function setTarget(f: FormData) {
 export async function deleteTarget(f: FormData) {
   await guard();
   await q("DELETE FROM savings_targets WHERE id = $1", [intOrNull(f, "id")]);
+  done();
+}
+
+// ---------- budgets ----------
+export async function setBudget(f: FormData) {
+  await guard();
+  const category = str(f, "category");
+  const monthly = numOf(f, "monthly");
+  if (!category) return;
+  if (!(monthly > 0)) await q("DELETE FROM category_budgets WHERE category = $1", [category]);
+  else await q("INSERT INTO category_budgets (category, monthly) VALUES ($1, $2) ON CONFLICT (category) DO UPDATE SET monthly = EXCLUDED.monthly", [category, monthly]);
+  done();
+}
+
+/** Sets every unbudgeted category to its typical month, rounded up to the next ₪50. */
+export async function budgetsFromTypical(f: FormData) {
+  await guard();
+  const pairs = f.getAll("pair").map(String);
+  for (const p of pairs) {
+    const [category, v] = p.split("\u0001");
+    const monthly = Math.ceil(Number(v) / 50) * 50;
+    if (category && monthly > 0) await q("INSERT INTO category_budgets (category, monthly) VALUES ($1, $2) ON CONFLICT DO NOTHING", [category, monthly]);
+  }
+  done();
+}
+
+/** Drag-and-drop on the annual plan: moves a planned item to another month. */
+export async function movePlanItem(id: number, month: string): Promise<void> {
+  await guard();
+  if (!Number.isInteger(id) || !isMonth(month)) return;
+  await q("UPDATE plan_items SET month = $2 WHERE id = $1", [id, month]);
+  done();
+}
+
+export async function saveTaxSettings(f: FormData) {
+  await guard();
+  const vat = numOf(f, "vat_rate");
+  const adv = numOf(f, "advance_rate");
+  const bl = numOf(f, "bl_rate");
+  if (vat != null && vat >= 0 && vat < 50) await setSetting("vat_rate", vat);
+  if (adv != null && adv >= 0 && adv < 60) await setSetting("advance_rate", adv);
+  if (bl != null && bl >= 0 && bl < 40) await setSetting("bl_rate", bl);
   done();
 }

@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 const LINKS = [
   ["/", "סקירה"],
   ["/cashflow", "תזרים חודשי"],
+  ["/budgets", "תקציב והתראות"],
   ["/annual", "תזרים שנתי ותכנון"],
   ["/projects", "פרויקטים"],
   ["/investments", "השקעות"],

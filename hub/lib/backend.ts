@@ -56,9 +56,36 @@ export interface IbkrPositions {
 
 export const tradingConfigured = () => Boolean(base());
 export const tradingSummary = () => get<TradingSummary>("/api/summary");
-export const tradingOptimization = async () => {
-  const r = await get<TradingOptimization>("/api/optimize/last");
-  return r && !r.error ? r : null;
+interface TargetHolding { symbol: string; name: string; market?: string; weight: number; assetClass?: string; kind?: string }
+interface TargetPeriod { cagr?: number; vol?: number; sharpe?: number }
+interface TradingTarget {
+  empty?: boolean; id: number; status: string; riskLevel: number; horizonDays: number; capitalUsd: number; strategyKey: string;
+  createdAt: string; metrics?: { test?: TargetPeriod; validation?: TargetPeriod; full?: TargetPeriod }; holdings: TargetHolding[];
+}
+
+/** The engine's current portfolio target (active one first, else the newest proposal), in the Hub's allocation shape. */
+export const tradingOptimization = async (): Promise<TradingOptimization | null> => {
+  let t = await get<TradingTarget>("/api/target/active");
+  if (!t || t.empty) t = await get<TradingTarget>("/api/target/latest");
+  if (!t || t.empty || !Array.isArray(t.holdings)) return null;
+  const m = t.metrics?.test ?? t.metrics?.full ?? {};
+  const allocations: TradingAllocation[] = t.holdings.map((h) => ({
+    ticker: h.symbol,
+    name: h.name,
+    market: h.market === "IL" || h.market === "TASE" ? "IL" : "US",
+    weight: h.weight,
+    rationale: [h.assetClass, h.kind].filter(Boolean).join(" · "),
+  }));
+  return {
+    id: String(t.id),
+    riskLevel: t.riskLevel,
+    horizon: `${t.horizonDays} ימים · ${t.status === "active" ? "פעיל" : "הצעה"} · ${t.strategyKey}`,
+    totalCapital: t.capitalUsd,
+    consensus: allocations,
+    allocations,
+    metrics: { expectedReturn: m.cagr ?? 0, expectedVol: m.vol, sharpe: m.sharpe },
+    ts: new Date(t.createdAt).getTime(),
+  };
 };
 
 export async function ibkrAccount(): Promise<{ live: boolean; accountId: string; netLiquidation: number; currency: string } | null> {

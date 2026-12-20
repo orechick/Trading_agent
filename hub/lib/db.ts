@@ -188,6 +188,15 @@ ALTER TABLE hub.tx_meta ADD COLUMN IF NOT EXISTS invest_account_id integer;
 
 INSERT INTO hub.business_rules (field, pattern) VALUES ('category', 'עסק איילת') ON CONFLICT DO NOTHING;
 
+-- Monthly spending budget per RiseUp category.
+CREATE TABLE IF NOT EXISTS hub.category_budgets (
+  category text PRIMARY KEY,
+  monthly numeric(14,2) NOT NULL CHECK (monthly >= 0)
+);
+
+-- When a fund was opened: a keren hishtalmut becomes withdrawable six years later.
+ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS opened_on date;
+
 -- Where a document came from (upload, gmail) and its id there, so imports never duplicate.
 ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'upload';
 ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS source_ref text;

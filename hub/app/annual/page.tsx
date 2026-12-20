@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { q } from "@/lib/db";
-import { currentMonth, ils, monthLabel } from "@/lib/format";
+import { currentMonth, ils, monthLabel, monthRange } from "@/lib/format";
 import { capacity, planItems, projection, scenarios, spreads } from "@/lib/queries";
 import { BalanceArea, CashflowBars } from "@/components/Charts";
 import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
+import { PlanBoard } from "@/components/PlanBoard";
 import { addPlanItem, addScenario, addSpread, deletePlanItem, deleteScenario, deleteSpread, togglePlanItem } from "@/lib/actions";
 
 export default async function AnnualPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -34,6 +35,25 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
     ),
     q<{ id: number; name: string }>("SELECT id, name FROM projects ORDER BY name"),
   ]);
+  // Side-by-side: the same year under the base plan and under every scenario.
+  const compare = await Promise.all(
+    [null, ...scen.map((x) => x.id)].map(async (id) => {
+      const r = id === scenarioId ? rows : await projection(start, 12, id);
+      const income = r.reduce((s, m) => s + m.income + m.planIncome, 0);
+      const expense = r.reduce((s, m) => s + m.expense + m.planExpense, 0);
+      const bal = r.filter((m) => m.balance !== null);
+      return {
+        id,
+        name: id ? scen.find((x) => x.id === id)!.name : "בסיס",
+        income,
+        expense,
+        net: r.reduce((s, m) => s + m.net, 0),
+        deposits: r.reduce((s, m) => s + m.deposits, 0),
+        endBalance: bal.length ? bal[bal.length - 1].balance! : null,
+        lowest: bal.length ? Math.min(...bal.map((m) => m.balance!)) : null,
+      };
+    }),
+  );
   const scenario = scen.find((s) => s.id === scenarioId);
   const total = (f: (r: (typeof rows)[number]) => number) => rows.reduce((s, r) => s + f(r), 0);
   const withBalance = ahead.filter((r) => r.balance !== null);
@@ -62,6 +82,7 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
       <PageHeader title="תזרים שנתי ותכנון" subtitle={`${year}${scenario ? ` · תרחיש: ${scenario.name}` : ""} · חודשים עתידיים לפי חודש טיפוסי + תכנון`}>
         <Link className="btn-ghost" href={href({ year: year - 1 })}>→ {year - 1}</Link>
         <Link className="btn-ghost" href={href({ year: year + 1 })}>{year + 1} ←</Link>
+        <a className="btn-ghost" href={`/api/annual/export?year=${year}${scenarioId ? `&scenario=${scenarioId}` : ""}`}>ייצוא CSV</a>
         <Link className={`btn-ghost ${!scenarioId ? "!border-brand !text-brand" : ""}`} href={href({ scenario: null })}>בסיס</Link>
         {scen.map((s) => (
           <Link key={s.id} className={`btn-ghost ${scenarioId === s.id ? "!border-brand !text-brand" : ""}`} href={href({ scenario: s.id })}>{s.name}</Link>
@@ -126,6 +147,17 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
           <div className="card-title">יתרת עו״ש חזויה — 12 החודשים הקרובים</div>
           {withBalance.length ? <BalanceArea data={withBalance.map((r) => ({ label: monthLabel(r.month, true), balance: Math.round(r.balance!) }))} floor={Math.round(cap.emergencyTarget)} /> : <Empty>אין נתונים</Empty>}
         </div>
+      </div>
+
+      <div className="card mt-4">
+        <div className="card-title">לוח תכנון — גררו פריט לחודש אחר</div>
+        {visibleItems.length ? (
+          <PlanBoard
+            months={monthRange(start, 12)}
+            labels={monthRange(start, 12).map((m) => monthLabel(m, true))}
+            items={visibleItems.filter((i) => i.month.startsWith(String(year))).map((i) => ({ id: i.id, title: i.title, kind: i.kind, amount: i.amount, month: i.month, repeat_months: i.repeat_months, done: i.done }))}
+          />
+        ) : <p className="text-sm text-muted">אין פריטים מתוכננים לשנה זו — הוסיפו למטה.</p>}
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
@@ -204,6 +236,29 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
             </table>
           ) : <p className="mt-3 text-sm text-muted">אין פריטים מתוכננים לשנה זו.</p>}
         </div>
+      </div>
+
+      <div className="card mt-4">
+        <div className="card-title">השוואת תרחישים — {year}</div>
+        <div className="overflow-x-auto">
+          <table className="tbl min-w-[640px]">
+            <thead><tr><th>תרחיש</th><th className="!text-end">הכנסות</th><th className="!text-end">הוצאות</th><th className="!text-end">נטו</th><th className="!text-end">הפקדות להשקעות</th><th className="!text-end">יתרה בסוף השנה</th><th className="!text-end">יתרה נמוכה ביותר</th></tr></thead>
+            <tbody>
+              {compare.map((c) => (
+                <tr key={c.id ?? 0} className={c.id === scenarioId ? "bg-brand-soft/50 font-semibold" : ""}>
+                  <td><Link href={href({ scenario: c.id })} className="hover:text-brand">{c.name}</Link></td>
+                  <td className="text-end"><Money value={c.income} /></td>
+                  <td className="text-end"><Money value={c.expense} /></td>
+                  <td className="text-end"><Money value={c.net} signed /></td>
+                  <td className="text-end"><Money value={c.deposits} /></td>
+                  <td className="text-end">{c.endBalance === null ? "—" : <Money value={c.endBalance} />}</td>
+                  <td className={`text-end ${c.lowest !== null && c.lowest < cap.emergencyTarget ? "text-warn" : ""}`}>{c.lowest === null ? "—" : <Money value={c.lowest} />}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {compare.length > 1 ? <p className="mt-2 text-xs text-muted">ההפרש בנטו מול הבסיס: {compare.slice(1).map((c) => `${c.name} ${ils(c.net - compare[0].net)}`).join(" · ")}</p> : <p className="mt-2 text-xs text-muted">צרו תרחיש למטה כדי להשוות.</p>}
       </div>
 
       <div className="card mt-4">
