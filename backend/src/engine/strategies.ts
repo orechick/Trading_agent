@@ -6,14 +6,14 @@ import type { Asset } from "../data/universe.js";
 
 export type Family =
   | "equal_weight" | "fixed_mix" | "inverse_vol" | "risk_parity" | "min_variance"
-  | "max_utility" | "momentum" | "dual_momentum" | "trend" | "blend";
+  | "max_utility" | "momentum" | "dual_momentum" | "trend" | "blend" | "ml_ridge";
 
 export interface StrategySpec {
   key: string;
   name: string;
   family: Family;
   params: Record<string, any>;
-  origin: "builtin" | "grid" | "llm";
+  origin: "builtin" | "grid" | "llm" | "ensemble";
   rationale?: string;
 }
 
@@ -111,7 +111,65 @@ export function requiredHistory(spec: StrategySpec): number {
   const p = spec.params;
   if (spec.family === "trend") return (p.sma ?? 200) + 5;
   if (spec.family === "equal_weight" || spec.family === "fixed_mix") return 30;
+  if (spec.family === "ml_ridge") return ML_FEATURE_LOOKBACK + (p.horizon ?? 21) + (p.train ?? 378) + 5;
   return (p.lookback ?? 126) + (p.skip ?? 0) + 5;
+}
+
+// ---------- machine-learned return model ----------
+export const ML_FEATURE_LOOKBACK = 126;
+export const ML_FEATURES = ["1m return", "6m-1m momentum", "3m return", "3m volatility", "distance from 6m high", "1w reversal"];
+
+function zscore(v: number[]): number[] {
+  const m = mean(v), sd = Math.sqrt(sum(v.map((x) => (x - m) ** 2)) / Math.max(1, v.length - 1)) || 1;
+  return v.map((x) => (x - m) / sd);
+}
+/** Cross-sectionally standardised features for the assets in `idx` on window row `t`. */
+function mlFeatures(prices: number[][], t: number, idx: number[]): number[][] {
+  const cols = ML_FEATURES.map(() => [] as number[]);
+  for (const i of idx) {
+    const p = (k: number) => prices[k][i];
+    let hi = 0, s1 = 0, s2 = 0;
+    for (let k = t - ML_FEATURE_LOOKBACK; k <= t; k++) hi = Math.max(hi, p(k));
+    for (let k = t - 62; k <= t; k++) { const r = p(k) / p(k - 1) - 1; s1 += r; s2 += r * r; }
+    const vol = Math.sqrt(Math.max(0, s2 / 63 - (s1 / 63) ** 2));
+    [p(t) / p(t - 21) - 1, p(t - 21) / p(t - ML_FEATURE_LOOKBACK) - 1, p(t) / p(t - 63) - 1, vol, p(t) / hi - 1, p(t) / p(t - 5) - 1]
+      .forEach((x, f) => cols[f].push(x));
+  }
+  const z = cols.map(zscore);
+  return idx.map((_, a) => z.map((c) => c[a]));
+}
+/** Solve A x = b for a small dense symmetric system (Gaussian elimination with partial pivoting). */
+function solve(A: number[][], b: number[]): number[] {
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let piv = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+    [M[c], M[piv]] = [M[piv], M[c]];
+    const d = M[c][c] || 1e-12;
+    for (let r = 0; r < n; r++) { if (r === c) continue; const f = M[r][c] / d; for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k]; }
+  }
+  return M.map((r, i) => r[n] / (r[i] || 1e-12));
+}
+/**
+ * Ridge regression of each asset's next-`horizon` return (relative to its peers) on its price
+ * features, fitted only on dates whose outcome is already known inside the window. Returns the
+ * coefficients and the predicted relative score per asset for the window's last date.
+ */
+export function ridgeModel(w: Window, idx: number[], p: Record<string, any>): { beta: number[]; scores: number[]; samples: number } {
+  const hz = p.horizon ?? 21, alpha = p.alpha ?? 1, F = ML_FEATURES.length;
+  const T = w.prices.length - 1;
+  const xtx = Array.from({ length: F }, () => new Array<number>(F).fill(0)), xty = new Array<number>(F).fill(0);
+  let n = 0;
+  for (let t = ML_FEATURE_LOOKBACK; t + hz <= T; t += 5) {
+    const X = mlFeatures(w.prices, t, idx);
+    const y = zscore(idx.map((i) => w.prices[t + hz][i] / w.prices[t][i] - 1));
+    X.forEach((x, a) => { for (let f = 0; f < F; f++) { xty[f] += x[f] * y[a]; for (let g = f; g < F; g++) xtx[f][g] += x[f] * x[g]; } n++; });
+  }
+  if (n < 50) return { beta: new Array(F).fill(0), scores: idx.map(() => 0), samples: n };
+  const A = xtx.map((row, f) => row.map((_, g) => (g >= f ? xtx[f][g] : xtx[g][f]) / n + (f === g ? alpha : 0)));
+  const beta = solve(A, xty.map((v) => v / n));
+  const scores = mlFeatures(w.prices, T, idx).map((x) => sum(x.map((v, f) => v * beta[f])));
+  return { beta, scores, samples: n };
 }
 
 // ---------- families ----------
@@ -208,6 +266,18 @@ export function computeWeights(spec: StrategySpec, w: Window): number[] {
       return capAndNormalize(raw, cap).map((x) => x * share);
     }
 
+    case "ml_ridge": {
+      const idx = mask.map((m, i) => (m && w.assets[i].asset_class !== "bond" ? i : -1)).filter((i) => i >= 0);
+      if (idx.length < 4 || w.prices.length < requiredHistory(spec) - 4) return new Array(n).fill(0);
+      const { scores } = ridgeModel(w, idx, p);
+      const topK = Math.min(p.topK ?? 5, idx.length);
+      const picks = idx.map((i, k) => ({ i, s: scores[k] })).sort((a, b) => b.s - a.s).slice(0, topK).filter((x) => x.s > 0);
+      const vol = volatilities(dailyReturns(w.prices, 126));
+      const raw = new Array<number>(n).fill(0);
+      for (const x of picks) raw[x.i] = 1 / vol[x.i];
+      return capAndNormalize(raw, cap).map((x) => x * (topK > 0 ? picks.length / topK : 0));
+    }
+
     case "trend": {
       const sma = p.sma ?? 200;
       const base = fixedMix(w, p.classWeights ?? { equity: 0.6, bond: 0.4 }, w.assets.map(() => true));
@@ -294,6 +364,9 @@ export function buildDefaultPool(): StrategySpec[] {
     for (const topK of [3, 5]) add("dual_momentum", `Dual Momentum ${lookback}d top ${topK} · ETFs`, { scope: "etf", lookback, topK });
     add("dual_momentum", `Dual Momentum ${lookback}d top 10 · ETFs+stocks`, { scope: "all", lookback, topK: 10 });
   }
+  add("ml_ridge", "ML Ridge top 4 · ETFs", { scope: "etf", topK: 4, alpha: 1, horizon: 21 });
+  add("ml_ridge", "ML Ridge top 8 · ETFs+stocks", { scope: "all", topK: 8, alpha: 1, horizon: 21 });
+  add("ml_ridge", "ML Ridge top 12 · ETFs+stocks (strong shrinkage)", { scope: "all", topK: 12, alpha: 10, horizon: 21 });
   for (const sma of [150, 200]) for (const label of ["60/40", "Diversified Growth"])
     add("trend", `Trend Filter ${sma}d on ${label}`, { sma, classWeights: MIXES[label], label });
   return pool;
@@ -318,6 +391,8 @@ export function sanitizeSpec(raw: any, knownKeys: Set<string> = new Set()): Stra
       params = { scope, lookback: Math.round(num(p.lookback, 60, 504, 126)), riskAversion: num(p.riskAversion, 1, 20, 6), shrink: num(p.shrink, 0, 1, 0.5) }; break;
     case "momentum": case "dual_momentum":
       params = { scope, lookback: Math.round(num(p.lookback, 40, 378, 126)), topK: Math.round(num(p.topK, 2, 20, 5)), skip: Math.round(num(p.skip, 0, 42, 21)), weighting: p.weighting === "equal" ? "equal" : "invvol" }; break;
+    case "ml_ridge":
+      params = { scope, topK: Math.round(num(p.topK, 2, 20, 6)), alpha: num(p.alpha, 0.01, 100, 1), horizon: Math.round(num(p.horizon, 10, 42, 21)) }; break;
     case "fixed_mix": case "trend": {
       const cw: Record<string, number> = {};
       for (const cls of ["equity", "bond", "gold", "commodity", "reit"]) { const v = num(p.classWeights?.[cls], 0, 1, 0); if (v > 0) cw[cls] = v; }

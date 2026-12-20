@@ -11,6 +11,7 @@ import { analyzeWithClaude, analyzeWithGemini, analyzeWithComposioGemini, analyz
 import { queryGoogleFinance, getTickerInsight } from "./services/google-finance.js";
 import { startCronJobs, getLastIndicatorRun } from "./cron.js";
 import { engine } from "./routes/engine.js";
+import { authEnabled, rateLimit, requireApiToken } from "./auth.js";
 import { dbConfigured, dbError, dbReady, migrate } from "./db.js";
 import { listAssets, seedUniverse } from "./data/universe.js";
 import { getProviders } from "./data/providers.js";
@@ -26,6 +27,9 @@ app.use(cors({
     else cb(null, false);
   },
 }));
+app.set("trust proxy", 1);
+app.use(rateLimit);
+app.use(requireApiToken);
 const json = express.json();
 app.use((req, res, next) => (req.path === "/api/data/ingest" ? next() : json(req, res, next)));
 
@@ -41,6 +45,7 @@ app.get("/api/health", (_req, res) => {
       priceProviders: getProviders().map((p) => p.name),
       llm: routeFor("complex"),
       ibkrLive: ibkrIsLive(),
+      apiAuth: authEnabled(),
     },
   });
 });

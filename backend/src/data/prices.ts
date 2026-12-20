@@ -89,6 +89,8 @@ export interface PriceMatrix {
   assets: Record<string, Asset>;
   /** Symbols requested but with no stored history at all. */
   missing: string[];
+  /** USD/ILS rate aligned to `dates` (forward-filled); absent when the rate is not stored. */
+  fx?: (number | null)[];
 }
 
 /**
@@ -100,10 +102,9 @@ export async function loadMatrix(opts: { symbols?: string[]; start?: string; end
   const wanted = opts.symbols ? all.filter((a) => opts.symbols!.includes(a.symbol)) : all;
   const assets: Record<string, Asset> = Object.fromEntries(wanted.map((a) => [a.symbol, a]));
   const symbols = wanted.map((a) => a.symbol);
-  const needFx = wanted.some((a) => a.currency === "ILA");
   const rows = await q<{ symbol: string; date: string; close: number }>(
     `SELECT symbol, date, close FROM prices WHERE symbol = ANY($1) AND date >= $2 AND date <= $3 ORDER BY date`,
-    [needFx ? [...symbols, FX_SYMBOL] : symbols, opts.start ?? "1900-01-01", opts.end ?? "2999-12-31"],
+    [[...symbols, FX_SYMBOL], opts.start ?? "1900-01-01", opts.end ?? "2999-12-31"],
   );
   const raw: Record<string, Map<string, number>> = {};
   const dateSet = new Set<string>();
@@ -116,7 +117,7 @@ export async function loadMatrix(opts: { symbols?: string[]; start?: string; end
     let last: number | null = null;
     return dates.map((d) => { const v = m?.get(d); if (v != null) last = v; return last; });
   };
-  const fx = needFx ? ffill(raw[FX_SYMBOL]) : [];
+  const fx = raw[FX_SYMBOL] ? ffill(raw[FX_SYMBOL]) : [];
   const prices: Record<string, (number | null)[]> = {};
   const missing: string[] = [];
   for (const s of symbols) {
@@ -127,7 +128,7 @@ export async function loadMatrix(opts: { symbols?: string[]; start?: string; end
       : col;
     if (prices[s].every((v) => v == null)) { delete prices[s]; missing.push(s); }
   }
-  return { dates, prices, assets, missing };
+  return { dates, prices, assets, missing, fx: fx.length ? fx : undefined };
 }
 
 export async function latestCloses(symbols: string[]): Promise<Record<string, { close: number; date: string }>> {

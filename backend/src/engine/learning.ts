@@ -12,8 +12,8 @@ import { callLLM, parseJson } from "./llmRouter.js";
 import { sanitizeSpec } from "./strategies.js";
 import { fetchAllResearch } from "../services/research.js";
 
-export interface Profile { riskLevel: number; horizonDays: number; capital: { usd: number; ils: number }; backtestYears: number }
-export const DEFAULT_PROFILE: Profile = { riskLevel: 5, horizonDays: 365, capital: { usd: 4100, ils: 85000 }, backtestYears: 10 };
+export interface Profile { riskLevel: number; horizonDays: number; capital: { usd: number; ils: number }; backtestYears: number; taxRate: number }
+export const DEFAULT_PROFILE: Profile = { riskLevel: 5, horizonDays: 365, capital: { usd: 4100, ils: 85000 }, backtestYears: 10, taxRate: 0.25 };
 export const getProfile = async (): Promise<Profile> => ({ ...DEFAULT_PROFILE, ...(await getSetting<Partial<Profile>>("profile", {})) });
 
 export async function capitalUsd(p: Profile): Promise<{ usd: number; fx: number | null; note?: string }> {
@@ -189,6 +189,7 @@ const DSL = `Allowed strategy families and parameters (you may ONLY choose value
 - "momentum" | "dual_momentum" (cross-sectional / with absolute-momentum filter): {scope, lookback: 40-378, topK: 2-20, skip: 0-42, weighting: "invvol"|"equal"}
 - "fixed_mix": {classWeights: {equity, bond, gold, commodity, reit}}  (fractions)
 - "trend" (fixed mix, each risky sleeve held only above its moving average): {classWeights, sma: 50-300}
+- "ml_ridge" (ridge regression of next-month relative return on momentum/volatility/reversal features, refitted every month on past data only; holds the top-K predicted): {scope, topK: 2-20, alpha: 0.01-100 (shrinkage), horizon: 10-42}
 - "blend": {components: [{key: "<existing strategy key>", weight}]}  (2-4 existing strategies)
 "scope":"all" includes individual stocks; "etf" is ETFs only.`;
 

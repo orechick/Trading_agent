@@ -9,6 +9,7 @@ import { q, q1, getSetting, setSetting } from "../db.js";
 import { addDays, latestUsdPrices, loadMatrix, refreshPrices, today } from "../data/prices.js";
 import { applyTilt, collectSignals, currentViews } from "./signals.js";
 import { reviewProposal } from "./committee.js";
+import { generateReport } from "./report.js";
 import { capitalUsd, evalDays, evaluateDueForecasts, getProfile, markPaper, proposeStrategies, rebalancePaper, recordForecasts, reviewCandidates, TILT_KEY, type ForecastInput, type Profile } from "./learning.js";
 import { currentWeights, loadPool, runScenarios, type ScenarioResult } from "./scenarios.js";
 
@@ -36,14 +37,15 @@ export async function buildProposal(result: ScenarioResult, profile: Profile, op
         metrics: { train: level.best.metrics.train, validation: level.best.metrics.validation, test: level.best.metrics.test },
         forecast: level.forecast, runnersUp: level.runnersUp.map((r) => ({ name: r.name, score: r.score })),
         views: held.slice(0, 15).map((v) => ({ symbol: v.symbol, view: v.view, items: v.items, headline: v.top[0]?.title })),
-        combinationsTested: result.combinationsTested,
+        combinationsTested: result.combinationsTested, robustness: level.robustness,
       });
 
   const cap = await capitalUsd(profile);
   const explain = {
     strategy: { key: level.best.key, name: level.best.name, family: level.best.family, origin: level.best.origin, rationale: spec?.rationale ?? null, score: level.best.score, fitness: level.best.fitness, trust: level.best.metaWeight },
     runnersUp: level.runnersUp.map((r) => ({ key: r.key, name: r.name, score: r.score, testCagr: r.metrics.test?.cagr ?? null })),
-    selection: { combinationsTested: result.combinationsTested, strategiesTested: result.strategiesTested, period: result.period, segments: result.segments, costBps: result.costBps },
+    robustness: level.robustness, investor: level.investor,
+    selection: { method: level.method, combinationsTested: result.combinationsTested, strategiesTested: result.strategiesTested, period: result.period, segments: result.segments, costBps: result.costBps },
     tilt: { strength, shifts: tilt.shifts, views: held.slice(0, 12).map((v) => ({ symbol: v.symbol, view: v.view, items: v.items, bySource: v.bySource, headline: v.top[0]?.title ?? null, url: v.top[0]?.url ?? null })) },
     committee: { status: committee.status, consensusScore: committee.consensusScore, applied: committee.applied, members: committee.reviews.map((r) => ({ provider: r.provider, model: r.model, verdict: r.verdict, score: r.score, error: r.error ?? null })) },
     capital: cap, warnings: result.warnings,
@@ -94,7 +96,7 @@ async function cycle(opts: CycleOptions) {
       if (!steps.newStrategies.skipped) await setSetting("last_strategy_proposal", today());
     }
 
-    const result = await runScenarios({ start: addDays(today(), -Math.round(365.25 * profile.backtestYears)), horizonDays: profile.horizonDays, trigger: opts.trigger ?? "cycle" });
+    const result = await runScenarios({ start: addDays(today(), -Math.round(365.25 * profile.backtestYears)), horizonDays: profile.horizonDays, taxRate: profile.taxRate, trigger: opts.trigger ?? "cycle" });
     steps.scenarios = { runId: result.runId, combinations: result.combinationsTested, strategies: result.strategiesTested, period: result.period };
     if (result.runId) steps.pool = await reviewCandidates(result.runId);
 
@@ -102,6 +104,7 @@ async function cycle(opts: CycleOptions) {
     steps.proposal = { targetId: proposal.targetId, riskLevel: proposal.level.riskLevel, strategy: proposal.level.best.name, committee: proposal.committee.status, consensusScore: proposal.committee.consensusScore };
     steps.paper = await rebalancePaper(proposal.targetId, proposal.weights, proposal.capitalUsd);
 
+    try { const rep = await generateReport("daily"); steps.report = { id: rep.id }; } catch (e) { steps.report = { error: String(e) }; }
     await q(`UPDATE runs SET status = 'done', summary = $2, finished_at = now() WHERE id = $1`, [run!.id, JSON.stringify(steps)]);
     return { ok: true, runId: run!.id, steps };
   } catch (e) {

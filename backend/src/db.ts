@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS strategies (
   name         TEXT NOT NULL,
   family       TEXT NOT NULL,
   params       JSONB NOT NULL DEFAULT '{}',
-  origin       TEXT NOT NULL,              -- builtin | grid | llm
+  origin       TEXT NOT NULL,              -- builtin | grid | llm | ensemble
   status       TEXT NOT NULL DEFAULT 'candidate',  -- candidate | active | retired
   meta_weight  NUMERIC NOT NULL DEFAULT 1,
   rationale    TEXT,
@@ -156,6 +156,14 @@ CREATE TABLE IF NOT EXISTS portfolio_targets (
   activated_at  TIMESTAMPTZ
 );
 
+CREATE TABLE IF NOT EXISTS reports (
+  id          SERIAL PRIMARY KEY,
+  kind        TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  data        JSONB NOT NULL DEFAULT '{}',
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS llm_reviews (
   id          SERIAL PRIMARY KEY,
   target_id   INT REFERENCES portfolio_targets(id) ON DELETE CASCADE,

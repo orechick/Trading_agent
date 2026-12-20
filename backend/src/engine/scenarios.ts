@@ -5,8 +5,9 @@
  */
 import { q, q1 } from "../db.js";
 import { loadMatrix, type PriceMatrix } from "../data/prices.js";
-import { DEFAULT_FITNESS, fitness, horizonDistribution, type FitnessWeights, type HorizonStats, type Metrics } from "./metrics.js";
-import { buildDefaultPool, type StrategySpec } from "./strategies.js";
+import { computeMetrics, DEFAULT_FITNESS, fitness, horizonDistribution, type FitnessWeights, type HorizonStats, type Metrics } from "./metrics.js";
+import { buildDefaultPool, specKey, type StrategySpec } from "./strategies.js";
+import { assessRobustness, returnsBetween, type Robustness } from "./robustness.js";
 import {
   buildSchedule, downsample, historyNeeded, indexOnOrAfter, simulate, sliceMetrics, splitSegments, targetWeights,
   type Curve, type Schedule, type Segment,
@@ -33,9 +34,23 @@ export interface Candidate {
   fitness: { train: number; validation: number; test: number | null };
   metrics: { train: Metrics; validation: Metrics; test: Metrics | null; full: Metrics };
 }
+/** The same backtest as the investor would experience it: after capital-gains tax, and in shekels. */
+export interface InvestorView {
+  taxRate: number;
+  afterTaxCagr: number | null;
+  /** Annual return lost to tax on realised gains. */
+  taxDrag: number | null;
+  /** Tax still owed on gains not yet realised at the end, as a share of the final value. */
+  deferredTax: number | null;
+  ils: { cagr: number; vol: number; maxDrawdown: number; fxChange: number } | null;
+}
 export interface RiskLevelResult {
   riskLevel: number;
   best: Candidate;
+  /** How the pick was made: the single top-scoring strategy, or an equal blend of the top three. */
+  method: "single" | "ensemble";
+  robustness: Robustness | null;
+  investor: InvestorView | null;
   forecast: HorizonStats | null;
   weights: Record<string, number>;
   runnersUp: Candidate[];
@@ -57,7 +72,7 @@ export interface ScenarioResult {
 
 export interface ScenarioOptions {
   start?: string; end?: string; horizonDays?: number; riskLevels?: number[]; costBps?: number;
-  fitnessWeights?: FitnessWeights; persist?: boolean; trigger?: string;
+  fitnessWeights?: FitnessWeights; persist?: boolean; trigger?: string; taxRate?: number;
   matrix?: PriceMatrix; pool?: PoolEntry[];
 }
 
@@ -84,13 +99,34 @@ function benchmarkCurve(m: PriceMatrix, symbol: string, from: number): Curve | n
   return { dates, equity, turnover: 0, avgStock: 0, avgRisky: 1, lastWeights: { [symbol]: 1 } };
 }
 
+/** Re-run one schedule with tax, and restate the pre-tax curve in shekels. */
+export function investorView(m: PriceMatrix, sched: Schedule, riskLevel: number, costBps: number, curve: Curve, taxRate: number): InvestorView {
+  const pre = computeMetrics(curve.dates, curve.equity);
+  const taxed = taxRate > 0 ? simulate(m, sched, riskLevel, costBps, { taxRate }) : null;
+  const at = taxed ? computeMetrics(taxed.dates, taxed.equity) : null;
+  let ils: InvestorView["ils"] = null;
+  const off = m.dates.indexOf(curve.dates[0]);
+  if (m.fx && off >= 0 && m.fx[off] != null && m.fx[off + curve.dates.length - 1] != null) {
+    const f0 = m.fx[off] as number;
+    const e = curve.equity.map((v, i) => (v * ((m.fx![off + i] ?? f0) as number)) / f0);
+    const mm = computeMetrics(curve.dates, e);
+    ils = { cagr: mm.cagr, vol: mm.vol, maxDrawdown: mm.maxDrawdown, fxChange: (m.fx[off + curve.dates.length - 1] as number) / f0 - 1 };
+  }
+  return {
+    taxRate, afterTaxCagr: at?.cagr ?? null, taxDrag: at ? pre.cagr - at.cagr : null,
+    deferredTax: taxed ? (taxed.deferredTax ?? 0) / taxed.equity[taxed.equity.length - 1] : null, ils,
+  };
+}
+
 export async function runScenarios(opts: ScenarioOptions = {}): Promise<ScenarioResult> {
   const horizonDays = opts.horizonDays ?? 365;
   const costBps = opts.costBps ?? 10;
   const riskLevels = opts.riskLevels ?? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
   const fw = opts.fitnessWeights ?? DEFAULT_FITNESS;
   const m = opts.matrix ?? (await loadMatrix({ end: opts.end }));
-  const pool = opts.pool ?? (await loadPool());
+  const taxRate = opts.taxRate ?? 0.25;
+  const allPool = opts.pool ?? (await loadPool());
+  const pool = allPool.filter((s) => s.origin !== "ensemble");   // ensembles are rebuilt from each run's ranking
   const warnings: string[] = [];
   if (m.missing.length) warnings.push(`No price history for: ${m.missing.join(", ")}`);
   if (!m.dates.length) throw new Error("No price data in the database yet. Run a price refresh first.");
@@ -141,16 +177,59 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
     await tick();
   }
 
+  const selStart = train.start, selEnd = validation.end;
+  const ensembles: StrategySpec[] = [];
   const levels: RiskLevelResult[] = [];
   for (const level of riskLevels) {
     const list = perLevel.get(level)!.sort((a, b) => b.cand.score - a.cand.score);
     if (!list.length) continue;
-    const top = list[0];
+    let top = list[0];
+    let method: RiskLevelResult["method"] = "single";
+
+    // how much of the winner is luck (selection window only)
+    const rets = list.map((x) => returnsBetween(x.curve.dates, x.curve.equity, selStart, selEnd));
+    const len = rets[0].length;
+    const usable = rets.map((r, i) => (r.length === len ? i : -1)).filter((i) => i >= 0);
+    const selCagr = (c: Curve) => sliceMetrics(c, selStart, selEnd)?.cagr ?? 0;
+    let robustness = assessRobustness(usable.map((i) => rets[i]), 0, selCagr(top.curve));
+
+    // model averaging: an equal blend of the three best single strategies is less exposed to picking a lucky winner
+    const parts = list.filter((x) => x.cand.family !== "blend").slice(0, 3);
+    if (parts.length === 3) {
+      const params = { components: parts.map((x) => ({ key: x.cand.key, weight: 0.333 })) };
+      const spec: StrategySpec = { key: specKey("blend", params), name: `Ensemble: ${parts.map((x) => x.cand.name.split(" · ")[0]).join(" + ")}`, family: "blend", params, origin: "ensemble",
+        rationale: `Equal blend of the three best-scoring strategies at risk level ${level}, used when a single winner looks over-fitted.` };
+      const sched = buildSchedule(m, spec, evalStart, pool);
+      const curve = simulate(m, sched, level, costBps);
+      const mt = curve && sliceMetrics(curve, train.start, train.end), mv = curve && sliceMetrics(curve, validation.start, validation.end);
+      const mf = curve && sliceMetrics(curve, full.start, full.end);
+      if (curve && mt && mv && mf) {
+        const mtest = sliceMetrics(curve, test.start, test.end);
+        const ft = fitness(mt, level, fw), fv = fitness(mv, level, fw);
+        const cand: Candidate = { key: spec.key, name: spec.name, family: "blend", origin: "ensemble", status: "active", metaWeight: 1, riskLevel: level,
+          score: selectionScore(ft, fv, 1), fitness: { train: ft, validation: fv, test: mtest ? fitness(mtest, level, fw) : null }, metrics: { train: mt, validation: mv, test: mtest, full: mf } };
+        combos++;
+        byKey.set(spec.key, spec);
+        ensembles.push(spec);
+        for (const [seg, met, fit] of [["train", mt, ft], ["validation", mv, fv], ["test", mtest, cand.fitness.test], ["full", mf, fitness(mf, level, fw)]] as const)
+          if (met) rows.push({ strategy_key: spec.key, risk_level: level, period_start: met.start, period_end: met.end, segment: seg, metrics: met, fitness: fit });
+        const fragile = robustness != null && (robustness.verdict === "fragile" || (robustness.pbo ?? 0) > 0.4);
+        if (fragile || cand.score >= top.cand.score) {
+          const er = returnsBetween(curve.dates, curve.equity, selStart, selEnd);
+          if (er.length === len) robustness = assessRobustness([er, ...usable.map((i) => rets[i])], 0, selCagr(curve)) ?? robustness;
+          list.unshift({ cand, curve, sched });
+          top = list[0]; method = "ensemble";
+        }
+      }
+    }
+    const fullPool = [...pool, ...ensembles];
     levels.push({
       riskLevel: level,
       best: top.cand,
+      method, robustness,
+      investor: investorView(m, top.sched, level, costBps, top.curve, taxRate),
       forecast: horizonDistribution(top.curve.dates, top.curve.equity, horizonDays),
-      weights: currentWeights(m, byKey.get(top.cand.key)!, pool, level),
+      weights: currentWeights(m, byKey.get(top.cand.key)!, fullPool, level),
       runnersUp: list.slice(1, 6).map((x) => x.cand),
       equity: downsample(top.curve.dates, top.curve.equity),
     });
@@ -170,6 +249,13 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
   };
 
   if (run) {
+    if (ensembles.length)
+      await q(
+        `INSERT INTO strategies (key, name, family, params, origin, status, rationale)
+         SELECT key, name, family, params, 'ensemble', 'active', rationale FROM jsonb_to_recordset($1::jsonb)
+           AS t(key text, name text, family text, params jsonb, rationale text)
+         ON CONFLICT (key) DO NOTHING`,
+        [JSON.stringify(ensembles)]);
     for (let i = 0; i < rows.length; i += 500)
       await q(
         `INSERT INTO backtests (run_id, strategy_key, risk_level, period_start, period_end, segment, metrics, fitness)
@@ -189,7 +275,7 @@ export async function latestScenarios(): Promise<(ScenarioResult & { finishedAt:
 }
 
 /** One strategy, one risk level, one period — the ad-hoc sandbox behind the Strategy Lab. */
-export async function runSingleBacktest(opts: { strategyKey: string; riskLevel: number; start?: string; end?: string; horizonDays?: number; costBps?: number; matrix?: PriceMatrix; pool?: PoolEntry[] }) {
+export async function runSingleBacktest(opts: { strategyKey: string; riskLevel: number; start?: string; end?: string; horizonDays?: number; costBps?: number; taxRate?: number; matrix?: PriceMatrix; pool?: PoolEntry[] }) {
   const m = opts.matrix ?? (await loadMatrix({ end: opts.end }));
   const pool = opts.pool ?? (await loadPool());
   const spec = pool.find((s) => s.key === opts.strategyKey);
@@ -208,6 +294,7 @@ export async function runSingleBacktest(opts: { strategyKey: string; riskLevel: 
     riskLevel: opts.riskLevel,
     period: { start: curve.dates[0], end: curve.dates[curve.dates.length - 1], sessions: curve.dates.length },
     metrics,
+    investor: investorView(m, sched, opts.riskLevel, opts.costBps ?? 10, curve, opts.taxRate ?? 0.25),
     forecast: horizonDistribution(curve.dates, curve.equity, opts.horizonDays ?? 365),
     equity: downsample(curve.dates, curve.equity),
     benchmark: bench ? { symbol: "SPY", metrics: sliceMetrics(bench, bench.dates[0], bench.dates[bench.dates.length - 1]), equity: downsample(bench.dates, bench.equity) } : null,

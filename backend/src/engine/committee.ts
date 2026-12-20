@@ -20,6 +20,7 @@ export interface ProposalBrief {
   forecast: any; runnersUp: { name: string; score: number }[];
   views: { symbol: string; view: number; items: number; headline?: string }[];
   combinationsTested: number;
+  robustness?: { deflatedSharpe: number; pbo: number | null; retention: number | null; adjustedCagr: number | null; verdict: string; effectiveTrials: number } | null;
 }
 
 const pct = (x: number | null | undefined) => (x == null ? "n/a" : `${(x * 100).toFixed(1)}%`);
@@ -34,6 +35,7 @@ Be critical and specific. You are reviewing, not rebuilding: suggest at most a f
 INVESTOR: risk level ${b.riskLevel}/10 (max share outside bonds for this level: ${pct(riskyCap(b.riskLevel))}), horizon ${b.horizonDays} days.
 STRATEGY: ${b.strategyName} [${b.strategyFamily}]${b.rationale ? ` — ${b.rationale}` : ""}
 It was chosen out of ${b.combinationsTested} strategy × risk-level combinations using train+validation only. Beware of selection bias: the best of many backtests is optimistic.
+${b.robustness ? `Overfitting checks on the selection window: deflated Sharpe probability ${pct(b.robustness.deflatedSharpe)}, probability of backtest overfitting ${pct(b.robustness.pbo)}, expected share of in-sample Sharpe kept out-of-sample ${pct(b.robustness.retention)}, return after that shrinkage ${pct(b.robustness.adjustedCagr)} (verdict: ${b.robustness.verdict}, ~${b.robustness.effectiveTrials} independent trials).` : ""}
 
 BACKTEST (walk-forward, after costs):
 ${seg("Past / train", b.metrics.train)}

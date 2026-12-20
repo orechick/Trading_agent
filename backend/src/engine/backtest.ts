@@ -12,7 +12,7 @@ import {
 
 export interface Rebalance { index: number; date: string; symbols: string[]; assets: Asset[]; base: number[]; sleeve: number[] }
 export interface Schedule { spec: StrategySpec; rebalances: Rebalance[]; tactical: boolean }
-export interface Curve { dates: string[]; equity: number[]; turnover: number; avgStock: number; avgRisky: number; lastWeights: Record<string, number> }
+export interface Curve { dates: string[]; equity: number[]; turnover: number; avgStock: number; avgRisky: number; lastWeights: Record<string, number>; taxPaid?: number; deferredTax?: number }
 export interface Segment { name: string; start: string; end: string }
 
 /** First session of each calendar month (or quarter) at or after `fromIndex`. */
@@ -83,8 +83,19 @@ export function targetWeights(r: Rebalance, riskLevel: number, tactical: boolean
   return out;
 }
 
-/** The cheap step: turn a weight schedule into a daily equity curve for one risk level. */
-export function simulate(m: PriceMatrix, sched: Schedule, riskLevel: number, costBps = 10): Curve | null {
+/**
+ * The cheap step: turn a weight schedule into a daily equity curve for one risk level.
+ *
+ * With `taxRate`, capital-gains tax is modelled on realised gains only: each sale realises the
+ * gain over the position's average cost, losses offset gains and carry forward, and the year's
+ * net gain is taxed at the first rebalance of the following year (and at the end of the curve).
+ * Gains still unrealised at the end are reported separately as deferred tax.
+ */
+export function simulate(m: PriceMatrix, sched: Schedule, riskLevel: number, costBps = 10, opts: { taxRate?: number } = {}): Curve | null {
+  const taxRate = opts.taxRate ?? 0;
+  const basis: Record<string, number> = {};
+  let realized = 0, carry = 0, taxPaid = 0, taxYear = "";
+  const settle = () => { const net = realized + carry; realized = 0; if (net > 0) { carry = 0; return net * taxRate; } carry = net; return 0; };
   const rb = sched.rebalances;
   if (!rb.length) return null;
   const dates: string[] = [m.dates[rb[0].index]];
@@ -102,6 +113,18 @@ export function simulate(m: PriceMatrix, sched: Schedule, riskLevel: number, cos
       dates.push(m.dates[t]); equity.push(nav);
     }
     if (next < rb.length && rb[next].index === t) {
+      if (taxRate > 0) {
+        const y = m.dates[t].slice(0, 4);
+        if (taxYear && y !== taxYear) {
+          const tax = Math.min(settle(), nav);
+          if (tax > 0) {   // positions are trimmed pro rata to pay the bill, which itself realises a little gain
+            const k = (nav - tax) / nav;
+            for (const s of Object.keys(holdings)) { realized += (1 - k) * (holdings[s] - (basis[s] ?? 0)); holdings[s] *= k; if (basis[s]) basis[s] *= k; }
+            cash *= k; nav -= tax; taxPaid += tax;
+          }
+        }
+        taxYear = y;
+      }
       const target = targetWeights(rb[next], riskLevel, sched.tactical);
       let traded = 0;
       for (const s of new Set([...Object.keys(holdings), ...Object.keys(target)]))
@@ -110,6 +133,15 @@ export function simulate(m: PriceMatrix, sched: Schedule, riskLevel: number, cos
       if (next > 0) turnover += traded / nav / 2;
       nav -= cost;
       equity[equity.length - 1] = nav;
+      if (taxRate > 0) {
+        realized -= cost;   // trading costs are deductible
+        for (const s of new Set([...Object.keys(holdings), ...Object.keys(target)])) {
+          const cur = holdings[s] ?? 0, tgt = (target[s] ?? 0) * nav, b = basis[s] ?? 0;
+          if (tgt < cur && cur > 1e-12) { realized += (cur - tgt) * (1 - b / cur); basis[s] = b * (tgt / cur); }
+          else if (tgt > cur) basis[s] = b + (tgt - cur);
+          if (tgt <= 1e-12) delete basis[s];
+        }
+      }
       holdings = {};
       let invested = 0;
       for (const [s, w] of Object.entries(target)) { holdings[s] = w * nav; invested += w; }
@@ -125,7 +157,14 @@ export function simulate(m: PriceMatrix, sched: Schedule, riskLevel: number, cos
     }
   }
   const years = Math.max((Date.parse(dates[dates.length - 1]) - Date.parse(dates[0])) / (365.25 * 86400000), 1e-9);
-  return { dates, equity, turnover: turnover / years, avgStock: stockSum / rb.length, avgRisky: riskySum / rb.length, lastWeights: last };
+  let deferredTax = 0;
+  if (taxRate > 0) {
+    const tax = Math.min(settle(), nav);
+    if (tax > 0) { nav -= tax; taxPaid += tax; equity[equity.length - 1] = nav; }
+    const unrealized = Object.keys(holdings).reduce((a, s) => a + holdings[s] - (basis[s] ?? 0), 0) + carry;
+    deferredTax = Math.max(0, unrealized) * taxRate;
+  }
+  return { dates, equity, turnover: turnover / years, avgStock: stockSum / rb.length, avgRisky: riskySum / rb.length, lastWeights: last, taxPaid, deferredTax };
 }
 
 /** Metrics over one date slice of a curve (re-based to 1 at the slice start). */

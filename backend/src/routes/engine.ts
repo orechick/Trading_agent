@@ -1,6 +1,8 @@
 import express, { Router, type Request, type Response } from "express";
 import { dbConfigured, dbError, dbReady, getPool, q, q1, getSetting, setSetting } from "../db.js";
-import { dataHealth, ingestBars, liveQuote, refreshPrices, refreshSymbol, addDays, today } from "../data/prices.js";
+import { dataHealth, ingestBars, liveQuote, loadMatrix, refreshPrices, refreshSymbol, addDays, today } from "../data/prices.js";
+import { generateReport } from "../engine/report.js";
+import { ML_FEATURES, requiredHistory, ridgeModel } from "../engine/strategies.js";
 import { allProviders } from "../data/providers.js";
 import { deactivateAsset, listAssets, normalizeSymbol, upsertAsset } from "../data/universe.js";
 import { latestScenarios, loadPool, runScenarios, runSingleBacktest } from "../engine/scenarios.js";
@@ -91,6 +93,7 @@ engine.put("/api/profile", h(async (req, res) => {
     horizonDays: clampInt(b.horizonDays, 7, 3650, cur.horizonDays),
     backtestYears: clampInt(b.backtestYears, 3, 15, cur.backtestYears),
     capital: { usd: Math.max(0, Number(b.capital?.usd ?? cur.capital.usd)) || 0, ils: Math.max(0, Number(b.capital?.ils ?? cur.capital.ils)) || 0 },
+    taxRate: Number.isFinite(Number(b.taxRate)) ? Math.max(0, Math.min(0.6, Number(b.taxRate))) : cur.taxRate,
   };
   await setSetting("profile", profile);
   res.json({ profile, evalDays: evalDays(profile.horizonDays) });
@@ -119,6 +122,7 @@ engine.post("/api/scenarios/run", h(async (req, res) => {
     end: isDate(b.end) ? b.end : undefined,
     horizonDays: clampInt(b.horizonDays, 7, 3650, p.horizonDays),
     costBps: clampInt(b.costBps, 0, 100, 10),
+    taxRate: p.taxRate,
     trigger: "manual",
   });
   res.json(result);
@@ -131,7 +135,7 @@ engine.post("/api/backtest/run", h(async (req, res) => {
   res.json(await runSingleBacktest({
     strategyKey: b.strategyKey, riskLevel: clampInt(b.riskLevel, 1, 10, 5),
     start: isDate(b.start) ? b.start : undefined, end: isDate(b.end) ? b.end : undefined,
-    horizonDays: clampInt(b.horizonDays, 7, 3650, 365), costBps: clampInt(b.costBps, 0, 100, 10),
+    horizonDays: clampInt(b.horizonDays, 7, 3650, 365), costBps: clampInt(b.costBps, 0, 100, 10), taxRate: (await getProfile()).taxRate,
   }));
 }));
 
@@ -184,7 +188,7 @@ engine.post("/api/optimize", h(async (req, res) => {
   await setSetting("profile", profile);
   let result = await latestScenarios();
   const stale = !result || result.horizonDays !== profile.horizonDays || Date.now() - Date.parse(result.finishedAt) > 20 * 3600 * 1000 || !!b.fresh;
-  if (stale) result = { ...(await runScenarios({ start: addDays(today(), -Math.round(365.25 * profile.backtestYears)), horizonDays: profile.horizonDays, trigger: "optimize" })), finishedAt: new Date().toISOString() };
+  if (stale) result = { ...(await runScenarios({ start: addDays(today(), -Math.round(365.25 * profile.backtestYears)), horizonDays: profile.horizonDays, taxRate: profile.taxRate, trigger: "optimize" })), finishedAt: new Date().toISOString() };
   const p = await buildProposal(result!, profile, { committee: b.committee !== false });
   res.json({ target: await describeTarget(`WHERE id = $1`, [p.targetId]), scenariosReused: !stale });
 }));
@@ -203,6 +207,31 @@ engine.get("/api/learning", h(async (_req, res) => {
     getSetting("tilt_strength", 0.5), getSetting("forecast_bias", 0),
   ]);
   res.json({ log, weights, graded, pending, tiltStrength: tilt, forecastBias: bias });
+}));
+
+// ---------- reports ----------
+engine.get("/api/reports", h(async (_req, res) => res.json({ reports: await q(`SELECT id, kind, title, body, created_at FROM reports ORDER BY id DESC LIMIT 30`) })));
+engine.post("/api/reports/generate", h(async (_req, res) => res.json(await generateReport("manual"))));
+
+// ---------- machine-learned model ----------
+/** What the ridge model currently believes: coefficients per feature and the predicted ranking, fitted on stored history only. */
+engine.get("/api/ml/explain", h(async (req, res) => {
+  const pool = await loadPool();
+  const spec = pool.find((s) => s.key === req.query.key) ?? pool.find((s) => s.family === "ml_ridge");
+  if (!spec || spec.family !== "ml_ridge") return res.status(404).json({ error: "No machine-learned strategy in the pool." });
+  const m = await loadMatrix({ start: addDays(today(), -Math.round(requiredHistory(spec) * 1.6)) });
+  const need = requiredHistory(spec), T = m.dates.length - 1;
+  if (T < need) return res.status(400).json({ error: "Not enough stored history to fit the model." });
+  const symbols = Object.keys(m.prices).filter((s) => m.prices[s][T - need] != null && m.prices[s][T] != null
+    && m.assets[s].asset_class !== "bond" && (spec.params.scope === "all" || m.assets[s].kind === "etf"));
+  const prices: number[][] = [];
+  for (let i = T - need; i <= T; i++) prices.push(symbols.map((s) => m.prices[s][i] as number));
+  const model = ridgeModel({ symbols, assets: symbols.map((s) => m.assets[s]), prices }, symbols.map((_, i) => i), spec.params);
+  res.json({
+    strategy: { key: spec.key, name: spec.name, params: spec.params }, asOf: m.dates[T], samples: model.samples,
+    coefficients: ML_FEATURES.map((f, i) => ({ feature: f, beta: model.beta[i] })),
+    ranking: symbols.map((s, i) => ({ symbol: s, name: m.assets[s].name, score: model.scores[i] })).sort((a, b) => b.score - a.score),
+  });
 }));
 
 // ---------- cycle ----------

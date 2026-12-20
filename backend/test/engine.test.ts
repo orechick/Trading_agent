@@ -115,11 +115,17 @@ describe("scenario sweep", () => {
   it("covers the pool across risk levels and picks by train+validation only", async () => {
     const r = await runScenarios({ matrix: m, pool, persist: false, riskLevels: [2, 5, 9], horizonDays: 180 });
     expect(r.strategiesTested).toBe(pool.length);
-    expect(r.combinationsTested).toBe(pool.length * 3);
+    expect(r.combinationsTested).toBe(pool.length * 3 + 3);   // plus one top-three blend per risk level
     expect(r.levels.map((l) => l.riskLevel)).toEqual([2, 5, 9]);
     for (const l of r.levels) {
       expect(l.best.score).toBeCloseTo(selectionScore(l.best.fitness.train, l.best.fitness.validation, 1), 9);
-      for (const u of l.runnersUp) expect(u.score).toBeLessThanOrEqual(l.best.score);
+      if (l.method === "single") for (const u of l.runnersUp) expect(u.score).toBeLessThanOrEqual(l.best.score);
+      else { expect(l.best.family).toBe("blend"); expect(l.best.origin).toBe("ensemble"); }
+      expect(l.robustness).not.toBeNull();
+      expect(l.robustness!.deflatedSharpe).toBeGreaterThanOrEqual(0); expect(l.robustness!.deflatedSharpe).toBeLessThanOrEqual(1);
+      expect(l.robustness!.pbo).toBeGreaterThanOrEqual(0); expect(l.robustness!.pbo).toBeLessThanOrEqual(1);
+      expect(l.investor!.afterTaxCagr!).toBeLessThanOrEqual(l.best.metrics.full.cagr + 1e-9);
+      expect(l.investor!.taxDrag!).toBeGreaterThanOrEqual(-1e-9);
       expect(sum(l.weights)).toBeGreaterThan(0.99);
       expect(l.forecast?.horizonDays).toBe(180);
       expect(l.best.metrics.test).not.toBeNull();
@@ -152,5 +158,128 @@ describe("LLM strategy proposals", () => {
   it("rejects unknown families and code", () => {
     expect(sanitizeSpec({ family: "eval", params: { code: "process.exit()" } })).toBeNull();
     expect(sanitizeSpec({ family: "blend", params: { components: [{ key: "nope", weight: 1 }] } })).toBeNull();
+  });
+});
+
+import { assessRobustness, normCdf, normInv } from "../src/engine/robustness.js";
+import { ML_FEATURES, requiredHistory, ridgeModel } from "../src/engine/strategies.js";
+import { investorView } from "../src/engine/scenarios.js";
+import { rateLimit, requireApiToken } from "../src/auth.js";
+
+function lcg(seed: number) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+const gaussOf = (r: () => number) => () => Math.sqrt(-2 * Math.log(r() + 1e-12)) * Math.cos(2 * Math.PI * r());
+
+describe("overfitting checks", () => {
+  it("normal CDF and its inverse agree", () => {
+    for (const p of [0.001, 0.05, 0.5, 0.9, 0.999]) expect(normCdf(normInv(p))).toBeCloseTo(p, 4);
+    expect(normInv(0.975)).toBeCloseTo(1.96, 2);
+  });
+  it("calls the best of many noise strategies luck", () => {
+    const g = gaussOf(lcg(11));
+    const noise = Array.from({ length: 40 }, () => Array.from({ length: 1500 }, () => 0.00016 + 0.01 * g()));
+    const sr = noise.map((r) => r.reduce((a, b) => a + b, 0));
+    const best = sr.indexOf(Math.max(...sr));
+    const rob = assessRobustness([noise[best], ...noise.filter((_, i) => i !== best)], 0, 0.1)!;
+    expect(rob.deflatedSharpe).toBeLessThan(0.8);
+    expect(rob.pbo!).toBeGreaterThan(0.25);
+    expect(rob.verdict).not.toBe("robust");
+    expect(rob.adjustedCagr!).toBeLessThan(0.1);
+  });
+  it("recognises a strategy with a real, persistent edge", () => {
+    const g = gaussOf(lcg(5));
+    const noise = Array.from({ length: 40 }, () => Array.from({ length: 1500 }, () => 0.00016 + 0.01 * g()));
+    const skilled = Array.from({ length: 1500 }, () => 0.0016 + 0.01 * g());
+    const rob = assessRobustness([skilled, ...noise], 0, 0.45)!;
+    expect(rob.deflatedSharpe).toBeGreaterThan(0.95);
+    expect(rob.pbo!).toBeLessThan(0.1);
+    expect(rob.verdict).toBe("robust");
+  });
+});
+
+describe("tax and currency view", () => {
+  const spec = pool.find((s) => s.family === "momentum")!;
+  const sched = buildSchedule(m, spec, 300, pool);
+  it("tax only ever lowers the result, and a zero rate changes nothing", () => {
+    const pre = simulate(m, sched, 6)!, zero = simulate(m, sched, 6, 10, { taxRate: 0 })!, taxed = simulate(m, sched, 6, 10, { taxRate: 0.25 })!;
+    expect(zero.equity).toEqual(pre.equity);
+    expect(taxed.taxPaid!).toBeGreaterThan(0);
+    expect(taxed.equity[taxed.equity.length - 1]).toBeLessThan(pre.equity[pre.equity.length - 1]);
+    const higher = simulate(m, sched, 6, 10, { taxRate: 0.5 })!;
+    expect(higher.equity[higher.equity.length - 1]).toBeLessThan(taxed.equity[taxed.equity.length - 1]);
+  });
+  it("tax paid never exceeds the rate times the pre-tax gain", () => {
+    const pre = simulate(m, sched, 6)!, taxed = simulate(m, sched, 6, 10, { taxRate: 0.25 })!;
+    expect(taxed.taxPaid! + taxed.deferredTax!).toBeLessThanOrEqual(0.25 * (pre.equity[pre.equity.length - 1] - 1) + 1e-6);
+  });
+  it("restates the curve in shekels with the stored exchange rate", () => {
+    const curve = simulate(m, sched, 6)!;
+    const fx = m.dates.map((_, i) => 3.5 * (1 + i / m.dates.length));      // shekel weakens steadily: more shekels per dollar
+    const v = investorView({ ...m, fx }, sched, 6, 10, curve, 0.25);
+    const usd = computeMetrics(curve.dates, curve.equity).cagr;
+    expect(v.ils!.cagr).toBeGreaterThan(usd);
+    expect(v.ils!.fxChange).toBeGreaterThan(0);
+    expect(investorView(m, sched, 6, 10, curve, 0.25).ils).toBeNull();
+  });
+});
+
+describe("machine-learned strategy", () => {
+  const spec = pool.find((s) => s.family === "ml_ridge" && s.params.scope === "all")!;
+  it("is in the pool and fits finite coefficients from past data", () => {
+    expect(pool.filter((s) => s.family === "ml_ridge").length).toBeGreaterThanOrEqual(3);
+    const need = requiredHistory(spec), T = 1500;
+    const symbols = Object.keys(m.prices).filter((s) => m.assets[s].asset_class !== "bond");
+    const prices: number[][] = [];
+    for (let i = T - need; i <= T; i++) prices.push(symbols.map((s) => m.prices[s][i] as number));
+    const model = ridgeModel({ symbols, assets: symbols.map((s) => m.assets[s]), prices }, symbols.map((_, i) => i), spec.params);
+    expect(model.beta.length).toBe(ML_FEATURES.length);
+    expect(model.beta.every(Number.isFinite)).toBe(true);
+    expect(model.samples).toBeGreaterThan(1000);
+    expect(model.scores.length).toBe(symbols.length);
+  });
+  it("learns a planted relationship: assets that rose last month keep rising", () => {
+    const g = gaussOf(lcg(3)), n = 24, T = 700;
+    const symbols = Array.from({ length: n }, (_, i) => `A${i}`);
+    const p = symbols.map(() => 100), hist: number[][] = [], past: number[][] = symbols.map(() => []);
+    for (let t = 0; t <= T; t++) {
+      hist.push([...p]);
+      for (let i = 0; i < n; i++) {
+        const mom = past[i].slice(-21).reduce((a, b) => a + b, 0);
+        const r = (0.1 * mom) / 21 + 0.004 * g();
+        past[i].push(r); p[i] *= 1 + r;
+      }
+    }
+    const assets = symbols.map((s) => ({ symbol: s, name: s, kind: "etf", asset_class: "equity", market: "US", currency: "USD", active: true })) as any;
+    const model = ridgeModel({ symbols, assets, prices: hist }, symbols.map((_, i) => i), { horizon: 21, alpha: 1 });
+    expect(model.beta[0]).toBeGreaterThan(0);      // 1-month return predicts the next month
+  });
+  it("produces a valid backtest", () => {
+    const sched = buildSchedule(m, spec, requiredHistory(spec), pool);
+    const curve = simulate(m, sched, 7)!;
+    expect(curve.equity.every((x) => Number.isFinite(x) && x > 0)).toBe(true);
+    for (const r of sched.rebalances) expect(sum(targetWeights(r, 7, false))).toBeLessThanOrEqual(1 + 1e-9);
+  });
+});
+
+describe("api protection", () => {
+  const call = (mw: any, req: any) => { const res: any = { code: 200, headers: {}, status(c: number) { this.code = c; return this; }, json() { return this; }, setHeader(k: string, v: string) { this.headers[k] = v; } }; let passed = false; mw(req, res, () => { passed = true; }); return { passed, code: res.code }; };
+  const req = (path: string, headers: Record<string, string> = {}, method = "GET") => ({ path, method, ip: "1.2.3.4", get: (h: string) => headers[h.toLowerCase()] });
+  it("is open when no token is configured and closed when one is", () => {
+    delete process.env.API_TOKEN;
+    expect(call(requireApiToken, req("/api/target/latest")).passed).toBe(true);
+    process.env.API_TOKEN = "s3cret-token";
+    expect(call(requireApiToken, req("/api/target/latest")).code).toBe(401);
+    expect(call(requireApiToken, req("/api/target/latest", { "x-api-key": "wrong" })).code).toBe(401);
+    expect(call(requireApiToken, req("/api/target/latest", { "x-api-key": "s3cret-token" })).passed).toBe(true);
+    expect(call(requireApiToken, req("/api/sql", { authorization: "Bearer s3cret-token" }, "POST")).passed).toBe(true);
+    expect(call(requireApiToken, req("/api/health")).passed).toBe(true);
+    delete process.env.API_TOKEN;
+  });
+  it("limits bursts of expensive calls per client", () => {
+    process.env.RATE_LIMIT_HEAVY_PER_MIN = "3";
+    const r = () => call(rateLimit, { ...req("/api/optimize", {}, "POST"), ip: "9.9.9.9" });
+    expect([r(), r(), r()].every((x) => x.passed)).toBe(true);
+    expect(r().code).toBe(429);
+    expect(call(rateLimit, { ...req("/api/optimize", {}, "POST"), ip: "8.8.8.8" }).passed).toBe(true);
+    delete process.env.RATE_LIMIT_HEAVY_PER_MIN;
   });
 });
