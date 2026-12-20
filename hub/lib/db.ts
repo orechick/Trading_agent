@@ -13,7 +13,9 @@ function pool(): Pool {
     if (!url) throw new Error("DATABASE_URL is not set");
     globalThis.__hubPool = new Pool({
       connectionString: url,
-      max: 8,
+      max: process.env.VERCEL ? 3 : 8,
+      // Railway's public proxy serves a self-signed certificate; private/local hosts speak plain TCP.
+      ssl: /localhost|127\.0\.0\.1|\.railway\.internal/.test(url) ? undefined : { rejectUnauthorized: false },
       options: "-c search_path=hub,public",
     });
   }

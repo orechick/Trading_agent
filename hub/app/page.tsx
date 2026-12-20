@@ -1,14 +1,19 @@
 import Link from "next/link";
+import { after } from "next/server";
 import { q } from "@/lib/db";
 import { addMonths, agoLabel, currentMonth, dateLabel, ils, monthLabel } from "@/lib/format";
 import { capacity, monthSummaries, netWorth, projection } from "@/lib/queries";
-import { lastSync, riseupConfigured } from "@/lib/sync";
+import { lastSync, riseupConfigured, syncIfStale } from "@/lib/sync";
 import { CashflowBars } from "@/components/Charts";
 import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { syncNow } from "@/lib/actions";
 
+export const maxDuration = 300;
+
 export default async function Overview() {
+  // Refresh from RiseUp in the background when the data is stale (also covers the first backfill).
+  after(() => syncIfStale(6).catch((e) => console.error("[hub] sync failed:", e)));
   const now = currentMonth();
   const [history, nw, cap, proj, sync, alerts] = await Promise.all([
     monthSummaries(addMonths(now, -11), now),

@@ -11,6 +11,8 @@ export async function middleware(req: NextRequest) {
     const token = process.env.BRIDGE_TOKEN;
     const given = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
     if (token && safeEqual(given, token)) return NextResponse.next();
+    const cron = process.env.CRON_SECRET;
+    if (cron && pathname.startsWith("/api/cron") && safeEqual(given, cron)) return NextResponse.next();
   }
 
   const expected = await sessionToken();

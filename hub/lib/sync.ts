@@ -186,6 +186,10 @@ export async function lastSync() {
 /** Used by the background timer: the first run backfills two years, later runs refresh recent months. */
 export async function syncIfStale(maxAgeHours = 6): Promise<void> {
   if (!riseupConfigured()) return;
+  const running = await q1(
+    "SELECT 1 AS x FROM sync_log WHERE finished_at IS NULL AND started_at > now() - interval '6 minutes' LIMIT 1",
+  );
+  if (running) return;
   const last = await q1<{ finished_at: Date }>(
     "SELECT finished_at FROM sync_log WHERE ok = true ORDER BY id DESC LIMIT 1",
   );
