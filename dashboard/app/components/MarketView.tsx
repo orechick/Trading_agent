@@ -38,6 +38,10 @@ export default function MarketView() {
   const [newsLoading, setNewsLoading] = useState(true);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
+  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
+  const [briefing, setBriefing] = useState<any>(null);
+  const [briefLoading, setBriefLoading] = useState(false);
+  const [briefError, setBriefError] = useState<string | null>(null);
 
   const loadStocks = useCallback(async (p = 1, append = false) => {
     setLoading(true);
@@ -66,6 +70,18 @@ export default function MarketView() {
   useEffect(() => { loadNews(); }, [loadNews]);
 
   const loadMore = () => { const np = page + 1; setPage(np); loadStocks(np, true); };
+
+  const openBriefing = async (symbol: string) => {
+    if (selectedSymbol === symbol) { setSelectedSymbol(null); return; }
+    setSelectedSymbol(symbol);
+    setBriefing(null); setBriefError(null); setBriefLoading(true);
+    try {
+      const r = await fetch(`/api/google-finance?ticker=${encodeURIComponent(symbol)}`, { cache: "no-store" });
+      const data = await r.json();
+      if (data?.error) setBriefError(String(data.error)); else setBriefing(data);
+    } catch { setBriefError("Could not fetch briefing"); }
+    setBriefLoading(false);
+  };
 
   return (
     <div className="space-y-4 fade-in">
@@ -106,26 +122,50 @@ export default function MarketView() {
           <>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
               {stocks.map((s, i) => (
-                <div key={s.symbol ?? i}
-                  className="flex items-center gap-3 px-4 py-3 transition-colors"
-                  style={{ borderBottom: "1px solid var(--border)", background: "transparent" }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "var(--bg-card-hover)")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-bold mono">{s.symbol}</span>
-                      {s.sector && <span className="text-[9px] px-1.5 py-0.5 rounded-full" style={{ background: "rgba(255,255,255,0.05)", color: "var(--text-muted)" }}>{s.sector}</span>}
+                <div key={s.symbol ?? i}>
+                  <div
+                    className="flex items-center gap-3 px-4 py-3 transition-colors cursor-pointer"
+                    style={{ borderBottom: "1px solid var(--border)", background: selectedSymbol === s.symbol ? "var(--bg-card-hover)" : "transparent" }}
+                    onClick={() => openBriefing(s.symbol)}
+                    onMouseEnter={(e) => { if (selectedSymbol !== s.symbol) e.currentTarget.style.background = "var(--bg-card-hover)"; }}
+                    onMouseLeave={(e) => { if (selectedSymbol !== s.symbol) e.currentTarget.style.background = "transparent"; }}>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold mono">{s.symbol}</span>
+                        {s.sector && <span className="text-[9px] px-1.5 py-0.5 rounded-full" style={{ background: "rgba(255,255,255,0.05)", color: "var(--text-muted)" }}>{s.sector}</span>}
+                      </div>
+                      {s.name && <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{s.name}</p>}
                     </div>
-                    {s.name && <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{s.name}</p>}
+                    <div className="text-right shrink-0">
+                      {s.price != null && <p className="text-xs font-bold mono">${typeof s.price === "number" ? s.price.toFixed(2) : s.price}</p>}
+                      {s.changePct != null && (
+                        <p className="text-[10px] font-semibold mono" style={{ color: signColor(s.changePct) }}>
+                          {s.changePct >= 0 ? "+" : ""}{(typeof s.changePct === "number" ? s.changePct : 0).toFixed(2)}%
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    {s.price != null && <p className="text-xs font-bold mono">${typeof s.price === "number" ? s.price.toFixed(2) : s.price}</p>}
-                    {s.changePct != null && (
-                      <p className="text-[10px] font-semibold mono" style={{ color: signColor(s.changePct) }}>
-                        {s.changePct >= 0 ? "+" : ""}{(typeof s.changePct === "number" ? s.changePct : 0).toFixed(2)}%
-                      </p>
-                    )}
-                  </div>
+                  {selectedSymbol === s.symbol && (
+                    <div className="px-4 py-3" style={{ background: "rgba(124,92,252,0.04)", borderBottom: "1px solid var(--border)" }}>
+                      {briefLoading ? (
+                        <div className="flex items-center gap-2 py-2"><Spinner size={14} /><span className="text-[11px]" style={{ color: "var(--text-muted)" }}>Loading briefing...</span></div>
+                      ) : briefError ? (
+                        <p className="text-[11px] py-1" style={{ color: "var(--red)" }}>{briefError}</p>
+                      ) : briefing ? (
+                        <div className="space-y-2">
+                          <div className="text-[11px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>{briefing.answer}</div>
+                          {Array.isArray(briefing.sources) && briefing.sources.filter((src: any) => src?.uri).length > 0 && (
+                            <div className="flex flex-wrap gap-2">
+                              {briefing.sources.filter((src: any) => src?.uri).slice(0, 4).map((src: any, j: number) => (
+                                <a key={j} href={src.uri} target="_blank" rel="noreferrer" className="text-[10px] underline" style={{ color: "var(--accent-light)" }}>{src.title || "Source"}</a>
+                              ))}
+                            </div>
+                          )}
+                          <p className="text-[9px]" style={{ color: "var(--text-muted)" }}>{briefing.mode === "search" ? "Live Google Search" : briefing.mode === "stored" ? "Stored data" : ""}</p>
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
