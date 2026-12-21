@@ -1,0 +1,175 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { api } from "@/lib/engine";
+import { Spinner, Badge, signColor } from "./ui";
+
+const SECTORS = ["All", "Technology", "Healthcare", "Finance", "Energy", "Consumer", "Industrial", "Real Estate", "Utilities", "Materials", "Telecom"];
+
+function FlowTip({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative inline-block">
+      <button onClick={() => setOpen(!open)} className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold"
+        style={{ background: "var(--accent-glow)", color: "var(--accent-light)" }}>i</button>
+      {open && (
+        <div className="absolute left-0 top-7 z-30 px-3 py-2 rounded-lg text-[11px] leading-relaxed w-64 shadow-lg"
+          style={{ background: "var(--bg-card)", border: "1px solid var(--border)", color: "var(--text-secondary)" }}>{text}</div>
+      )}
+    </div>
+  );
+}
+
+function TimeAgo({ date }: { date: string }) {
+  const ms = Date.now() - new Date(date).getTime();
+  const m = Math.floor(ms / 60000);
+  if (m < 60) return <span>{m}m ago</span>;
+  const h = Math.floor(m / 60);
+  if (h < 24) return <span>{h}h ago</span>;
+  return <span>{Math.floor(h / 24)}d ago</span>;
+}
+
+export default function MarketView() {
+  const [query, setQuery] = useState("");
+  const [sector, setSector] = useState("All");
+  const [stocks, setStocks] = useState<any[]>([]);
+  const [news, setNews] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [newsLoading, setNewsLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
+
+  const loadStocks = useCallback(async (p = 1, append = false) => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ page: String(p), limit: "50" });
+      if (query) params.set("q", query);
+      if (sector !== "All") params.set("sector", sector);
+      const d = await api(`market/browse?${params}`);
+      const list = d?.stocks ?? d?.items ?? (Array.isArray(d) ? d : []);
+      setStocks(append ? (prev) => [...prev, ...list] : list);
+      setHasMore(list.length >= 50);
+    } catch { if (!append) setStocks([]); }
+    setLoading(false);
+  }, [query, sector]);
+
+  const loadNews = useCallback(async () => {
+    setNewsLoading(true);
+    try {
+      const d = await api("market/news?limit=10");
+      setNews(d?.articles ?? d?.items ?? (Array.isArray(d) ? d : []));
+    } catch { setNews([]); }
+    setNewsLoading(false);
+  }, []);
+
+  useEffect(() => { setPage(1); loadStocks(1); }, [loadStocks]);
+  useEffect(() => { loadNews(); }, [loadNews]);
+
+  const loadMore = () => { const np = page + 1; setPage(np); loadStocks(np, true); };
+
+  return (
+    <div className="space-y-4 fade-in">
+      {/* Header */}
+      <div className="flex items-center gap-2">
+        <span className="text-lg font-extrabold">Market</span>
+        <FlowTip text="Browse stocks and news. Interesting picks feed into the optimizer." />
+      </div>
+
+      {/* Search + Filter */}
+      <div className="flex gap-2 flex-wrap">
+        <div className="flex-1 min-w-[200px]">
+          <input type="text" value={query} onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search ticker or name..."
+            className="w-full rounded-lg text-xs px-3 py-2"
+            style={{ background: "rgba(0,0,0,0.3)", border: "1px solid var(--border)", color: "var(--text)" }} />
+        </div>
+        <div className="flex gap-1 overflow-x-auto pb-1 no-scrollbar">
+          {SECTORS.map((s) => (
+            <button key={s} onClick={() => setSector(s)}
+              className="text-[10px] font-semibold px-2.5 py-1.5 rounded-lg whitespace-nowrap transition-all"
+              style={sector === s
+                ? { background: "var(--accent)", color: "#fff" }
+                : { background: "rgba(255,255,255,0.05)", color: "var(--text-muted)" }}>
+              {s}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Stock Grid */}
+      <div className="card overflow-hidden !p-0">
+        {loading && stocks.length === 0 ? (
+          <div className="flex justify-center py-10"><Spinner size={20} /></div>
+        ) : stocks.length === 0 ? (
+          <div className="text-center py-10 text-xs" style={{ color: "var(--text-muted)" }}>No stocks found</div>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
+              {stocks.map((s, i) => (
+                <div key={s.symbol ?? i}
+                  className="flex items-center gap-3 px-4 py-3 transition-colors"
+                  style={{ borderBottom: "1px solid var(--border)", background: "transparent" }}
+                  onMouseEnter={(e) => (e.currentTarget.style.background = "var(--bg-card-hover)")}
+                  onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-bold mono">{s.symbol}</span>
+                      {s.sector && <span className="text-[9px] px-1.5 py-0.5 rounded-full" style={{ background: "rgba(255,255,255,0.05)", color: "var(--text-muted)" }}>{s.sector}</span>}
+                    </div>
+                    {s.name && <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{s.name}</p>}
+                  </div>
+                  <div className="text-right shrink-0">
+                    {s.price != null && <p className="text-xs font-bold mono">${typeof s.price === "number" ? s.price.toFixed(2) : s.price}</p>}
+                    {s.changePct != null && (
+                      <p className="text-[10px] font-semibold mono" style={{ color: signColor(s.changePct) }}>
+                        {s.changePct >= 0 ? "+" : ""}{(typeof s.changePct === "number" ? s.changePct : 0).toFixed(2)}%
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {hasMore && (
+              <button onClick={loadMore} disabled={loading}
+                className="w-full py-3 text-[11px] font-semibold transition-colors"
+                style={{ color: "var(--accent-light)", background: "transparent" }}>
+                {loading ? <Spinner size={12} /> : "Load more"}
+              </button>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* News */}
+      <div>
+        <p className="text-sm font-bold mb-2">Latest News</p>
+        {newsLoading ? (
+          <div className="flex justify-center py-6"><Spinner size={16} /></div>
+        ) : news.length === 0 ? (
+          <div className="card text-center text-xs" style={{ color: "var(--text-muted)" }}>No news available</div>
+        ) : (
+          <div className="space-y-1.5">
+            {news.map((n, i) => (
+              <div key={i} className="card !py-3 !px-4 flex items-start gap-3">
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-semibold leading-snug" style={{ color: "var(--text)" }}>{n.title}</p>
+                  <div className="flex items-center gap-2 mt-1">
+                    {n.source && <span className="text-[9px]" style={{ color: "var(--text-muted)" }}>{n.source}</span>}
+                    {n.publishedAt && <span className="text-[9px]" style={{ color: "var(--text-muted)" }}><TimeAgo date={n.publishedAt} /></span>}
+                  </div>
+                </div>
+                {n.tickers?.length > 0 && (
+                  <div className="flex gap-1 shrink-0 flex-wrap justify-end">
+                    {(n.tickers as string[]).slice(0, 3).map((t: string) => (
+                      <Badge key={t} tone="accent">{t}</Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

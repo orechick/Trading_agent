@@ -7,53 +7,89 @@ import { Spinner, WeightsBars, PALETTE, signColor } from "./ui";
 
 const pct = (x: unknown, d = 1) => (typeof x === "number" && Number.isFinite(x) ? `${(x * 100).toFixed(d)}%` : "—");
 
-export default function PortfolioView() {
+function FlowTip({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative inline-block">
+      <button onClick={() => setOpen(!open)} className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold"
+        style={{ background: "var(--accent-glow)", color: "var(--accent-light)" }}>i</button>
+      {open && (
+        <div className="absolute left-0 top-7 z-30 px-3 py-2 rounded-lg text-[11px] leading-relaxed w-72 shadow-lg"
+          style={{ background: "var(--bg-card)", border: "1px solid var(--border)", color: "var(--text-secondary)" }}>{text}
+          <button onClick={() => setOpen(false)} className="block mt-1 text-[10px]" style={{ color: "var(--accent-light)" }}>Got it</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface Props {
+  selectedTargetId?: number | null;
+  onBacktest?: (stratKey: string, risk: number) => void;
+  onTrack?: () => void;
+}
+
+export default function PortfolioView({ selectedTargetId, onBacktest, onTrack }: Props) {
   const [target, setTarget] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [approving, setApproving] = useState(false);
-  const [optimizing, setOptimizing] = useState(false);
-  const [risk, setRisk] = useState(5);
-  const [showImport, setShowImport] = useState(false);
-  const [importJson, setImportJson] = useState("");
-  const [importErr, setImportErr] = useState("");
-  const [strategies, setStrategies] = useState<any[]>([]);
+  const [showCustom, setShowCustom] = useState(false);
+  const [customWeights, setCustomWeights] = useState<Record<string, string>>({});
+  const [customTicker, setCustomTicker] = useState("");
+  const [customErr, setCustomErr] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      if (selectedTargetId) {
+        const hist = await api("target/history");
+        const found = (hist?.targets ?? []).find((t: any) => t.id === selectedTargetId);
+        if (found) { setTarget(found); setLoading(false); return; }
+      }
       let d = await api("target/active");
       if (!d?.weights) d = await api("target/latest");
-      if (d) { setTarget(d); if (d.riskLevel) setRisk(d.riskLevel); }
-    } catch {}
-    try {
-      const s = await api("strategies");
-      setStrategies(Array.isArray(s) ? s : s?.strategies ?? []);
+      if (d) setTarget(d);
     } catch {}
     setLoading(false);
-  }, []);
+  }, [selectedTargetId]);
 
   useEffect(() => { load(); }, [load]);
 
   const approve = async () => {
     if (!target?.id) return;
     setApproving(true);
-    try { await api(`target/${target.id}/approve`, { method: "POST" }); await load(); } catch {}
+    try {
+      await api(`target/${target.id}/approve`, { method: "POST" });
+      await load();
+      onTrack?.();
+    } catch {}
     setApproving(false);
   };
 
-  const optimize = async () => {
-    setOptimizing(true);
-    try { await api("optimize", { method: "POST", body: { riskLevel: risk } }); await load(); } catch {}
-    setOptimizing(false);
+  const submitCustom = async () => {
+    setCustomErr("");
+    const w: Record<string, number> = {};
+    let total = 0;
+    for (const [k, v] of Object.entries(customWeights)) {
+      const n = parseFloat(v);
+      if (isNaN(n) || n <= 0) continue;
+      w[k] = n / 100;
+      total += n;
+    }
+    if (total < 90 || total > 110) { setCustomErr(`Weights sum to ${total.toFixed(1)}%, need ~100%`); return; }
+    try {
+      const d = await api("optimize", { method: "POST", body: { riskLevel: 5, customWeights: w } });
+      if (d?.target) setTarget(d.target);
+      setShowCustom(false);
+    } catch (e: any) { setCustomErr(e.message ?? "Failed"); }
   };
 
-  const handleImport = async () => {
-    setImportErr("");
-    try {
-      const parsed = JSON.parse(importJson);
-      await api("strategies", { method: "POST", body: parsed });
-      setShowImport(false); setImportJson(""); load();
-    } catch (e: any) { setImportErr(e.message ?? "Invalid JSON"); }
+  const addTicker = () => {
+    const t = customTicker.trim().toUpperCase();
+    if (t && !(t in customWeights)) {
+      setCustomWeights((prev) => ({ ...prev, [t]: "" }));
+      setCustomTicker("");
+    }
   };
 
   if (loading) return <div className="flex justify-center py-20"><Spinner size={24} /></div>;
@@ -63,23 +99,22 @@ export default function PortfolioView() {
   const pie = entries.map(([name, value]) => ({ name, value: Math.round((value as number) * 1000) / 10 }));
   const m = target?.metrics ?? target?.explain?.metrics ?? {};
   const approved = target?.status === "approved" || target?.status === "active";
-  const families = [...new Set(strategies.map((s: any) => s.family))];
+  const stratName = target?.strategy_name ?? target?.strategy ?? target?.strategyKey ?? "—";
 
   return (
     <div className="space-y-4 fade-in">
-      {/* Top action bar */}
       <div className="flex items-center gap-2 flex-wrap">
-        <div className="flex items-center gap-2 mr-auto">
-          <span className="text-lg font-extrabold">Proposed Portfolio</span>
-          {target?.strategy && <span className="text-[10px] px-2 py-0.5 rounded-full" style={{ background: "var(--accent-glow)", color: "var(--accent-light)" }}>{target.strategy}</span>}
+        <span className="text-lg font-extrabold">Portfolio</span>
+        <FlowTip text="Review the selected portfolio from the optimizer. Approve it to start paper tracking, or build your own custom allocation." />
+        {stratName !== "—" && <span className="text-[10px] px-2 py-0.5 rounded-full" style={{ background: "var(--accent-glow)", color: "var(--accent-light)" }}>{stratName}</span>}
+        <div className="ml-auto flex gap-2">
+          <button onClick={() => setShowCustom(!showCustom)} className="btn-outline text-[11px] px-3 py-1">
+            {showCustom ? "Cancel" : "Custom"}
+          </button>
         </div>
-        <button onClick={() => setShowImport(true)} className="btn-outline text-[11px] px-3 py-1">+ Import</button>
-        <button onClick={optimize} disabled={optimizing} className="btn-primary text-[11px] px-3 py-1">
-          {optimizing ? <Spinner size={11} /> : "Optimize"}
-        </button>
       </div>
 
-      {/* Metrics row - compact */}
+      {/* Metrics row */}
       <div className="grid grid-cols-4 gap-2">
         {[
           { l: "CAGR", v: pct(m.cagr), c: signColor(m.cagr) },
@@ -95,69 +130,76 @@ export default function PortfolioView() {
       </div>
 
       {/* Chart + Weights */}
-      <div className="grid md:grid-cols-2 gap-3">
-        <div className="card flex flex-col items-center justify-center !py-5">
-          {pie.length > 0 ? (
-            <ResponsiveContainer width="100%" height={220}>
-              <PieChart>
-                <Pie data={pie} cx="50%" cy="50%" innerRadius={62} outerRadius={96} dataKey="value" paddingAngle={1} stroke="none">
-                  {pie.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}
-                </Pie>
-                <Tooltip contentStyle={{ background: "#14161f", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8, fontSize: 11, color: "#e5e7eb" }}
-                  formatter={(v: number) => `${v.toFixed(1)}%`} />
-              </PieChart>
-            </ResponsiveContainer>
-          ) : <p className="text-xs" style={{ color: "var(--text-muted)" }}>No allocation yet</p>}
-          <p className="text-[9px] mt-1" style={{ color: "var(--text-muted)" }}>{entries.length} assets</p>
-        </div>
-        <div className="card overflow-y-auto" style={{ maxHeight: 320 }}>
-          <WeightsBars weights={w} />
-        </div>
-      </div>
-
-      {/* Risk + Approve */}
-      <div className="card flex items-center gap-4 flex-wrap">
-        <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-          <span className="text-[10px] font-semibold" style={{ color: "var(--text-muted)" }}>Risk</span>
-          <input type="range" min={1} max={10} value={risk} onChange={(e) => setRisk(+e.target.value)}
-            className="flex-1 h-1 rounded-full appearance-none cursor-pointer"
-            style={{ background: `linear-gradient(to right, var(--green), var(--accent), var(--red))` }} />
-          <span className="text-sm font-bold mono w-6 text-center" style={{ color: "var(--accent-light)" }}>{risk}</span>
-        </div>
-        <button onClick={approve} disabled={approving || approved}
-          className="btn-primary px-5 py-2 text-xs whitespace-nowrap disabled:opacity-40"
-          style={approved ? { background: "var(--green)", boxShadow: "none" } : {}}>
-          {approving ? <Spinner size={12} /> : approved ? "Approved" : "Approve"}
-        </button>
-      </div>
-
-      {/* Strategy families - compact chips */}
-      {families.length > 0 && (
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>{strategies.length} strategies:</span>
-          {families.map((f) => (
-            <span key={f as string} className="text-[10px] px-2 py-0.5 rounded-full" style={{ background: "rgba(255,255,255,0.05)", color: "var(--text-secondary)" }}>
-              {(f as string).replace(/_/g, " ")}
-            </span>
-          ))}
+      {!showCustom && (
+        <div className="grid md:grid-cols-2 gap-3">
+          <div className="card flex flex-col items-center justify-center !py-5">
+            {pie.length > 0 ? (
+              <ResponsiveContainer width="100%" height={220}>
+                <PieChart>
+                  <Pie data={pie} cx="50%" cy="50%" innerRadius={62} outerRadius={96} dataKey="value" paddingAngle={1} stroke="none">
+                    {pie.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}
+                  </Pie>
+                  <Tooltip contentStyle={{ background: "#14161f", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8, fontSize: 11, color: "#e5e7eb" }}
+                    formatter={(v: number) => `${v.toFixed(1)}%`} />
+                </PieChart>
+              </ResponsiveContainer>
+            ) : <p className="text-xs" style={{ color: "var(--text-muted)" }}>No allocation yet</p>}
+            <p className="text-[9px] mt-1" style={{ color: "var(--text-muted)" }}>{entries.length} assets</p>
+          </div>
+          <div className="card overflow-y-auto" style={{ maxHeight: 320 }}>
+            <WeightsBars weights={w} />
+          </div>
         </div>
       )}
 
-      {/* Import Modal */}
-      {showImport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}>
-          <div className="card w-full max-w-md" style={{ background: "var(--bg-card)" }}>
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-sm font-bold">Import Strategy</span>
-              <button onClick={() => { setShowImport(false); setImportErr(""); }} className="text-xs" style={{ color: "var(--text-muted)" }}>X</button>
-            </div>
-            <textarea value={importJson} onChange={(e) => setImportJson(e.target.value)}
-              placeholder='{"family":"momentum","label":"My Strategy","params":{}}'
-              rows={5} className="w-full rounded-lg text-xs mono p-3 mb-2"
-              style={{ background: "rgba(0,0,0,0.3)", border: "1px solid var(--border)", color: "var(--text)", resize: "vertical" }} />
-            {importErr && <p className="text-[10px] mb-2" style={{ color: "var(--red)" }}>{importErr}</p>}
-            <button onClick={handleImport} className="btn-primary w-full py-2 text-xs">Import</button>
+      {/* Custom builder */}
+      {showCustom && (
+        <div className="card space-y-3">
+          <p className="text-sm font-bold">Build Custom Portfolio</p>
+          <div className="flex gap-2">
+            <input type="text" value={customTicker} onChange={(e) => setCustomTicker(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && addTicker()}
+              placeholder="Add ticker (e.g. AAPL)" className="flex-1 rounded-lg text-xs px-3 py-2"
+              style={{ background: "rgba(0,0,0,0.3)", border: "1px solid var(--border)", color: "var(--text)" }} />
+            <button onClick={addTicker} className="btn-primary text-xs px-3">Add</button>
           </div>
+          {Object.keys(customWeights).length > 0 && (
+            <div className="space-y-1.5 max-h-[200px] overflow-y-auto">
+              {Object.entries(customWeights).map(([ticker, val]) => (
+                <div key={ticker} className="flex items-center gap-2">
+                  <span className="text-xs mono font-semibold w-16">{ticker}</span>
+                  <input type="number" value={val} onChange={(e) => setCustomWeights((p) => ({ ...p, [ticker]: e.target.value }))}
+                    placeholder="%" min={0} max={100} step={0.5}
+                    className="flex-1 rounded-lg text-xs px-2 py-1.5 mono"
+                    style={{ background: "rgba(0,0,0,0.3)", border: "1px solid var(--border)", color: "var(--text)" }} />
+                  <button onClick={() => setCustomWeights((p) => { const n = { ...p }; delete n[ticker]; return n; })}
+                    className="text-[10px] px-1" style={{ color: "var(--red)" }}>x</button>
+                </div>
+              ))}
+            </div>
+          )}
+          {customErr && <p className="text-[10px]" style={{ color: "var(--red)" }}>{customErr}</p>}
+          <button onClick={submitCustom} disabled={Object.keys(customWeights).length === 0}
+            className="btn-primary w-full py-2 text-xs disabled:opacity-40">Evaluate Custom Portfolio</button>
+        </div>
+      )}
+
+      {/* Actions */}
+      <div className="flex gap-2 flex-wrap">
+        {target?.strategyKey && onBacktest && (
+          <button onClick={() => onBacktest(target.strategyKey, target.riskLevel ?? 5)}
+            className="btn-outline text-[11px] px-4 py-2 flex-1">Backtest This</button>
+        )}
+        <button onClick={approve} disabled={approving || approved}
+          className="btn-primary px-5 py-2 text-xs flex-1 disabled:opacity-40"
+          style={approved ? { background: "var(--green)", boxShadow: "none" } : {}}>
+          {approving ? <Spinner size={12} /> : approved ? "Approved & Tracking" : "Approve & Track"}
+        </button>
+      </div>
+
+      {!target && (
+        <div className="text-center py-10">
+          <p className="text-xs" style={{ color: "var(--text-muted)" }}>Run the optimizer to get portfolio candidates</p>
         </div>
       )}
     </div>

@@ -4,10 +4,31 @@ import { useCallback, useEffect, useState } from "react";
 import { api, pct, num } from "@/lib/engine";
 import { Spinner, EquityChart, signColor, PALETTE, RobustnessBlock, InvestorBlock } from "./ui";
 
-export default function BacktestView() {
+function FlowTip({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative inline-block">
+      <button onClick={() => setOpen(!open)} className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold"
+        style={{ background: "var(--accent-glow)", color: "var(--accent-light)" }}>i</button>
+      {open && (
+        <div className="absolute left-0 top-7 z-30 px-3 py-2 rounded-lg text-[11px] leading-relaxed w-72 shadow-lg"
+          style={{ background: "var(--bg-card)", border: "1px solid var(--border)", color: "var(--text-secondary)" }}>{text}
+          <button onClick={() => setOpen(false)} className="block mt-1 text-[10px]" style={{ color: "var(--accent-light)" }}>Got it</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface Props {
+  initialStrategy?: string;
+  initialRisk?: number;
+}
+
+export default function BacktestView({ initialStrategy, initialRisk }: Props) {
   const [strategies, setStrategies] = useState<any[]>([]);
-  const [stratKey, setStratKey] = useState("");
-  const [risk, setRisk] = useState(5);
+  const [stratKey, setStratKey] = useState(initialStrategy ?? "");
+  const [risk, setRisk] = useState(initialRisk ?? 5);
   const [period, setPeriod] = useState(3);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
@@ -20,6 +41,11 @@ export default function BacktestView() {
       if (list.length && !stratKey) setStratKey(list[0]?.key ?? list[0]?.family ?? "");
     }).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (initialStrategy) { setStratKey(initialStrategy); }
+    if (initialRisk) { setRisk(initialRisk); }
+  }, [initialStrategy, initialRisk]);
 
   const run = useCallback(async () => {
     if (!stratKey) return;
@@ -36,6 +62,11 @@ export default function BacktestView() {
     setLoading(false);
   }, [stratKey, risk, period]);
 
+  // Auto-run if passed initial strategy
+  useEffect(() => {
+    if (initialStrategy && stratKey) run();
+  }, [initialStrategy]);
+
   const m = result?.metrics ?? result?.result?.metrics ?? {};
   const eq = result?.equityCurve ?? result?.equity ?? result?.result?.equityCurve;
   const bmEq = result?.benchmarkCurve ?? result?.result?.benchmarkCurve;
@@ -47,6 +78,11 @@ export default function BacktestView() {
 
   return (
     <div className="space-y-4 fade-in">
+      <div className="flex items-center gap-2">
+        <span className="text-lg font-extrabold">Backtest</span>
+        <FlowTip text="Test how a strategy would have performed historically. Pick a strategy, period and risk level, then run." />
+      </div>
+
       {/* Controls */}
       <div className="card">
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">

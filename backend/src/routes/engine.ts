@@ -246,6 +246,80 @@ engine.get("/api/cycle/status", h(async (_req, res) => {
   res.json({ running: cycleRunning(), runs: await q(`SELECT id, status, params->>'trigger' AS trigger, started_at, finished_at, summary FROM runs WHERE kind = 'cycle' ORDER BY id DESC LIMIT 10`) });
 }));
 
+// ---------- market browse + news ----------
+engine.get("/api/market/browse", h(async (req, res) => {
+  const page = clampInt(req.query.page, 1, 1000, 1);
+  const limit = clampInt(req.query.limit, 1, 100, 50);
+  const offset = (page - 1) * limit;
+  const qStr = typeof req.query.q === "string" ? req.query.q.trim().toUpperCase() : "";
+  const sector = typeof req.query.sector === "string" ? req.query.sector : "";
+
+  const assets = await listAssets(false);
+  let filtered = assets;
+  if (qStr) filtered = filtered.filter((a) => a.symbol.includes(qStr) || (a.name ?? "").toUpperCase().includes(qStr));
+  if (sector) filtered = filtered.filter((a) => (a.sector ?? a.asset_class ?? "").toLowerCase() === sector.toLowerCase());
+
+  const paged = filtered.slice(offset, offset + limit);
+  // Try to get latest prices for the page
+  const symbols = paged.map((a) => a.symbol);
+  const prices = symbols.length ? await q<any>(`SELECT DISTINCT ON (symbol) symbol, close, source, date FROM prices WHERE symbol = ANY($1) ORDER BY symbol, date DESC`, [symbols]) : [];
+  const priceMap = Object.fromEntries(prices.map((p) => [p.symbol, p]));
+
+  res.json({
+    stocks: paged.map((a) => ({
+      symbol: a.symbol, name: a.name, sector: a.sector ?? a.asset_class, market: a.market, kind: a.kind,
+      price: priceMap[a.symbol]?.close ?? null, changePct: null, // changePct requires 2 days; skip for speed
+    })),
+    total: filtered.length, page, hasMore: offset + limit < filtered.length,
+  });
+}));
+
+engine.get("/api/market/news", h(async (req, res) => {
+  const limit = clampInt(req.query.limit, 1, 30, 10);
+  // Pull from signals table (news-type signals) or reports
+  const articles = await q<any>(
+    `SELECT symbol AS ticker, title, url, source, score AS sentiment, published AS "publishedAt"
+     FROM signals WHERE title IS NOT NULL AND published > now() - interval '7 days'
+     ORDER BY published DESC LIMIT $1`, [limit]
+  );
+  // Group tickers per article title
+  const byTitle = new Map<string, any>();
+  for (const a of articles) {
+    if (!byTitle.has(a.title)) byTitle.set(a.title, { ...a, tickers: [a.ticker].filter(Boolean) });
+    else byTitle.get(a.title)!.tickers.push(a.ticker);
+  }
+  res.json({ articles: [...byTitle.values()].slice(0, limit) });
+}));
+
+// ---------- calibration compare (daily auto-calibration) ----------
+engine.get("/api/calibration/compare", h(async (req, res) => {
+  // Current active portfolio vs latest optimal proposal
+  const [active, latest] = await Promise.all([
+    describeTarget(`WHERE status = 'active' ORDER BY id DESC LIMIT 1`),
+    describeTarget(`ORDER BY id DESC LIMIT 1`),
+  ]);
+  if (!active && !latest) return res.json({ empty: true });
+  const activeW = active?.weights ?? {};
+  const latestW = latest?.weights ?? {};
+  const allSymbols = [...new Set([...Object.keys(activeW), ...Object.keys(latestW)])];
+  const delta = allSymbols.map((s) => ({
+    symbol: s,
+    current: activeW[s] ?? 0,
+    optimal: latestW[s] ?? 0,
+    diff: (latestW[s] ?? 0) - (activeW[s] ?? 0),
+  })).filter((d) => Math.abs(d.diff) > 0.005).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
+
+  res.json({
+    activeId: active?.id, latestId: latest?.id,
+    activeStrategy: active?.explain?.strategy?.name ?? active?.strategyKey,
+    latestStrategy: latest?.explain?.strategy?.name ?? latest?.strategyKey,
+    activeMetrics: active?.metrics ?? {},
+    latestMetrics: latest?.metrics ?? {},
+    delta, rebalanceNeeded: delta.length > 0,
+    lastCalibration: latest?.createdAt ?? null,
+  });
+}));
+
 // ---------- research console ----------
 /** Read-only SQL over the research database: one SELECT/WITH statement, read-only transaction, 8s timeout, 500 rows. */
 engine.post("/api/sql", h(async (req, res) => {
