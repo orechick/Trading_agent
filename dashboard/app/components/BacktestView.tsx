@@ -1,159 +1,128 @@
 "use client";
 
-import { useCallback, useState } from "react";
-import { api } from "@/lib/engine";
-import { Spinner, Badge, EquityChart, signColor, PALETTE } from "./ui";
-
-const PERIODS: { label: string; years: number }[] = [
-  { label: "1Y", years: 1 }, { label: "3Y", years: 3 }, { label: "5Y", years: 5 },
-  { label: "10Y", years: 10 }, { label: "Max", years: 20 },
-];
-
-function fmt(x: unknown, d = 1): string {
-  return typeof x === "number" && Number.isFinite(x) ? `${(x * 100).toFixed(d)}%` : "—";
-}
+import { useCallback, useEffect, useState } from "react";
+import { api, pct, num } from "@/lib/engine";
+import { Spinner, EquityChart, signColor, PALETTE, RobustnessBlock, InvestorBlock } from "./ui";
 
 export default function BacktestView() {
-  const [period, setPeriod] = useState(5);
+  const [strategies, setStrategies] = useState<any[]>([]);
+  const [stratKey, setStratKey] = useState("");
   const [risk, setRisk] = useState(5);
+  const [period, setPeriod] = useState(3);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
-  const [error, setError] = useState("");
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    api("strategies").then((d) => {
+      const list = Array.isArray(d) ? d : d?.strategies ?? [];
+      setStrategies(list);
+      if (list.length && !stratKey) setStratKey(list[0]?.key ?? list[0]?.family ?? "");
+    }).catch(() => {});
+  }, []);
 
   const run = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    setResult(null);
+    if (!stratKey) return;
+    setLoading(true); setErr(""); setResult(null);
     try {
       const end = new Date().toISOString().slice(0, 10);
       const start = new Date(Date.now() - period * 365.25 * 86400000).toISOString().slice(0, 10);
       const data = await api("backtest/run", {
         method: "POST",
-        body: { start, end, riskLevel: risk },
+        body: { strategyKey: stratKey, riskLevel: risk, start, end, horizonDays: Math.round(period * 365) },
       });
       setResult(data);
-    } catch (e: any) {
-      setError(e.message ?? "Backtest failed");
-    }
+    } catch (e: any) { setErr(e.message ?? "Backtest failed"); }
     setLoading(false);
-  }, [period, risk]);
+  }, [stratKey, risk, period]);
 
-  const m = result?.metrics ?? result?.result?.metrics;
-  const eq = result?.equityCurve ?? result?.result?.equityCurve;
+  const m = result?.metrics ?? result?.result?.metrics ?? {};
+  const eq = result?.equityCurve ?? result?.equity ?? result?.result?.equityCurve;
   const bmEq = result?.benchmarkCurve ?? result?.result?.benchmarkCurve;
-
-  const series = [];
-  if (eq?.length) series.push({ name: "Portfolio", color: PALETTE[0], points: eq });
+  const series: any[] = [];
+  if (eq?.length) series.push({ name: stratKey || "Portfolio", color: PALETTE[0], points: eq.map((p: any) => ({ date: p.date ?? p.d, value: p.value ?? p.v ?? p.equity })) });
   if (bmEq?.length) series.push({ name: "Benchmark", color: "#64748b", points: bmEq });
 
+  const PERIODS = [{ label: "1Y", y: 1 }, { label: "3Y", y: 3 }, { label: "5Y", y: 5 }, { label: "10Y", y: 10 }];
+
   return (
-    <div className="space-y-5 fade-in">
+    <div className="space-y-4 fade-in">
       {/* Controls */}
       <div className="card">
-        <div className="flex items-center gap-4 flex-wrap">
-          {/* Period selector */}
-          <div className="flex items-center gap-1 p-0.5 rounded-lg" style={{ background: "rgba(255,255,255,0.04)" }}>
-            {PERIODS.map((p) => (
-              <button key={p.label} onClick={() => setPeriod(p.years)}
-                className="px-3 py-1 rounded-md text-xs font-semibold transition-all"
-                style={period === p.years
-                  ? { background: "var(--accent)", color: "#fff" }
-                  : { color: "var(--text-muted)" }}>
-                {p.label}
-              </button>
-            ))}
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+          <div className="sm:col-span-2">
+            <label className="text-[9px] uppercase tracking-wider block mb-1" style={{ color: "var(--text-muted)" }}>Strategy</label>
+            <select value={stratKey} onChange={(e) => setStratKey(e.target.value)}
+              className="w-full rounded-lg text-xs px-3 py-2 mono"
+              style={{ background: "rgba(0,0,0,0.3)", border: "1px solid var(--border)", color: "var(--text)" }}>
+              {strategies.map((s, i) => (
+                <option key={s.key ?? s.family ?? i} value={s.key ?? s.family}>{s.label ?? s.key ?? s.family}</option>
+              ))}
+            </select>
           </div>
-
-          {/* Risk slider */}
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-semibold" style={{ color: "var(--text-muted)" }}>Risk</span>
-            <input type="range" min={1} max={10} value={risk} onChange={(e) => setRisk(+e.target.value)}
-              className="w-20 accent-purple-500" />
-            <span className="text-xs mono font-bold" style={{ color: "var(--accent-light)" }}>{risk}</span>
+          <div>
+            <label className="text-[9px] uppercase tracking-wider block mb-1" style={{ color: "var(--text-muted)" }}>Period</label>
+            <div className="flex gap-1">
+              {PERIODS.map((p) => (
+                <button key={p.label} onClick={() => setPeriod(p.y)}
+                  className="flex-1 text-[10px] font-semibold py-1.5 rounded-md transition-all"
+                  style={period === p.y ? { background: "var(--accent)", color: "#fff" } : { background: "rgba(255,255,255,0.05)", color: "var(--text-muted)" }}>
+                  {p.label}
+                </button>
+              ))}
+            </div>
           </div>
-
-          <button onClick={run} disabled={loading} className="btn-primary text-xs px-5 py-2 ml-auto">
-            {loading ? <><Spinner size={12} /> Running...</> : "Run Backtest"}
-          </button>
+          <div>
+            <button onClick={run} disabled={loading || !stratKey} className="btn-primary w-full py-2 text-xs">
+              {loading ? <Spinner size={12} /> : "Run"}
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 mt-3">
+          <span className="text-[9px] font-semibold" style={{ color: "var(--text-muted)" }}>Risk</span>
+          <input type="range" min={1} max={10} value={risk} onChange={(e) => setRisk(+e.target.value)}
+            className="flex-1 h-1 rounded-full appearance-none cursor-pointer"
+            style={{ background: `linear-gradient(to right, var(--green), var(--accent), var(--red))` }} />
+          <span className="text-sm font-bold mono w-6 text-center" style={{ color: "var(--accent-light)" }}>{risk}</span>
         </div>
       </div>
 
-      {error && (
-        <div className="card" style={{ borderColor: "rgba(239,68,68,0.3)" }}>
-          <p className="text-xs" style={{ color: "var(--red)" }}>{error}</p>
-        </div>
-      )}
+      {err && <div className="text-xs px-4 py-2 rounded-lg" style={{ background: "rgba(239,68,68,0.08)", color: "var(--red)" }}>{err}</div>}
 
-      {/* Results */}
-      {m && (
+      {m && Object.keys(m).length > 0 && (
         <>
-          {/* Metric cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {[
-              { label: "CAGR", value: fmt(m.cagr), color: signColor(m.cagr) },
-              { label: "Sharpe", value: typeof m.sharpe === "number" ? m.sharpe.toFixed(2) : "—", color: "var(--accent-light)" },
-              { label: "Volatility", value: fmt(m.vol ?? m.volatility), color: "var(--yellow)" },
-              { label: "Max DD", value: fmt(m.maxDrawdown ?? m.maxDD), color: "var(--red)" },
+              { l: "CAGR", v: pct(m.cagr), c: signColor(m.cagr) },
+              { l: "Sharpe", v: num(m.sharpe), c: "var(--accent-light)" },
+              { l: "Volatility", v: pct(m.vol ?? m.volatility), c: "var(--yellow)" },
+              { l: "Max DD", v: pct(m.maxDrawdown ?? m.maxDD), c: "var(--red)" },
+              { l: "Win Rate", v: pct(m.winRate), c: "var(--green)" },
             ].map((s) => (
-              <div key={s.label} className="card text-center">
-                <p className="text-[10px] font-semibold mb-1" style={{ color: "var(--text-muted)" }}>{s.label}</p>
-                <p className="text-xl font-extrabold mono" style={{ color: s.color }}>{s.value}</p>
+              <div key={s.l} className="card text-center !py-3">
+                <p className="text-[9px] uppercase tracking-wider mb-0.5" style={{ color: "var(--text-muted)" }}>{s.l}</p>
+                <p className="text-lg font-extrabold mono" style={{ color: s.c }}>{s.v}</p>
               </div>
             ))}
           </div>
 
-          {/* Equity curve */}
           {series.length > 0 && (
             <div className="card">
-              <div className="flex items-center gap-2 mb-3">
-                <span className="text-xs font-bold">Equity Curve</span>
-                <Badge tone="neutral">rebased to 100</Badge>
-              </div>
-              <EquityChart series={series} height={300} />
+              <EquityChart series={series} height={280} />
             </div>
           )}
 
-          {/* Extra metrics */}
-          {(m.calmarRatio || m.sortinoRatio || m.winRate) && (
-            <div className="card">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                {m.calmarRatio != null && (
-                  <div>
-                    <p className="text-[10px] font-semibold" style={{ color: "var(--text-muted)" }}>Calmar</p>
-                    <p className="text-sm font-bold mono">{m.calmarRatio.toFixed(2)}</p>
-                  </div>
-                )}
-                {m.sortinoRatio != null && (
-                  <div>
-                    <p className="text-[10px] font-semibold" style={{ color: "var(--text-muted)" }}>Sortino</p>
-                    <p className="text-sm font-bold mono">{m.sortinoRatio.toFixed(2)}</p>
-                  </div>
-                )}
-                {m.winRate != null && (
-                  <div>
-                    <p className="text-[10px] font-semibold" style={{ color: "var(--text-muted)" }}>Win Rate</p>
-                    <p className="text-sm font-bold mono">{fmt(m.winRate, 0)}</p>
-                  </div>
-                )}
-                {m.trades != null && (
-                  <div>
-                    <p className="text-[10px] font-semibold" style={{ color: "var(--text-muted)" }}>Trades</p>
-                    <p className="text-sm font-bold mono">{m.trades}</p>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
+          {result?.robustness && <RobustnessBlock r={result.robustness} method={result.method} />}
+          {result?.investorView && <InvestorBlock v={result.investorView} preTaxCagr={m.cagr} />}
         </>
       )}
 
-      {/* Empty state */}
-      {!result && !loading && !error && (
-        <div className="card flex flex-col items-center justify-center py-16 text-center">
-          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" strokeWidth="1.2" strokeLinecap="round" opacity="0.4">
+      {!result && !loading && !err && (
+        <div className="text-center py-16">
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" strokeWidth="1.2" strokeLinecap="round" opacity="0.3">
             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
           </svg>
-          <p className="text-xs mt-4" style={{ color: "var(--text-muted)" }}>Select period and risk level, then run backtest</p>
+          <p className="text-xs mt-3" style={{ color: "var(--text-muted)" }}>Select a strategy and period, then hit Run</p>
         </div>
       )}
     </div>
