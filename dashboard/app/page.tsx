@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { api } from "@/lib/engine";
 import dynamic from "next/dynamic";
 
@@ -17,7 +17,7 @@ const TrackView = dynamic(() => import("./components/TrackView"), { ssr: false, 
 
 type Tab = "portfolio" | "strategies" | "backtest" | "track";
 
-const TABS: { id: Tab; label: string; icon: JSX.Element }[] = [
+const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   {
     id: "portfolio", label: "Portfolio",
     icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v9h-9"/></svg>,
