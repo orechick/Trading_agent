@@ -49,7 +49,7 @@ export default function StrategiesView() {
     setImportErr("");
     try {
       const parsed = JSON.parse(importJson);
-      await api("strategies", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(parsed) });
+      await api("strategies", { method: "POST", body: parsed });
       setShowImport(false);
       setImportJson("");
       load();

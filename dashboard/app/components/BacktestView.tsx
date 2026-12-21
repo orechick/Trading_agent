@@ -29,8 +29,7 @@ export default function BacktestView() {
       const start = new Date(Date.now() - period * 365.25 * 86400000).toISOString().slice(0, 10);
       const data = await api("backtest/run", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ start, end, riskLevel: risk }),
+        body: { start, end, riskLevel: risk },
       });
       setResult(data);
     } catch (e: any) {
