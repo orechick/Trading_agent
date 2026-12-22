@@ -56,13 +56,12 @@ export function lastScheduledRun(now = new Date()): Date {
   return d;
 }
 
-export function startCronJobs() {
-  // full learning cycle once a day after the US close; price refresh through the trading day (UTC)
-  cron.schedule("30 22 * * 1-5", runDailyCycle, { timezone: "UTC" });
-  cron.schedule("5 8-21/2 * * 0-5", runIntraday, { timezone: "UTC" });
-  // A deploy or crash can cut the nightly run short. On start-up, close what was left open and catch up if the
-  // last finished run is older than the last one that should have happened.
-  if (dbReady()) setTimeout(async () => {
+/**
+ * A deploy or crash can cut the nightly run short. On start-up, close what was left open and catch up if the
+ * last finished run is older than the last one that should have happened.
+ */
+export function catchUp() {
+  setTimeout(async () => {
     try {
       const { q, q1 } = await import("./db.js");
       await q(`UPDATE runs SET status = 'interrupted', finished_at = now() WHERE status = 'running'`);
@@ -70,6 +69,13 @@ export function startCronJobs() {
       if (!last?.at || Date.parse(last.at) < lastScheduledRun().getTime()) { console.log("[boot] the last daily run is missing, catching up"); await runDailyCycle(); }
     } catch (err) { console.error("[boot] first cycle failed:", err); }
   }, 5000);
+}
+
+export function startCronJobs() {
+  // full learning cycle once a day after the US close; price refresh through the trading day (UTC)
+  cron.schedule("30 22 * * 1-5", runDailyCycle, { timezone: "UTC" });
+  cron.schedule("5 8-21/2 * * 0-5", runIntraday, { timezone: "UTC" });
+  if (dbReady()) catchUp();
 
   cron.schedule("*/15 * * * *", runIndicatorCheck);
   cron.schedule("0 * * * *", runNewsFetch);

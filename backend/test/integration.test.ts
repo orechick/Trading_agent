@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || "postgres://trader:trader@localhost/trading_test";
 delete process.env.ANTHROPIC_API_KEY; delete process.env.GOOGLE_AI_API_KEY;
 
-import { closeDb, getPool, migrate, q, q1 } from "../src/db.js";
+import { closeDb, getPool, migrate, prune, q, q1 } from "../src/db.js";
 import { setProviders } from "../src/data/providers.js";
 import { seedUniverse, listAssets } from "../src/data/universe.js";
 import { dataHealth, liveQuote, loadMatrix, refreshPrices, addDays, today } from "../src/data/prices.js";
@@ -247,5 +247,33 @@ describe("portfolio book on the database", () => {
   it("tests only the chosen method when one is picked", async () => {
     const r = await runScenarios({ start: addDays(today(), -365 * 5), only: (s) => s.family === "schur_hrp", riskLevels: [5], persist: false });
     expect(r.levels[0].best.family).toBe("schur_hrp"); expect(r.strategiesTested).toBe(3); expect(Object.keys(r.levels[0].weights).length).toBeGreaterThan(2);
+  });
+});
+
+describe("database housekeeping", () => {
+  it("keeps only the three latest sweeps", async () => {
+    for (let i = 0; i < 4; i++) {
+      const r = await q1<{ id: number }>(`INSERT INTO runs (kind, status) VALUES ('scenarios', 'done') RETURNING id`);
+      await q(`INSERT INTO backtests (run_id, strategy_key, risk_level, period_start, period_end, segment, metrics) VALUES ($1, 'x', 1, '2020-01-01', '2021-01-01', 'full', '{}')`, [r!.id]);
+    }
+    await prune();
+    expect((await q1<{ n: number }>(`SELECT count(DISTINCT run_id)::int AS n FROM backtests`))!.n).toBe(3);
+  });
+
+  it("starts fresh once per marker and leaves another app's data alone", async () => {
+    await q(`CREATE SCHEMA IF NOT EXISTS hub`); await q(`CREATE TABLE IF NOT EXISTS hub.keep (v INT)`); await q(`TRUNCATE hub.keep`); await q(`INSERT INTO hub.keep VALUES (7)`);
+    await q(`CREATE TABLE public.not_ours (v INT)`);
+    // the layout production still has: one row per day
+    await q(`DROP VIEW prices`); await q(`CREATE TABLE prices (symbol TEXT, date DATE, close NUMERIC, source TEXT, PRIMARY KEY (symbol, date))`); await q(`INSERT INTO prices VALUES ('OLD', '2024-01-02', 1, 't')`);
+    process.env.RESET_TRADING_DATA = "a";
+    try {
+      expect(await migrate()).toBe(true);
+      expect((await q1<{ n: number }>(`SELECT (SELECT count(*) FROM portfolio_targets)::int + (SELECT count(*) FROM price_blocks)::int + (SELECT count(*) FROM runs)::int AS n`))!.n).toBe(0);
+      expect((await q1<{ v: number }>(`SELECT v FROM hub.keep`))!.v).toBe(7);
+      await q(`SELECT * FROM public.not_ours`);
+      await q(`INSERT INTO runs (kind) VALUES ('cycle')`);
+      expect(await migrate()).toBe(true);
+      expect((await q1<{ n: number }>(`SELECT count(*)::int AS n FROM runs`))!.n).toBe(1);
+    } finally { delete process.env.RESET_TRADING_DATA; await q(`DROP SCHEMA hub CASCADE`); }
   });
 });

@@ -9,7 +9,7 @@ import { authStatus, tickle, getAccounts, getPositions, getLedger, confirmOrderR
 import { fetchAllResearch, fetchResearchByCategory, searchResearch } from "./services/research.js";
 import { analyzeWithClaude, analyzeWithGemini, analyzeWithComposioGemini, analyzeAuto, generateMarketInsight, getAnalysisHistory } from "./services/llm.js";
 import { queryGoogleFinance, getTickerInsight } from "./services/google-finance.js";
-import { startCronJobs, getLastIndicatorRun } from "./cron.js";
+import { catchUp, startCronJobs, getLastIndicatorRun } from "./cron.js";
 import { engine } from "./routes/engine.js";
 import { authEnabled, rateLimit, requireApiToken } from "./auth.js";
 import { dbConfigured, dbError, dbReady, migrate } from "./db.js";
@@ -336,8 +336,15 @@ app.get("/api/google-finance/ticker/:symbol", async (req, res) => {
 });
 
 async function boot() {
-  if (await migrate()) { await seedUniverse(); console.log("[db] schema ready, universe seeded"); }
-  else console.warn(`[db] not available: ${dbConfigured() ? dbError() : "DATABASE_URL not set"} — engine routes will return 503`);
+  const up = async () => { if (!(await migrate())) return false; await seedUniverse(); console.log("[db] schema ready, universe seeded"); return true; };
+  if (!(await up())) {
+    console.warn(`[db] not available: ${dbConfigured() ? dbError() : "DATABASE_URL not set"} — engine routes will return 503`);
+    // The database can come up after this service; keep trying instead of needing a redeploy.
+    if (dbConfigured()) {
+      const retry = () => setTimeout(async () => { if (await up().catch(() => false)) catchUp(); else retry(); }, 20000);
+      retry();
+    }
+  }
   startCronJobs();
 }
 boot();

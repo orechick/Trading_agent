@@ -282,6 +282,36 @@ async function limitWal(): Promise<void> {
   } catch (e) { console.warn("[db] WAL limit not set:", e instanceof Error ? e.message : e); }
 }
 
+/**
+ * One-off fresh start: when RESET_TRADING_DATA holds a value not seen before, drop this app's own tables and begin
+ * empty. Tables are named from the schema above, because the database is shared with another app.
+ */
+async function resetOnce(): Promise<void> {
+  const marker = process.env.RESET_TRADING_DATA;
+  if (!marker) return;
+  const pool = getPool();
+  if ((await pool.query("SELECT to_regclass('public.settings') AS t")).rows[0].t) {
+    const { rows } = await pool.query("SELECT 1 FROM public.settings WHERE key = 'reset_marker' AND value = $1::jsonb", [JSON.stringify(marker)]);
+    if (rows.length) return;
+  }
+  const tables = [...SCHEMA.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((m) => `public.${m[1]}`);
+  const kind = (await pool.query("SELECT relkind FROM pg_class WHERE oid = to_regclass('public.prices')")).rows[0]?.relkind;
+  if (kind === "v") await pool.query("DROP VIEW public.prices");
+  if (kind === "r") tables.push("public.prices");
+  await pool.query(`DROP TABLE IF EXISTS ${tables.join(", ")}`);
+  await pool.query(SCHEMA);
+  await setSetting("reset_marker", marker);
+  console.log(`[db] fresh start: ${tables.length} trading tables recreated empty`);
+}
+
+/** Drop what nothing reads any more, so a small volume never fills up: a sweep alone writes 2 MB of results a day. */
+export async function prune(): Promise<void> {
+  await q(`DELETE FROM backtests WHERE run_id NOT IN (SELECT id FROM runs WHERE kind = 'scenarios' AND status = 'done' ORDER BY id DESC LIMIT 3)
+           AND run_id NOT IN (SELECT id FROM runs WHERE status = 'running')`);
+  await q(`DELETE FROM price_fetch_log WHERE ts < now() - interval '14 days'`);
+  await q(`DELETE FROM signals WHERE published < now() - interval '180 days'`);
+}
+
 export async function migrate(): Promise<boolean> {
   if (!dbConfigured()) {
     lastError = "DATABASE_URL is not set";
@@ -289,6 +319,7 @@ export async function migrate(): Promise<boolean> {
   }
   try {
     await limitWal();
+    await resetOnce();
     await getPool().query(SCHEMA);
     ready = true;
     lastError = null;

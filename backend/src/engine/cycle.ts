@@ -5,7 +5,7 @@
  *   → paper portfolio follows the proposal → forecasts recorded for the next evaluation.
  * Nothing here places a real order; approving a proposal only marks it as the active target.
  */
-import { q, q1, getSetting, setSetting } from "../db.js";
+import { q, q1, getSetting, setSetting, prune } from "../db.js";
 import { addDays, lastExpectedSession, latestUsdPrices, loadMatrix, refreshPrices, refreshQueue, today } from "../data/prices.js";
 import { sectorOf } from "../data/universe.js";
 import { applyTilt, collectSignals, currentViews } from "./signals.js";
@@ -124,6 +124,7 @@ async function cycle(opts: CycleOptions) {
     steps.book = { saved: proposal.targetId, archived };
 
     try { const rep = await generateReport("daily"); steps.report = { id: rep.id }; } catch (e) { steps.report = { error: String(e) }; }
+    await prune().catch((e) => console.warn("[db] prune failed:", e));
     await q(`UPDATE runs SET status = 'done', summary = $2, finished_at = now() WHERE id = $1`, [run!.id, JSON.stringify(steps)]);
     return { ok: true, runId: run!.id, steps };
   } catch (e) {
