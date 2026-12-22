@@ -23,6 +23,7 @@ try {
   await db.query("DELETE FROM hub.business_rules");
   await db.query("DELETE FROM hub.settings");
   await db.query("DELETE FROM hub.sync_log");
+  await db.query("DELETE FROM hub.snapshots");
   const byTable = new Map(head.tables.map((t) => [t, []]));
   for (const { table, row } of lines.slice(1, -1)) byTable.get(table).push(row);
   // Tables that others refer to go first.

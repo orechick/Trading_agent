@@ -91,3 +91,77 @@ export async function applyIncomeRule(): Promise<void> {
        AND NOT EXISTS (SELECT 1 FROM documents x WHERE x.transaction_id = h.grp)`,
   );
 }
+
+// ---------- what each income is ----------
+export const INCOME_KINDS = {
+  salary: "משכורת",
+  bonus: "בונוס",
+  rsu: "מכירת RSU",
+  client: "לקוחות איילת",
+  allowance: "קצבה / ביטוח לאומי",
+  savings: "משיכה מחיסכון",
+  refund: "החזר / זיכוי",
+  other: "אחר",
+} as const;
+export type IncomeKind = keyof typeof INCOME_KINDS;
+
+/** Intuitive Surgical pays through its payroll company, which the bank shows as "טי אם אף שרותי ניהו". */
+const EMPLOYER = /^(טי אם אף|TMF|אינטואיטיב|INTUITIVE)/i;
+const RSU_MIN = 30_000;
+
+export interface IncomeRow { id: string; date: string; name: string; amount: number; category: string; card: boolean; excluded: boolean; business: boolean }
+
+const middle = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] ?? 0;
+
+/**
+ * Employer pay: of everything paid on one day, the part closest to a usual salary is the salary and the rest is bonus.
+ * (RiseUp may cut one bonus into many rows.) A large bank credit RiseUp keeps out of the cashflow is a share sale.
+ */
+export function classifyKinds(rows: IncomeRow[]): Map<string, IncomeKind> {
+  const out = new Map<string, IncomeKind>();
+  const employer = rows.filter((r) => EMPLOYER.test(r.name));
+  const typical = middle(employer.map((r) => r.amount).filter((a) => a >= 10_000));
+  const days = new Map<string, IncomeRow[]>();
+  for (const r of employer) days.set(r.date, [...(days.get(r.date) ?? []), r]);
+  for (const pay of days.values()) {
+    const salary = pay.reduce((a, b) => (Math.abs(b.amount - typical) < Math.abs(a.amount - typical) ? b : a));
+    for (const r of pay) out.set(r.id, r === salary && r.amount <= typical * 1.35 ? "salary" : "bonus");
+  }
+  for (const r of rows) {
+    if (out.has(r.id)) continue;
+    if (/מע"מ|מס הכנסה/.test(r.name)) out.set(r.id, "refund");
+    else if (r.business) out.set(r.id, "client");
+    else if (HAPOALIM.test(r.name) && r.excluded && r.amount >= RSU_MIN) out.set(r.id, "rsu");
+    else if (/גמל|פנסי|השתלמות/.test(r.name)) out.set(r.id, "savings");
+    else if (/ביטוח לאומי|קיצבת|קצבת/.test(r.name)) out.set(r.id, "allowance");
+    else if (r.card || /החזר|זיכוי ביטוח|ביטוח/.test(r.name) || r.category === "זיכויים") out.set(r.id, "refund");
+    else out.set(r.id, "other");
+  }
+  return out;
+}
+
+/** Stores the kinds found above and counts client fees RiseUp left out. What the user set by hand always wins. */
+export async function applyIncomeKinds(): Promise<void> {
+  const rows = await q<Omit<IncomeRow, "amount"> & { amount: string }>(
+    `SELECT t.transaction_id AS id, to_char(t.tx_date, 'YYYY-MM-DD') AS date, t.business_name AS name, t.amount, t.category,
+        coalesce(t.source_type = 'creditCard', false) AS card, t.is_excluded AS excluded, coalesce(m.is_business, false) AS business
+     FROM transactions t LEFT JOIN tx_meta m USING (transaction_id) WHERE t.is_income`,
+  );
+  const kinds = classifyKinds(rows.map((r) => ({ ...r, amount: Number(r.amount) })));
+  await q(
+    `INSERT INTO tx_meta (transaction_id, income_kind, income_kind_source)
+     SELECT id, kind, 'auto' FROM jsonb_to_recordset($1::jsonb) AS r(id text, kind text)
+     ON CONFLICT (transaction_id) DO UPDATE SET income_kind = EXCLUDED.income_kind, income_kind_source = 'auto'
+       WHERE tx_meta.income_kind_source IS DISTINCT FROM 'manual' AND tx_meta.income_kind IS DISTINCT FROM EXCLUDED.income_kind`,
+    [JSON.stringify([...kinds].map(([id, kind]) => ({ id, kind })))],
+  );
+  // The fee itself is household income even when RiseUp was told to skip it; its VAT part belongs to the state.
+  await q(
+    `UPDATE tx_meta m SET excluded_override = CASE WHEN x.hit THEN false END, override_source = CASE WHEN x.hit THEN 'client' END
+     FROM (SELECT t.transaction_id, (m2.business_source = 'vat_split' AND m2.is_business AND t.is_excluded
+             AND m2.business_group IS DISTINCT FROM t.transaction_id) IS TRUE AS hit
+           FROM transactions t JOIN tx_meta m2 USING (transaction_id) WHERE t.is_income) x
+     WHERE m.transaction_id = x.transaction_id AND m.override_source IS DISTINCT FROM 'manual'
+       AND x.hit <> (m.excluded_override IS NOT NULL)`,
+  );
+}

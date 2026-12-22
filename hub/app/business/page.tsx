@@ -4,8 +4,9 @@ import { currentMonth, dateLabel, ils, monthLabel } from "@/lib/format";
 import { CashflowBars } from "@/components/Charts";
 import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
-import { addRule, deleteRule, saveTaxSettings, setBusiness } from "@/lib/actions";
-import { TAX_LABEL, businessTransactions, taxKind, taxProjection, taxRates, vatReport } from "@/lib/tax";
+import { addCommonRules, addRule, deleteRule, saveTaxSettings, setBusiness, updateRule } from "@/lib/actions";
+import { COMMON, RULE_MATCH } from "@/lib/rules";
+import { TAX_LABEL, businessTransactions, inputVat, recognised, taxKind, taxProjection, taxRates, vatReport } from "@/lib/tax";
 
 const TAG: Record<string, string> = { rule: "כלל", vat_split: "לקוח, עם מע״מ", poalim: "מזדמן מהפועלים" };
 
@@ -15,37 +16,36 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
   const year = /^\d{4}$/.test(sp.year ?? "") ? Number(sp.year) : thisYear;
   const onlyMissing = sp.missing === "1";
 
-  const [txs, rules, suggestions, categories] = await Promise.all([
-    q<{ transaction_id: string; tx_date: Date; cashflow_month: string; business_name: string; amount: string; is_income: boolean; category: string; business_source: string | null; business_group: string | null; doc_id: number | null; doc_number: string | null }>(
-      `SELECT t.transaction_id, t.tx_date, t.cashflow_month, t.business_name, t.amount, t.is_income, t.category, m.business_source, m.business_group,
-          d.id AS doc_id, d.doc_number
-       FROM transactions t JOIN tx_meta m USING (transaction_id)
-       LEFT JOIN LATERAL (SELECT id, doc_number FROM documents WHERE transaction_id IN (t.transaction_id, m.business_group) ORDER BY id LIMIT 1) d ON true
-       WHERE m.is_business AND t.cashflow_month LIKE $1 ORDER BY t.tx_date DESC`,
-      [`${year}-%`],
-    ),
-    q<{ id: number; field: string; pattern: string; hits: string }>(
-      `SELECT r.*, (SELECT count(*) FROM transactions t WHERE (r.field = 'category' AND t.category = r.pattern)
-          OR (r.field = 'business_name' AND t.business_name ILIKE '%' || r.pattern || '%')) AS hits
-       FROM business_rules r ORDER BY r.id`,
+  const [bizTx, rules, suggestions, categories] = await Promise.all([
+    businessTransactions(year),
+    q<{ id: number; field: string; pattern: string; label: string | null; income_pct: string; vat_pct: string; hits: string }>(
+      `SELECT r.*, (SELECT count(*) FROM transactions t WHERE ${RULE_MATCH}) AS hits FROM business_rules r ORDER BY (r.field = 'category'), r.label NULLS LAST, r.id`,
     ),
     q<{ business_name: string; n: string; total: string }>(
       `SELECT t.business_name, count(*) AS n, sum(t.amount) AS total
        FROM transactions t JOIN tx_meta m USING (transaction_id)
        WHERE m.is_business AND m.business_source = 'manual' AND t.business_name <> ''
-         AND NOT EXISTS (SELECT 1 FROM business_rules r WHERE r.field = 'business_name' AND t.business_name ILIKE '%' || r.pattern || '%')
+         AND NOT EXISTS (SELECT 1 FROM business_rules r WHERE ${RULE_MATCH})
        GROUP BY 1 ORDER BY 2 DESC LIMIT 6`,
     ),
     q<{ category: string }>("SELECT DISTINCT category FROM transactions WHERE category IS NOT NULL ORDER BY 1"),
   ]);
-  const [bizTx, rates, unmatchedDocs] = await Promise.all([
-    businessTransactions(year),
+  const [rates, unmatchedDocs, candidates] = await Promise.all([
     taxRates(),
     q<{ id: number; filename: string; vendor: string | null; amount: string | null; doc_date: string | null }>(
       `SELECT id, filename, vendor, amount, to_char(doc_date, 'YYYY-MM-DD') AS doc_date FROM documents
        WHERE is_business AND transaction_id IS NULL ORDER BY doc_date DESC NULLS LAST LIMIT 20`,
     ),
+    // Payees that often serve a home business but are not tagged: the user decides, nothing is added by itself.
+    q<{ grp: string; n: string; total: string }>(
+      `SELECT g.grp, count(*) AS n, sum(t.amount) AS total
+       FROM (VALUES ${COMMON.map((c, i) => `('${i}', '${c.match}')`).join(",")}) AS g(grp, re) JOIN transactions t ON t.business_name ~* g.re
+       LEFT JOIN tx_meta m USING (transaction_id)
+       WHERE NOT t.is_income AND NOT coalesce(m.is_business, false) AND m.business_source IS DISTINCT FROM 'manual' AND t.cashflow_month LIKE $1 GROUP BY 1`,
+      [`${year}-%`],
+    ),
   ]);
+  const txs = bizTx;
   const vat = vatReport(year, bizTx, rates.vat);
   const proj = taxProjection(year, bizTx, rates);
 
@@ -53,9 +53,9 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
   const beforeVat = (x: number) => (x * 100) / (100 + rates.vat);
   const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, "0")}`);
   const byMonth = months.map((month) => {
-    const rows = txs.filter((t) => t.cashflow_month === month);
-    const income = beforeVat(rows.filter((t) => t.is_income && !taxKind(t.business_name)).reduce((s, t) => s + Number(t.amount), 0));
-    const expense = beforeVat(rows.filter((t) => !t.is_income && !taxKind(t.business_name)).reduce((s, t) => s + Number(t.amount), 0));
+    const rows = txs.filter((t) => t.month === month);
+    const income = beforeVat(rows.filter((t) => t.is_income && !taxKind(t.name)).reduce((s, t) => s + t.amount, 0));
+    const expense = rows.filter((t) => !t.is_income && !taxKind(t.name)).reduce((s, t) => s + recognised(t, rates.vat), 0);
     return { month, income, expense, net: income - expense, count: rows.length };
   });
   const income = byMonth.reduce((s, m) => s + m.income, 0);
@@ -63,7 +63,7 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
   // One client payment can be several bank credits; it needs one invoice, so only its first credit is counted.
   const receipts = new Set<string>();
   const needInvoice = txs.filter((t) => {
-    if (taxKind(t.business_name)) return false;
+    if (taxKind(t.name)) return false;
     if (!t.business_group) return true;
     if (receipts.has(t.business_group)) return false;
     receipts.add(t.business_group);
@@ -72,26 +72,35 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
   const missing = needInvoice.filter((t) => !t.doc_id);
   const taxes = { vat: 0, income: 0, bl: 0 };
   for (const t of txs) {
-    const k = taxKind(t.business_name);
-    if (k) taxes[k] += (t.is_income ? -1 : 1) * Number(t.amount);
+    const k = taxKind(t.name);
+    if (k) taxes[k] += (t.is_income ? -1 : 1) * t.amount;
   }
   const taxTotal = taxes.vat + taxes.income + taxes.bl;
-  const byCategory = new Map<string, number>();
-  for (const t of txs.filter((t) => !t.is_income && !taxKind(t.business_name))) byCategory.set(t.category, (byCategory.get(t.category) ?? 0) + beforeVat(Number(t.amount)));
+  const headings = new Map<string, { paid: number; cost: number; vat: number; n: number; docs: number; pct: Set<number> }>();
+  for (const t of txs.filter((t) => !t.is_income && !taxKind(t.name))) {
+    const h = headings.get(t.label) ?? { paid: 0, cost: 0, vat: 0, n: 0, docs: 0, pct: new Set<number>() };
+    h.paid += t.amount;
+    h.cost += recognised(t, rates.vat);
+    h.vat += inputVat(t, rates.vat);
+    h.n++;
+    if (t.doc_id) h.docs++;
+    h.pct.add(t.income_pct);
+    headings.set(t.label, h);
+  }
   const shown = onlyMissing ? missing : txs;
 
   return (
     <>
       <PageHeader title="העסק של איילת" subtitle={`שנת ${year}`}>
-        <Link className="btn-ghost" href={`/business?year=${year - 1}`}>→ {year - 1}</Link>
-        {year < thisYear ? <Link className="btn-ghost" href={`/business?year=${year + 1}`}>{year + 1} ←</Link> : null}
+        <Link scroll={false} className="btn-ghost" href={`/business?year=${year - 1}`}>→ {year - 1}</Link>
+        {year < thisYear ? <Link scroll={false} className="btn-ghost" href={`/business?year=${year + 1}`}>{year + 1} ←</Link> : null}
         <a className="btn-ghost" href={`/api/business/export?year=${year}`}>CSV</a>
         <a className="btn" href={`/api/business/export-zip?year=${year}`}>חבילה לרו״ח (ZIP + PDF מאוחד)</a>
       </PageHeader>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Stat label="הכנסות לפני מע״מ" value={ils(income)} hint={`נכנסו לבנק ${ils(income * (1 + rates.vat / 100))}`} />
-        <Stat label="הוצאות לפני מע״מ" value={ils(expense)} />
+        <Stat label="הוצאות מוכרות" value={ils(expense)} hint="החלק המוכר בלבד, בלי מע״מ לקיזוז" />
         <Stat label="רווח לפני מס" value={ils(income - expense)} tone={income - expense >= 0 ? "pos" : "neg"} />
         <Stat label="מסים ששולמו" value={ils(taxTotal)} hint={`מע״מ ${ils(taxes.vat)} · מס הכנסה ${ils(taxes.income)} · ב״ל ${ils(taxes.bl)}`} />
         <Stat label="עסקאות בלי חשבונית" value={String(missing.length)} tone={missing.length ? "warn" : "pos"} hint={`מתוך ${needInvoice.length} עסקאות, בלי תשלומי מסים`} />
@@ -103,28 +112,59 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
           <CashflowBars data={byMonth.map((m) => ({ label: monthLabel(m.month, true), income: Math.round(m.income), expense: Math.round(m.expense), net: Math.round(m.net) }))} />
         </div>
         <div className="card">
-          <div className="card-title">הוצאות לפי קטגוריה (הכנה לדוח שנתי)</div>
-          {byCategory.size ? (
-            <div className="overflow-x-auto">
-            <table className="tbl"><tbody>
-              {[...byCategory].sort((a, b) => b[1] - a[1]).map(([c, v]) => <tr key={c}><td>{c}</td><td className="text-end"><Money value={v} /></td></tr>)}
-              <tr className="font-semibold"><td>סה״כ</td><td className="text-end"><Money value={expense} /></td></tr>
-            </tbody></table>
-            </div>
-          ) : <Empty>אין הוצאות מתויגות</Empty>}
+          <div className="card-title">תשלומי מסים (לא נכללים ברווח)</div>
           {taxTotal ? (
             <>
-              <div className="card-title mt-4">תשלומי מסים (לא נכללים ברווח)</div>
               <div className="overflow-x-auto">
               <table className="tbl"><tbody>
                 {(Object.keys(taxes) as (keyof typeof taxes)[]).filter((k) => taxes[k]).map((k) => <tr key={k}><td>{TAX_LABEL[k]}</td><td className="text-end"><Money value={taxes[k]} /></td></tr>)}
               </tbody></table>
               </div>
             </>
-          ) : null}
+          ) : <p className="text-sm text-muted">אין תשלומי מסים בשנה זו.</p>}
         </div>
       </div>
 
+      <div className="card mt-4">
+        <div className="card-title">הוצאות מוכרות ומסמכים</div>
+        {headings.size ? (
+          <div className="overflow-x-auto">
+            <table className="tbl min-w-[640px]">
+              <thead><tr><th>סעיף</th><th className="!text-end">שולם</th><th className="!text-end">מוכר</th><th className="!text-end">הוצאה מוכרת</th><th className="!text-end">מע״מ לקיזוז</th><th>קבלות</th></tr></thead>
+              <tbody>
+                {[...headings].sort((a, b) => b[1].cost - a[1].cost).map(([label, h]) => (
+                  <tr key={label}>
+                    <td>{label}</td>
+                    <td className="text-end"><Money value={h.paid} /></td>
+                    <td className="text-end num">{h.pct.size === 1 ? `${[...h.pct][0]}%` : "משתנה"}</td>
+                    <td className="text-end"><Money value={h.cost} /></td>
+                    <td className="text-end"><Money value={h.vat} /></td>
+                    <td><Chip tone={h.docs === h.n ? "pos" : "warn"}>{h.docs} מתוך {h.n}</Chip></td>
+                  </tr>
+                ))}
+                <tr className="font-semibold"><td>סה״כ</td><td className="text-end"><Money value={[...headings.values()].reduce((x, h) => x + h.paid, 0)} /></td><td /><td className="text-end"><Money value={expense} /></td><td className="text-end"><Money value={[...headings.values()].reduce((x, h) => x + h.vat, 0)} /></td><td /></tr>
+              </tbody>
+            </table>
+          </div>
+        ) : <Empty>אין הוצאות מתויגות</Empty>}
+        <p className="mt-2 text-xs text-muted">האחוזים הם ברירת מחדל זהירה לעסק מהבית ואינם קביעה של רואה החשבון. אשרו אותם מולו ועדכנו למטה, ב״כללי תיוג והכרה״.</p>
+        {candidates.length ? (
+          <div className="mt-4 border-t border-line pt-3">
+            <div className="text-sm font-medium">אולי שייך גם לעסק?</div>
+            <ul className="mt-1 divide-y divide-line/70 text-sm">
+              {candidates.map((c) => {
+                const g = COMMON[Number(c.grp)];
+                return (
+                  <li key={c.grp} className="flex items-center justify-between gap-2 py-1.5">
+                    <span>{g.label} <span className="text-xs text-muted">· {c.n} חיובים · {ils(c.total)} · יוכר {g.income}%</span></span>
+                    <form action={addCommonRules}><input type="hidden" name="group" value={g.label} /><Submit className="btn-ghost">הוסף לעסק</Submit></form>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : null}
+      </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         <Fold title={<>דוח מע״מ דו-חודשי (עסקאות מול תשומות) · שיעור {rates.vat}%</>} open className="lg:col-span-2">
@@ -193,8 +233,8 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
           <div className="mb-3 flex items-center justify-between">
             <div className="card-title !mb-0">עסקאות העסק</div>
             <div className="flex gap-1">
-              <Link href={`/business?year=${year}`} className={`rounded-lg px-2.5 py-1 text-xs ${!onlyMissing ? "bg-brand text-white" : "bg-paper text-muted"}`}>הכול</Link>
-              <Link href={`/business?year=${year}&missing=1`} className={`rounded-lg px-2.5 py-1 text-xs ${onlyMissing ? "bg-brand text-white" : "bg-paper text-muted"}`}>חסרה חשבונית ({missing.length})</Link>
+              <Link scroll={false} href={`/business?year=${year}`} className={`rounded-lg px-2.5 py-1 text-xs ${!onlyMissing ? "bg-brand text-white" : "bg-paper text-muted"}`}>הכול</Link>
+              <Link scroll={false} href={`/business?year=${year}&missing=1`} className={`rounded-lg px-2.5 py-1 text-xs ${onlyMissing ? "bg-brand text-white" : "bg-paper text-muted"}`}>חסרה חשבונית ({missing.length})</Link>
             </div>
           </div>
           {shown.length ? (
@@ -205,9 +245,9 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
                   {shown.map((t) => (
                     <tr key={t.transaction_id}>
                       <td className="num">{dateLabel(t.tx_date)}</td>
-                      <td>{t.business_name}</td>
-                      <td className="max-sm:hidden">{t.category}</td>
-                      <td className="text-end"><Money value={(t.is_income ? 1 : -1) * Number(t.amount)} signed /></td>
+                      <td>{t.name}</td>
+                      <td className="max-sm:hidden">{t.is_income ? "הכנסה" : t.label}{!t.is_income && !taxKind(t.name) && t.income_pct < 100 ? <span className="text-xs text-muted"> · {t.income_pct}%</span> : null}</td>
+                      <td className="text-end"><Money value={(t.is_income ? 1 : -1) * t.amount} signed /></td>
                       <td>
                         {t.doc_id
                           ? <a href={`/api/documents/${t.doc_id}`} target="_blank" className="chip bg-green-50 text-pos">{t.doc_number ? `מס׳ ${t.doc_number}` : "מצורף"}</a>
@@ -229,20 +269,36 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
           ) : <Empty>{onlyMissing ? "לכל העסקאות יש חשבונית" : "אין עסקאות מתויגות בשנה זו. הוסיפו כלל תיוג או סמנו עסקאות במסך התזרים החודשי."}</Empty>}
         </div>
 
-        <Fold title="כללי תיוג אוטומטי">
-          <ul className="space-y-1.5 text-sm">
-            {rules.map((r) => (
-              <li key={r.id} className="flex items-center justify-between gap-2">
-                <span><Chip>{r.field === "category" ? "קטגוריה" : "שם בית עסק מכיל"}</Chip> {r.pattern} <span className="text-xs text-muted">({r.hits})</span></span>
-                <form action={deleteRule}><input type="hidden" name="id" value={r.id} /><button className="btn-danger">מחק</button></form>
+        <Fold title="כללי תיוג והכרה">
+          <ul className="divide-y divide-line/70 text-sm">
+            {rules.map((x) => (
+              <li key={x.id} className="py-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span>{x.field === "category" ? <Chip>קטגוריה</Chip> : null} {x.pattern} <span className="text-xs text-muted">({x.hits})</span></span>
+                  <form action={deleteRule}><input type="hidden" name="id" value={x.id} /><button className="btn-danger">מחק</button></form>
+                </div>
+                {taxKind(x.pattern) ? null : (
+                  <form action={updateRule} className="mt-1 flex items-end gap-1.5">
+                    <input type="hidden" name="id" value={x.id} />
+                    <label className="flex-1"><span className="label">סעיף</span><input name="label" defaultValue={x.label ?? ""} className="input !py-1 text-xs" /></label>
+                    <label className="w-16"><span className="label">הוצאה %</span><input name="income_pct" type="number" min="0" max="100" step="any" defaultValue={Number(x.income_pct)} className="input !px-2 !py-1 text-xs" /></label>
+                    <label className="w-16"><span className="label">מע״מ %</span><input name="vat_pct" type="number" min="0" max="100" step="any" defaultValue={Number(x.vat_pct)} className="input !px-2 !py-1 text-xs" /></label>
+                    <Submit className="btn-ghost">שמור</Submit>
+                  </form>
+                )}
               </li>
             ))}
           </ul>
           <form action={addRule} className="mt-3 space-y-2 border-t border-line pt-3">
             <div className="flex gap-2">
-              <select name="field" className="input !w-40"><option value="business_name">שם בית עסק מכיל</option><option value="category">קטגוריה שווה</option></select>
-              <input name="pattern" className="input" list="cats" placeholder="למשל: WIX" required minLength={2} />
+              <select name="field" aria-label="סוג הכלל" className="input !w-40"><option value="business_name">שם בית עסק מכיל</option><option value="business_prefix">שם בית עסק מתחיל ב</option><option value="category">קטגוריה שווה</option></select>
+              <input name="pattern" aria-label="טקסט לזיהוי" className="input" list="cats" placeholder="למשל: WIX" required minLength={2} />
               <datalist id="cats">{categories.map((c) => <option key={c.category} value={c.category} />)}</datalist>
+            </div>
+            <div className="flex gap-2">
+              <input name="label" aria-label="סעיף" className="input" placeholder="סעיף: תוכנה" />
+              <input name="income_pct" type="number" min="0" max="100" step="any" aria-label="אחוז הוצאה מוכרת" className="input !w-24" placeholder="הוצאה %" />
+              <input name="vat_pct" type="number" min="0" max="100" step="any" aria-label="אחוז מע״מ לקיזוז" className="input !w-24" placeholder="מע״מ %" />
             </div>
             <Submit className="btn w-full">הוסף כלל</Submit>
           </form>

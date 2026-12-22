@@ -29,8 +29,8 @@ export async function budgetRows(month: string): Promise<BudgetRow[]> {
   const [rows, budgets] = await Promise.all([
     q<{ category: string; month: string; total: string }>(
       `SELECT coalesce(t.category, 'ללא קטגוריה') AS category, t.cashflow_month AS month, sum(t.amount) AS total
-       FROM transactions t
-       WHERE NOT t.is_income AND NOT t.is_excluded AND NOT ${INVEST_SQL} AND t.cashflow_month BETWEEN $1 AND $2
+       FROM cash_tx t
+       WHERE NOT t.is_income AND NOT t.excluded AND NOT ${INVEST_SQL} AND t.cashflow_month BETWEEN $1 AND $2
        GROUP BY 1, 2`,
       [from, month],
     ),
@@ -87,8 +87,8 @@ export async function seasonalSpikes(ahead = 4): Promise<SeasonalSpike[]> {
   const now = currentMonth();
   const rows = await q<{ category: string; month: string; total: string }>(
     `SELECT coalesce(t.category, 'ללא קטגוריה') AS category, t.cashflow_month AS month, sum(t.amount) AS total
-     FROM transactions t
-     WHERE NOT t.is_income AND NOT t.is_excluded AND NOT ${INVEST_SQL} AND t.cashflow_month BETWEEN $1 AND $2
+     FROM cash_tx t
+     WHERE NOT t.is_income AND NOT t.excluded AND NOT ${INVEST_SQL} AND t.cashflow_month BETWEEN $1 AND $2
      GROUP BY 1, 2`,
     [addMonths(now, -24), addMonths(now, -1)],
   );
@@ -133,8 +133,8 @@ export async function largeExpenses(threshold = 2000): Promise<LargeExpense[]> {
   const rows = await q<{ name: string; category: string | null; d: string; amount: string; months: string; inst: boolean; planned: boolean }>(
     `WITH big AS (
        SELECT DISTINCT ON (t.business_name) t.business_name AS name, t.category, t.tx_date, t.amount, t.is_installment
-       FROM transactions t
-       WHERE NOT t.is_income AND NOT t.is_excluded AND NOT ${INVEST_SQL} AND t.amount >= $1
+       FROM cash_tx t
+       WHERE NOT t.is_income AND NOT t.excluded AND NOT ${INVEST_SQL} AND t.amount >= $1
          AND t.tx_date BETWEEN (current_date - interval '13 months') AND (current_date - interval '2 months') AND t.business_name <> ''
        ORDER BY t.business_name, t.amount DESC)
      SELECT b.name, b.category, to_char(b.tx_date, 'YYYY-MM-DD') AS d, b.amount, b.is_installment AS inst,

@@ -25,8 +25,8 @@ export async function monthSummaries(from: string, to: string): Promise<MonthSum
         coalesce(sum(t.amount) FILTER (WHERE NOT t.is_income AND ${INVEST_SQL}), 0) AS invest_out,
         coalesce(sum(t.amount) FILTER (WHERE t.is_income AND ${INVEST_SQL}), 0) AS invest_in,
         count(*) AS count
-     FROM transactions t
-     WHERE NOT t.is_excluded AND t.cashflow_month BETWEEN $1 AND $2
+     FROM cash_tx t
+     WHERE NOT t.excluded AND t.cashflow_month BETWEEN $1 AND $2
      GROUP BY 1 ORDER BY 1`,
     [from, to],
   );
@@ -50,7 +50,7 @@ export async function monthSummaries(from: string, to: string): Promise<MonthSum
   });
 }
 
-const median = (xs: number[]) => {
+export const median = (xs: number[]) => {
   if (!xs.length) return 0;
   const s = [...xs].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);

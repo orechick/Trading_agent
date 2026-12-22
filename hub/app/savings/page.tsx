@@ -26,7 +26,7 @@ export default async function SavingsPage() {
   const [merchants, recurring, categories, targets, bench] = await Promise.all([
     q<{ business_name: string; category: string; total: string; n: string; months: string }>(
       `SELECT t.business_name, mode() WITHIN GROUP (ORDER BY t.category) AS category, sum(t.amount) AS total, count(*) AS n, count(DISTINCT t.cashflow_month) AS months
-       FROM transactions t WHERE NOT t.is_excluded AND NOT t.is_income AND NOT ${INVEST_SQL} AND t.business_name <> ''
+       FROM cash_tx t WHERE NOT t.excluded AND NOT t.is_income AND NOT ${INVEST_SQL} AND t.business_name <> ''
          AND t.cashflow_month BETWEEN $1 AND $2 AND t.category NOT IN ('משכנתא')
        GROUP BY 1 ORDER BY 3 DESC LIMIT 25`,
       [from, last],
@@ -34,7 +34,7 @@ export default async function SavingsPage() {
     q<{ business_name: string; category: string; months: string; avg: string; first_avg: string; last_amount: string }>(
       `WITH m AS (
          SELECT t.business_name, t.cashflow_month, sum(t.amount) AS amount, mode() WITHIN GROUP (ORDER BY t.category) AS category
-         FROM transactions t WHERE NOT t.is_excluded AND NOT t.is_income AND NOT ${INVEST_SQL} AND t.business_name <> ''
+         FROM cash_tx t WHERE NOT t.excluded AND NOT t.is_income AND NOT ${INVEST_SQL} AND t.business_name <> ''
            AND t.cashflow_month BETWEEN $1 AND $2 GROUP BY 1, 2)
        SELECT business_name, mode() WITHIN GROUP (ORDER BY category) AS category, count(*) AS months, avg(amount) AS avg,
           avg(amount) FILTER (WHERE cashflow_month < $3) AS first_avg,
@@ -47,7 +47,7 @@ export default async function SavingsPage() {
     q<{ category: string; avg: string; cur: string }>(
       `SELECT t.category, coalesce(sum(t.amount) FILTER (WHERE t.cashflow_month < $2), 0) / 3 AS avg,
           coalesce(sum(t.amount) FILTER (WHERE t.cashflow_month = $2), 0) AS cur
-       FROM transactions t WHERE NOT t.is_excluded AND NOT t.is_income AND NOT ${INVEST_SQL} AND t.cashflow_month BETWEEN $1 AND $2
+       FROM cash_tx t WHERE NOT t.excluded AND NOT t.is_income AND NOT ${INVEST_SQL} AND t.cashflow_month BETWEEN $1 AND $2
        GROUP BY 1 ORDER BY 2 DESC`,
       [addMonths(now, -3), now],
     ),

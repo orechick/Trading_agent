@@ -1,6 +1,17 @@
 import { getSetting, q, q1, setSetting } from "./db";
 import { usdIls } from "./backend";
 
+/** The Bank of Israel's representative dollar rate. */
+async function boiRate(): Promise<number | null> {
+  try {
+    const res = await fetch("https://www.boi.org.il/PublicApi/GetExchangeRate?key=USD", { cache: "no-store", signal: AbortSignal.timeout(6000) });
+    const rate = Number(((await res.json()) as { currentExchangeRate?: number }).currentExchangeRate);
+    return rate > 1 && rate < 10 ? rate : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fxRate(currency: string): Promise<number | null> {
   if (currency === "ILS") return 1;
   if (currency !== "USD") return null;
@@ -8,6 +19,11 @@ export async function fxRate(currency: string): Promise<number | null> {
   if (live) {
     await setSetting("usd_ils", live);
     return live;
+  }
+  const official = await boiRate();
+  if (official) {
+    await setSetting("usd_ils", official);
+    return official;
   }
   return getSetting<number | null>("usd_ils", null);
 }
@@ -24,7 +40,7 @@ export async function writeSnapshot(accountId: number, value: number, currency: 
   return null;
 }
 
-export const KINDS = ["brokerage", "pension", "gemel", "hishtalmut", "gemel_invest", "savings_policy", "deposit", "real_estate", "other"];
+export const KINDS = ["brokerage", "pension", "gemel", "hishtalmut", "gemel_invest", "savings_policy", "deposit", "real_estate", "rsu", "other"];
 export const LIQUID_KINDS = ["brokerage", "deposit", "gemel_invest", "savings_policy"];
 
 // ---------- IBKR Flex Web Service: read-only statements, needs no running gateway ----------

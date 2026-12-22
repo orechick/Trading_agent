@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
 import { q } from "@/lib/db";
+import { RULE_JOIN } from "@/lib/rules";
 import { businessTransactions, taxRates, vatReport } from "@/lib/tax";
 
 export const dynamic = "force-dynamic";
@@ -26,9 +27,11 @@ export async function GET(req: Request) {
     q<Record<string, unknown>>(
       `SELECT to_char(t.tx_date, 'YYYY-MM-DD') AS date, t.business_name, t.category,
           CASE WHEN t.is_income THEN 'הכנסה' ELSE 'הוצאה' END AS kind,
-          CASE WHEN t.is_income THEN t.amount ELSE -t.amount END AS amount, d.doc_number, d.id AS doc_id
+          CASE WHEN t.is_income THEN t.amount ELSE -t.amount END AS amount, d.doc_number, d.id AS doc_id, coalesce(br.label, t.category) AS label,
+          CASE WHEN t.is_income THEN NULL ELSE coalesce(br.income_pct, 100) END AS income_pct, CASE WHEN t.is_income THEN NULL ELSE coalesce(br.vat_pct, 100) END AS vat_pct
        FROM transactions t JOIN tx_meta m USING (transaction_id)
        LEFT JOIN LATERAL (SELECT id, doc_number FROM documents WHERE transaction_id IN (t.transaction_id, m.business_group) ORDER BY id LIMIT 1) d ON true
+       ${RULE_JOIN}
        WHERE m.is_business AND t.cashflow_month LIKE $1 ORDER BY t.tx_date`,
       [`${year}-%`],
     ),
@@ -46,7 +49,7 @@ export async function GET(req: Request) {
   const zip = new JSZip();
   zip.file(
     `עסקאות-${year}.csv`,
-    csv(["תאריך", "בית עסק", "קטגוריה", "סוג", "סכום", "מס׳ חשבונית", "מסמך"], txs.map((r) => [r.date, r.business_name, r.category, r.kind, r.amount, r.doc_number, r.doc_id ? `docs/${r.doc_id}` : "חסר"])),
+    csv(["תאריך", "בית עסק", "קטגוריה", "סוג", "סכום", "סעיף", "אחוז הוצאה מוכרת", "אחוז מע״מ לקיזוז", "מס׳ חשבונית", "מסמך"], txs.map((r) => [r.date, r.business_name, r.category, r.kind, r.amount, r.label, r.income_pct, r.vat_pct, r.doc_number, r.doc_id ? `docs/${r.doc_id}` : "חסר"])),
   );
   zip.file(
     `מעמ-${year}.csv`,

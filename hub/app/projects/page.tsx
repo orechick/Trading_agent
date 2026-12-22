@@ -1,9 +1,11 @@
 import { q } from "@/lib/db";
 import { currentMonth, dateLabel, monthLabel } from "@/lib/format";
-import { Bar, Chip, Empty, Fold, Money, PageHeader } from "@/components/ui";
+import { Bar, Chip, Empty, Money, PageHeader } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { AutoSelect } from "@/components/AutoSubmit";
-import { addPlanItem, addProject, deletePlanItem, deleteProject, setProjectStatus } from "@/lib/actions";
+import { ProjectPlanner } from "@/components/ProjectPlanner";
+import { capacity, netWorth, projection } from "@/lib/queries";
+import { addPlanItem, deletePlanItem, deleteProject, setProjectStatus } from "@/lib/actions";
 
 interface Project {
   id: number;
@@ -36,20 +38,24 @@ export default async function ProjectsPage() {
        FROM tx_meta m JOIN transactions t USING (transaction_id) WHERE m.project_id IS NOT NULL ORDER BY t.tx_date DESC`,
     ),
   ]);
+  // Three years ahead, so a project planned for the year after next can be checked too.
+  const [ahead, cap, nw] = await Promise.all([projection(now, 37, null), capacity(), netWorth()]);
+  const planner = {
+    months: ahead.map((m) => m.month),
+    balances: ahead.map((m) => m.balance ?? 0),
+    floor: cap.emergencyTarget,
+    // Roughly what is left of the shares after tax.
+    rsu: nw.accounts.filter((a) => a.kind === "rsu").reduce((s, a) => s + a.value_ils, 0) * 0.6,
+  };
   const STATUS: Record<string, string> = { planned: "בתכנון", active: "בביצוע", done: "הסתיים" };
 
   return (
     <>
       <PageHeader title="פרויקטים והוצאות גדולות" subtitle="תקציב מול תכנון וביצוע בפועל" />
-      <Fold title="פרויקט חדש" className="mb-4">
-        <form action={addProject} className="grid grid-cols-2 gap-2 sm:grid-cols-6">
-          <div className="col-span-2"><label className="label">שם</label><input name="name" className="input" placeholder="שיפוץ מטבח" required /></div>
-          <div><label className="label">תקציב</label><input name="budget" type="number" min="0" step="any" className="input" /></div>
-          <div><label className="label">התחלה</label><input name="start_month" type="month" defaultValue={now} className="input" /></div>
-          <div><label className="label">סיום</label><input name="end_month" type="month" className="input" /></div>
-          <div className="flex items-end"><Submit>צור</Submit></div>
-        </form>
-      </Fold>
+      <div className="card mb-4">
+        <div className="card-title">פרויקט חדש</div>
+        <ProjectPlanner {...planner} />
+      </div>
 
       {projects.length ? (
         <div className="grid gap-4 lg:grid-cols-2">
@@ -66,6 +72,7 @@ export default async function ProjectsPage() {
                     <div className="text-base font-semibold">{p.name}</div>
                     <div className="text-xs text-muted">
                       {p.start_month ? monthLabel(p.start_month, true) : ""}{p.end_month ? ` – ${monthLabel(p.end_month, true)}` : ""}
+                      {p.start_month && p.end_month && p.end_month < p.start_month ? <span className="text-warn"> · הסיום לפני ההתחלה</span> : null}
                       {Number(p.docs) ? ` · ${p.docs} מסמכים` : ""}
                     </div>
                   </div>
@@ -112,6 +119,12 @@ export default async function ProjectsPage() {
                   </tbody>
                 </table>
                 </div>
+                {p.status !== "done" && !items.some((i) => i.project_id === p.id) ? (
+                  <details className="mt-3 rounded-lg bg-paper p-3">
+                    <summary className="cursor-pointer text-sm font-medium text-brand">בחירת דרך מימון</summary>
+                    <div className="mt-3"><ProjectPlanner {...planner} project={{ id: p.id, name: p.name, budget, month: p.start_month && p.start_month > now ? p.start_month : planner.months[4] }} /></div>
+                  </details>
+                ) : null}
                 <form action={addPlanItem} className="mt-3 flex flex-wrap items-end gap-2">
                   <input type="hidden" name="project_id" value={p.id} />
                   <input type="hidden" name="kind" value="expense" />

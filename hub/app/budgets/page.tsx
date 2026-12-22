@@ -28,8 +28,8 @@ export default async function BudgetsPage({ searchParams }: { searchParams: Prom
   return (
     <>
       <PageHeader title="תקציב והתראות" subtitle={monthLabel(month)}>
-        <Link className="btn-ghost" href={`/budgets?month=${addMonths(month, -1)}`}>→ {monthLabel(addMonths(month, -1), true)}</Link>
-        {month < now ? <Link className="btn-ghost" href={`/budgets?month=${addMonths(month, 1)}`}>{monthLabel(addMonths(month, 1), true)} ←</Link> : null}
+        <Link scroll={false} className="btn-ghost" href={`/budgets?month=${addMonths(month, -1)}`}>→ {monthLabel(addMonths(month, -1), true)}</Link>
+        {month < now ? <Link scroll={false} className="btn-ghost" href={`/budgets?month=${addMonths(month, 1)}`}>{monthLabel(addMonths(month, 1), true)} ←</Link> : null}
       </PageHeader>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

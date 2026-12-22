@@ -1,12 +1,16 @@
 import Link from "next/link";
 import { q } from "@/lib/db";
-import { currentMonth, ils, monthLabel, monthRange } from "@/lib/format";
+import { addMonths, currentMonth, dateLabel, ils, monthLabel, monthRange } from "@/lib/format";
 import { capacity, planItems, projection, scenarios, spreads } from "@/lib/queries";
 import { BalanceArea, CashflowBars } from "@/components/Charts";
 import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { PlanBoard } from "@/components/PlanBoard";
-import { addPlanItem, addScenario, addSpread, deletePlanItem, deleteScenario, deleteSpread, togglePlanItem } from "@/lib/actions";
+import { WhatIf } from "@/components/WhatIf";
+import { INCOME_KINDS, type IncomeKind } from "@/lib/income";
+import { largeExpenses, seasonalSpikes } from "@/lib/insights";
+import { median } from "@/lib/queries";
+import { addPlanItem, addPlanItems, addSpread, deletePlanItem, deleteScenario, deleteSpread, togglePlanItem } from "@/lib/actions";
 
 export default async function AnnualPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -16,25 +20,34 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
   const scenarioId = sp.scenario ? Number(sp.scenario) || null : null;
   const start = `${year}-01`;
 
-  const [rows, ahead, scen, items, spreadList, cap, bigIncomes, projects] = await Promise.all([
+  const [rows, ahead, scen, items, spreadList, cap, bigIncomes, projects, large, spikes, clients] = await Promise.all([
     projection(start, 12, scenarioId),
     projection(now, 13, scenarioId),
     scenarios(),
     planItems(),
     spreads(),
     capacity(),
-    q<{ transaction_id: string; business_name: string; amount: string; cashflow_month: string; is_excluded: boolean }>(
-      `SELECT transaction_id, business_name, amount, cashflow_month, is_excluded FROM transactions
-       WHERE is_income AND amount >= 10000 AND actual_type IS DISTINCT FROM 'fixed' AND cashflow_month >= $1
-         AND transaction_id NOT IN (SELECT transaction_id FROM spreads WHERE transaction_id IS NOT NULL)
-         AND amount > 1.8 * coalesce((SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY x.amount) FROM transactions x
-               WHERE x.is_income AND x.business_name = transactions.business_name
-               HAVING count(DISTINCT x.cashflow_month) >= 4), 0)
-       ORDER BY cashflow_month DESC, amount DESC LIMIT 12`,
-      [`${thisYear - 1}-01`],
+    // Bonuses, share sales and other large one-off incomes; salary, client fees and moves out of savings are not.
+    q<{ transaction_id: string; business_name: string; amount: string; cashflow_month: string; excluded: boolean; income_kind: IncomeKind | null }>(
+      `SELECT t.transaction_id, t.business_name, t.amount, t.cashflow_month, t.excluded, t.income_kind FROM cash_tx t
+       WHERE t.is_income AND t.amount >= 10000 AND t.income_kind IN ('bonus','rsu','other') AND t.cashflow_month >= $1
+         AND NOT EXISTS (SELECT 1 FROM spreads s WHERE s.transaction_id = t.transaction_id)
+       ORDER BY t.cashflow_month DESC, t.amount DESC LIMIT 8`,
+      [addMonths(now, -11)],
     ),
     q<{ id: number; name: string }>("SELECT id, name FROM projects ORDER BY name"),
+    largeExpenses(),
+    seasonalSpikes(6),
+    q<{ total: string }>("SELECT coalesce(sum(amount), 0) AS total FROM cash_tx WHERE is_income AND NOT excluded AND income_kind = 'client' AND cashflow_month BETWEEN $1 AND $2 GROUP BY cashflow_month", [addMonths(now, -6), addMonths(now, -1)]),
   ]);
+  const known = new Set(items.map((i) => i.title));
+  const suggestions = [
+    ...large.filter((l) => !l.planned && l.daysLeft >= -15).map((l) => ({ title: l.name, month: l.dueDate.slice(0, 7) < now ? now : l.dueDate.slice(0, 7), amount: Math.round(l.amount), why: `שולם ב-${dateLabel(l.lastDate)}` })),
+    ...spikes.map((x) => ({ title: `${x.category} (עונתי)`, month: x.month, amount: Math.round(x.extra), why: "מעבר לחודש רגיל, לפי שנה שעברה" })),
+  ].filter((x) => !known.has(x.title)).sort((a, b) => a.month.localeCompare(b.month)).slice(0, 10);
+  const drafts = (list: typeof suggestions) => JSON.stringify(list.map((x) => ({ title: x.title, kind: "expense", amount: x.amount, month: x.month, repeat: 1 })));
+  // Missing months count as zero, so a client who paid twice in six months is not taken as a monthly income.
+  const clientIncome = Math.round(median([...clients.map((c) => Number(c.total)), ...Array(Math.max(0, 6 - clients.length)).fill(0)]));
   // Side-by-side: the same year under the base plan and under every scenario.
   const compare = await Promise.all(
     [null, ...scen.map((x) => x.id)].map(async (id) => {
@@ -80,12 +93,12 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
   return (
     <>
       <PageHeader title="תזרים שנתי ותכנון" subtitle={`${year}${scenario ? ` · תרחיש: ${scenario.name}` : ""} · חודשים עתידיים לפי חודש טיפוסי + תכנון`}>
-        <Link className="btn-ghost" href={href({ year: year - 1 })}>→ {year - 1}</Link>
-        <Link className="btn-ghost" href={href({ year: year + 1 })}>{year + 1} ←</Link>
+        <Link scroll={false} className="btn-ghost" href={href({ year: year - 1 })}>→ {year - 1}</Link>
+        <Link scroll={false} className="btn-ghost" href={href({ year: year + 1 })}>{year + 1} ←</Link>
         <a className="btn-ghost" href={`/api/annual/export?year=${year}${scenarioId ? `&scenario=${scenarioId}` : ""}`}>ייצוא CSV</a>
-        <Link className={`btn-ghost ${!scenarioId ? "!border-brand !text-brand" : ""}`} href={href({ scenario: null })}>בסיס</Link>
+        <Link scroll={false} className={`btn-ghost ${!scenarioId ? "!border-brand !text-brand" : ""}`} href={href({ scenario: null })}>בסיס</Link>
         {scen.map((s) => (
-          <Link key={s.id} className={`btn-ghost ${scenarioId === s.id ? "!border-brand !text-brand" : ""}`} href={href({ scenario: s.id })}>{s.name}</Link>
+          <Link scroll={false} key={s.id} className={`btn-ghost ${scenarioId === s.id ? "!border-brand !text-brand" : ""}`} href={href({ scenario: s.id })}>{s.name}</Link>
         ))}
       </PageHeader>
 
@@ -99,6 +112,28 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
           tone={lowest && lowest.balance! < cap.emergencyTarget ? "warn" : undefined}
           hint={lowest ? `${monthLabel(lowest.month)} · כרית ביטחון ${ils(cap.emergencyTarget)}` : ""}
         />
+      </div>
+
+      {suggestions.length ? (
+        <div className="card mt-4">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="card-title !mb-0">הוצאות גדולות שצפויות לחזור ועוד לא בתכנית</div>
+            <form action={addPlanItems}><input type="hidden" name="items" value={drafts(suggestions)} /><Submit className="btn-ghost">הוסף הכול</Submit></form>
+          </div>
+          <ul className="divide-y divide-line/70 text-sm">
+            {suggestions.map((x) => (
+              <li key={`${x.title}-${x.month}`} className="flex items-center justify-between gap-2 py-1.5">
+                <span>{x.title} <span className="text-xs text-muted">· {monthLabel(x.month, true)} · {x.why}</span></span>
+                <span className="flex shrink-0 items-center gap-2"><Money value={x.amount} /><form action={addPlanItems}><input type="hidden" name="items" value={drafts([x])} /><Submit className="btn-ghost">הוסף</Submit></form></span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <div className="card mt-4">
+        <div className="card-title">מה אם?</div>
+        {withBalance.length > 1 ? <WhatIf months={withBalance.map((r) => ({ month: r.month, income: r.income, expense: r.expense, balance: r.balance! }))} floor={cap.emergencyTarget} clientIncome={clientIncome} /> : <Empty>אין נתונים</Empty>}
       </div>
 
       <div className="card mt-4 overflow-x-auto">
@@ -162,7 +197,7 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <div className="card">
-          <div className="card-title">פריסת הכנסה גדולה לכסף תזרימי</div>
+          <div id="spread" className="card-title scroll-mt-16">פריסת הכנסה גדולה לכסף תזרימי</div>
           <p className="mb-3 text-xs text-muted">הכנסה חד-פעמית (בונוס, מענק, מכירה) יוצאת מהחודש שבו התקבלה ומתחלקת שווה על פני החודשים שתבחרו — כך רואים כמה ״מותר״ להוציא בכל חודש.</p>
           {spreadList.length ? (
             <ul className="mb-3 space-y-1.5 text-sm">
@@ -174,36 +209,33 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
               ))}
             </ul>
           ) : null}
-          <form action={addSpread} className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          {bigIncomes.length ? (
+            <ul className="mb-4 divide-y divide-line/70 text-sm">
+              {bigIncomes.map((t) => (
+                <li key={t.transaction_id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <span><Chip tone="brand">{INCOME_KINDS[t.income_kind ?? "other"]}</Chip> {t.business_name} · {monthLabel(t.cashflow_month, true)}</span>
+                  <form action={addSpread} className="flex items-center gap-1.5">
+                    <input type="hidden" name="title" value={`${INCOME_KINDS[t.income_kind ?? "other"]} ${monthLabel(t.cashflow_month, true)}`} />
+                    <input name="total" type="number" min="1" step="any" defaultValue={Math.round(Number(t.amount))} aria-label="סכום לפריסה" className="input !w-28 !py-1" />
+                    {t.excluded ? null : <input type="hidden" name="source_month" value={t.cashflow_month} />}
+                    <input type="hidden" name="start_month" value={now} />
+                    <select name="months" defaultValue="12" aria-label="מספר חודשים" className="input !w-28 !py-1">{[6, 12, 18, 24].map((n) => <option key={n} value={n}>{n} חודשים</option>)}</select>
+                    <input type="hidden" name="transaction_id" value={t.transaction_id} />
+                    <Submit className="btn-ghost">פרוס</Submit>
+                  </form>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <details><summary className="cursor-pointer text-sm font-medium text-brand">הכנסה אחרת</summary>
+          <form action={addSpread} className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
             <div className="col-span-2"><label className="label">תיאור</label><input name="title" className="input" placeholder="בונוס שנתי" required /></div>
             <div><label className="label">סכום</label><input name="total" type="number" min="1" step="any" className="input" required /></div>
             <div><label className="label">התקבל בחודש</label><input name="source_month" type="month" className="input" /></div>
             <div><label className="label">פריסה מחודש</label><input name="start_month" type="month" defaultValue={now} className="input" required /></div>
             <div><label className="label">מס׳ חודשים</label><input name="months" type="number" min="1" max="120" defaultValue={12} className="input" required /></div>
             <div className="flex items-end"><Submit>פרוס</Submit></div>
-          </form>
-          {bigIncomes.length ? (
-            <>
-              <div className="mt-4 text-xs font-medium text-muted">הכנסות גדולות שזוהו (לחיצה פורסת על 12 חודשים)</div>
-              <ul className="mt-1 space-y-1 text-sm">
-                {bigIncomes.map((t) => (
-                  <li key={t.transaction_id} className="flex items-center justify-between gap-2">
-                    <span>{t.business_name} · {monthLabel(t.cashflow_month, true)} {t.is_excluded ? <Chip>מחוץ לתזרים</Chip> : null}</span>
-                    <form action={addSpread} className="flex items-center gap-2">
-                      <Money value={Number(t.amount)} />
-                      <input type="hidden" name="title" value={t.business_name} />
-                      <input type="hidden" name="total" value={t.amount} />
-                      {t.is_excluded ? null : <input type="hidden" name="source_month" value={t.cashflow_month} />}
-                      <input type="hidden" name="start_month" value={t.cashflow_month} />
-                      <input type="hidden" name="months" value="12" />
-                      <input type="hidden" name="transaction_id" value={t.transaction_id} />
-                      <button className="btn-ghost">פרוס</button>
-                    </form>
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : null}
+          </form></details>
         </div>
 
         <div className="card">
@@ -240,14 +272,14 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
         </div>
       </div>
 
-      <Fold title={<>השוואת תרחישים — {year}</>} className="mt-4">
+      <Fold title={<>השוואת תרחישים — {year}</>} className="mt-4" open={scen.length > 0}>
         <div className="overflow-x-auto">
           <table className="tbl min-w-[640px]">
             <thead><tr><th>תרחיש</th><th className="!text-end">הכנסות</th><th className="!text-end">הוצאות</th><th className="!text-end">נטו</th><th className="!text-end">הפקדות להשקעות</th><th className="!text-end">יתרה בסוף השנה</th><th className="!text-end">יתרה נמוכה ביותר</th></tr></thead>
             <tbody>
               {compare.map((c) => (
                 <tr key={c.id ?? 0} className={c.id === scenarioId ? "bg-brand-soft/50 font-semibold" : ""}>
-                  <td><Link href={href({ scenario: c.id })} className="hover:text-brand">{c.name}</Link></td>
+                  <td><Link scroll={false} href={href({ scenario: c.id })} className="hover:text-brand">{c.name}</Link>{c.id ? <form action={deleteScenario} className="ms-2 inline"><input type="hidden" name="id" value={c.id} /><button className="btn-danger">מחק</button></form> : null}</td>
                   <td className="text-end"><Money value={c.income} /></td>
                   <td className="text-end"><Money value={c.expense} /></td>
                   <td className="text-end"><Money value={c.net} signed /></td>
@@ -259,27 +291,9 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
             </tbody>
           </table>
         </div>
-        {compare.length > 1 ? <p className="mt-2 text-xs text-muted">ההפרש בנטו מול הבסיס: {compare.slice(1).map((c) => `${c.name} ${ils(c.net - compare[0].net)}`).join(" · ")}</p> : <p className="mt-2 text-xs text-muted">צרו תרחיש למטה כדי להשוות.</p>}
+        {compare.length > 1 ? <p className="mt-2 text-xs text-muted">ההפרש בנטו מול הבסיס: {compare.slice(1).map((c) => `${c.name} ${ils(c.net - compare[0].net)}`).join(" · ")}</p> : <p className="mt-2 text-xs text-muted">שמרו תרחיש ב״מה אם״ כדי להשוות.</p>}
       </Fold>
 
-      <Fold title="תרחישים (״מה אם״)" className="mt-4">
-        <p className="mb-3 text-xs text-muted">תרחיש משנה את החודש הטיפוסי באחוזים ומוסיף פריטים מתוכננים משלו, מעל תכנון הבסיס.</p>
-        <div className="flex flex-wrap gap-2">
-          {scen.map((s) => (
-            <div key={s.id} className="flex items-center gap-2 rounded-lg border border-line px-3 py-1.5 text-sm">
-              <Link href={href({ scenario: s.id })} className="font-medium hover:text-brand">{s.name}</Link>
-              <span className="text-xs text-muted">הכנסות {s.income_pct > 0 ? "+" : ""}{s.income_pct}% · הוצאות {s.expense_pct > 0 ? "+" : ""}{s.expense_pct}%</span>
-              <form action={deleteScenario}><input type="hidden" name="id" value={s.id} /><button className="btn-danger">מחק</button></form>
-            </div>
-          ))}
-        </div>
-        <form action={addScenario} className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
-          <div className="col-span-2"><label className="label">שם התרחיש</label><input name="name" className="input" placeholder="איילת עוברת למשרה מלאה" required /></div>
-          <div><label className="label">שינוי בהכנסות %</label><input name="income_pct" type="number" step="any" defaultValue={0} className="input" /></div>
-          <div><label className="label">שינוי בהוצאות %</label><input name="expense_pct" type="number" step="any" defaultValue={0} className="input" /></div>
-          <div className="flex items-end"><Submit>צור תרחיש</Submit></div>
-        </form>
-      </Fold>
     </>
   );
 }

@@ -8,7 +8,7 @@ import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { ActionForm } from "@/components/ActionForm";
 import { AutoSelect } from "@/components/AutoSubmit";
-import { addAccount, addSnapshot, archiveAccount, pullIbkr, setTxAccount, updateAccount } from "@/lib/actions";
+import { addAccount, addSnapshot, archiveAccount, bulkSnapshots, pullIbkr, setTxAccount, updateAccount } from "@/lib/actions";
 
 const KIND: Record<string, string> = {
   brokerage: "תיק מסחר",
@@ -19,6 +19,7 @@ const KIND: Record<string, string> = {
   savings_policy: "פוליסת חיסכון",
   deposit: "פיקדון",
   real_estate: "נדל״ן",
+  rsu: "מניות מהעבודה (RSU)",
   other: "אחר",
 };
 const MORTGAGE: Record<string, string> = {
@@ -47,7 +48,7 @@ export default async function InvestmentsPage() {
     ),
     q<{ month: string; out: string }>(
       `SELECT t.cashflow_month AS month, sum(CASE WHEN t.is_income THEN -t.amount ELSE t.amount END) AS out
-       FROM transactions t WHERE NOT t.is_excluded AND ${INVEST_SQL} AND t.cashflow_month BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 1`,
+       FROM cash_tx t WHERE NOT t.excluded AND ${INVEST_SQL} AND t.cashflow_month BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 1`,
       [addMonths(now, -11), now],
     ),
     q<{ account_id: number; net: string }>(
@@ -170,6 +171,21 @@ export default async function InvestmentsPage() {
           פנסיה, גמל והשתלמות מתעדכנים מדוח המסלקה הפנסיונית, IBKR מתעדכן אוטומטית אחרי חיבור (הגדרות), ו-IBI מהדוח החודשי. אפשר גם לעדכן ידנית. חשבון דולרי מומר לפי שער {usd ? usd.toFixed(3) : "שלא הוגדר עדיין (הגדרות)"}.
         </p>
       </div>
+
+      {accounts.some((a) => a.kind === "rsu") ? <p className="mt-2 text-xs text-muted">שווי ה-RSU הוא לפני מס. במכירה ינוכה מס, ולכן הסכום שיגיע לבנק נמוך יותר.</p> : null}
+
+      <Fold title="עדכון כל החשבונות מדוח אחד" className="mt-4">
+        <p className="mb-3 text-xs text-muted">קיבלתם דוח מסלקה או צילום מהאזור האישי בקבוצת קלי? הזינו תאריך ואת הסכומים שהשתנו, ושמרו פעם אחת. שדה ריק לא משתנה.</p>
+        <ActionForm action={bulkSnapshots}>
+          <div className="mb-3 w-44"><label className="label" htmlFor="bulk-date">תאריך הדוח</label><input id="bulk-date" name="as_of" type="date" max={today()} defaultValue={today()} className="input" required /></div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {accounts.map((a) => (
+              <label key={a.id}><span className="label">{a.name} · {a.as_of ? dateLabel(a.as_of) : "אין שווי"}</span><input name={`value_${a.id}`} type="number" min="0" step="any" placeholder={`${Math.round(a.value).toLocaleString()} ${a.currency}`} className="input" /></label>
+            ))}
+          </div>
+          <div className="mt-3"><Submit>שמור הכול</Submit></div>
+        </ActionForm>
+      </Fold>
 
       {hishtalmut.length ? (
         <div className="card mt-4">

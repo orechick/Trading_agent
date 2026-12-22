@@ -90,3 +90,20 @@ export function ValueLine({ data, name }: { data: { label: string; value: number
     </Frame>
   );
 }
+
+export function TwoLines({ data, floor }: { data: { label: string; base: number; changed: number }[]; floor: number }) {
+  return (
+    <Frame height={210}>
+      <ComposedChart data={data} margin={{ top: 8, right: 8, left: 8, bottom: 0 }}>
+        <CartesianGrid stroke="#eef1f5" vertical={false} />
+        <XAxis dataKey="label" tick={axis} tickLine={false} axisLine={false} reversed />
+        <YAxis tick={axis} tickFormatter={short} tickLine={false} axisLine={false} orientation="right" width={44} />
+        <Tooltip {...TIP} formatter={(v: number) => ils(v)} />
+        <Legend wrapperStyle={{ fontSize: 12 }} />
+        <ReferenceLine y={floor} stroke="#b45309" strokeDasharray="4 4" />
+        <Line dataKey="base" name="התכנית" stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 4" dot={false} isAnimationActive={false} />
+        <Line dataKey="changed" name="מה אם" stroke="#0f766e" strokeWidth={2.5} dot={false} isAnimationActive={false} />
+      </ComposedChart>
+    </Frame>
+  );
+}

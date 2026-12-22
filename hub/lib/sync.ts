@@ -1,6 +1,8 @@
 import { q, q1, setSetting } from "./db";
 import { addMonths, currentMonth } from "./format";
-import { applyIncomeRule } from "./income";
+import { applyIncomeRule, applyIncomeKinds } from "./income";
+import { linkOpenDocuments } from "./documents";
+import { RULE_MATCH } from "./rules";
 import { flexConfigured, syncFlex } from "./investments";
 
 const API = "https://input.riseup.co.il/api/external";
@@ -89,9 +91,7 @@ export async function applyBusinessRules(): Promise<void> {
     `INSERT INTO tx_meta (transaction_id, is_business, business_source)
      SELECT t.transaction_id, true, 'rule' FROM transactions t
      WHERE EXISTS (
-       SELECT 1 FROM business_rules r WHERE
-         (r.field = 'category' AND t.category = r.pattern) OR
-         (r.field = 'business_name' AND t.business_name ILIKE '%' || r.pattern || '%'))
+       SELECT 1 FROM business_rules r WHERE ${RULE_MATCH})
      ON CONFLICT (transaction_id) DO UPDATE SET is_business = true, business_source = 'rule', updated_at = now()
        WHERE tx_meta.business_source IS DISTINCT FROM 'manual'`,
   );
@@ -99,11 +99,11 @@ export async function applyBusinessRules(): Promise<void> {
     `UPDATE tx_meta m SET is_business = NULL, business_source = NULL, updated_at = now()
      FROM transactions t
      WHERE t.transaction_id = m.transaction_id AND m.business_source = 'rule' AND NOT EXISTS (
-       SELECT 1 FROM business_rules r WHERE
-         (r.field = 'category' AND t.category = r.pattern) OR
-         (r.field = 'business_name' AND t.business_name ILIKE '%' || r.pattern || '%'))`,
+       SELECT 1 FROM business_rules r WHERE ${RULE_MATCH})`,
   );
   await applyIncomeRule();
+  await applyIncomeKinds();
+  await linkOpenDocuments();
 }
 
 /** Runs `work` over `items`, a few at a time, and keeps the order of the results. */

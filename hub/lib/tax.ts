@@ -1,5 +1,6 @@
 import { getSetting, q } from "./db";
 import { currentMonth } from "./format";
+import { RULE_JOIN } from "./rules";
 
 /** Tax payments are not business expenses: they are reported apart so the P&L is profit before tax. */
 export function taxKind(name: string): "vat" | "income" | "bl" | null {
@@ -17,18 +18,43 @@ export async function taxRates(): Promise<TaxRates> {
   return { vat: Number(vat), advance: Number(advance), bl: Number(bl) };
 }
 
-export interface BizTx { transaction_id: string; month: string; name: string; amount: number; is_income: boolean; has_doc: boolean }
+export interface BizTx {
+  transaction_id: string;
+  tx_date: Date;
+  month: string;
+  name: string;
+  amount: number;
+  is_income: boolean;
+  category: string;
+  business_source: string | null;
+  business_group: string | null;
+  doc_id: number | null;
+  doc_number: string | null;
+  has_doc: boolean;
+  /** The heading an expense is reported under, and the share of it the tax authority recognises. */
+  label: string;
+  income_pct: number;
+  vat_pct: number;
+}
 
 export async function businessTransactions(year: number): Promise<BizTx[]> {
-  const rows = await q<{ transaction_id: string; month: string; name: string; amount: string; is_income: boolean; has_doc: boolean }>(
-    `SELECT t.transaction_id, t.cashflow_month AS month, t.business_name AS name, t.amount, t.is_income,
-        EXISTS (SELECT 1 FROM documents d WHERE d.transaction_id IN (t.transaction_id, m.business_group)) AS has_doc
+  const rows = await q<Omit<BizTx, "amount" | "income_pct" | "vat_pct"> & { amount: string; income_pct: string; vat_pct: string }>(
+    `SELECT t.transaction_id, t.tx_date, t.cashflow_month AS month, t.business_name AS name, t.amount, t.is_income, t.category,
+        m.business_source, m.business_group, d.id AS doc_id, d.doc_number, d.id IS NOT NULL AS has_doc,
+        coalesce(br.label, t.category) AS label, coalesce(br.income_pct, 100) AS income_pct, coalesce(br.vat_pct, 100) AS vat_pct
      FROM transactions t JOIN tx_meta m USING (transaction_id)
-     WHERE m.is_business AND t.cashflow_month LIKE $1`,
+     LEFT JOIN LATERAL (SELECT id, doc_number FROM documents WHERE transaction_id IN (t.transaction_id, m.business_group) ORDER BY id LIMIT 1) d ON true
+     ${RULE_JOIN}
+     WHERE m.is_business AND t.cashflow_month LIKE $1 ORDER BY t.tx_date DESC, t.transaction_id`,
     [`${year}-%`],
   );
-  return rows.map((r) => ({ ...r, amount: Number(r.amount) }));
+  return rows.map((r) => ({ ...r, amount: Number(r.amount), income_pct: Number(r.income_pct), vat_pct: Number(r.vat_pct) }));
 }
+
+/** Input VAT that may be claimed on an expense, out of the VAT-inclusive amount paid. */
+export const inputVat = (t: BizTx, rate: number) => ((t.amount * rate) / (100 + rate)) * (t.vat_pct / 100);
+/** What the expense takes off the profit: its recognised share, less the VAT that is claimed back. */
+export const recognised = (t: BizTx, rate: number) => Math.max(0, (t.amount * t.income_pct) / 100 - inputVat(t, rate));
 
 export interface VatPeriod {
   label: string;
@@ -61,19 +87,19 @@ export function vatReport(year: number, txs: BizTx[], rate: number): VatPeriod[]
     const turnover = inP.filter((t) => t.is_income && !taxKind(t.name)).reduce((s, t) => s + t.amount, 0);
     const exp = inP.filter((t) => !t.is_income && !taxKind(t.name));
     const expenses = exp.reduce((s, t) => s + t.amount, 0);
-    const documented = exp.filter((t) => t.has_doc).reduce((s, t) => s + t.amount, 0);
+    const claim = (xs: BizTx[]) => xs.reduce((s, t) => s + inputVat(t, rate), 0);
     const vatTx = txs.filter((t) => taxKind(t.name) === "vat" && nextMonths.includes(t.month));
     const paid = vatTx.filter((t) => !t.is_income).reduce((s, t) => s + t.amount, 0);
     const refunds = vatTx.filter((t) => t.is_income).reduce((s, t) => s + t.amount, 0);
     const outputVat = part(turnover);
-    const inputVatDocumented = part(documented);
+    const inputVatDocumented = claim(exp.filter((t) => t.has_doc));
     return {
       label: `${m1.slice(5)}-${m2.slice(5)}/${year}`,
       months: [m1, m2],
       turnover,
       outputVat,
       expenses,
-      inputVat: part(expenses),
+      inputVat: claim(exp),
       inputVatDocumented,
       due: outputVat - inputVatDocumented,
       paid,
@@ -104,11 +130,11 @@ export function taxProjection(year: number, txs: BizTx[], rates: TaxRates): TaxP
   const monthsElapsed = Number(now.slice(0, 4)) > year ? 12 : Number(now.slice(0, 4)) < year ? 0 : Number(now.slice(5));
   const ops = txs.filter((t) => !taxKind(t.name));
   const turnoverYtd = ops.filter((t) => t.is_income).reduce((s, t) => s + t.amount, 0);
-  const expensesYtd = ops.filter((t) => !t.is_income).reduce((s, t) => s + t.amount, 0);
+  const expensesYtd = ops.filter((t) => !t.is_income).reduce((s, t) => s + recognised(t, rates.vat), 0);
   const vatPart = (x: number) => (x * rates.vat) / (100 + rates.vat);
   // Turnover for advances is before VAT.
   const netTurnover = turnoverYtd - vatPart(turnoverYtd);
-  const profitYtd = netTurnover - (expensesYtd - vatPart(expensesYtd));
+  const profitYtd = netTurnover - expensesYtd;
   const scale = monthsElapsed ? 12 / monthsElapsed : 0;
   const paid = (k: "income" | "bl") => txs.filter((t) => taxKind(t.name) === k).reduce((s, t) => s + (t.is_income ? -t.amount : t.amount), 0);
   const advancesExpected = (netTurnover * rates.advance) / 100;

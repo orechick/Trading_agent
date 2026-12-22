@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import { Heebo } from "next/font/google";
+import { Suspense } from "react";
+import { Progress } from "@/components/Progress";
 import { Shell } from "@/components/Nav";
 import "./globals.css";
 
@@ -12,6 +14,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="he" dir="rtl" className={heebo.variable}>
       <body className="font-sans">
+        <Suspense><Progress /></Suspense>
         <Shell>{children}</Shell>
       </body>
     </html>

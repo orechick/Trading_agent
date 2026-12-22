@@ -202,12 +202,54 @@ ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 
 ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS source_ref text;
 CREATE UNIQUE INDEX IF NOT EXISTS doc_source_ref_idx ON hub.documents (source, source_ref) WHERE source_ref IS NOT NULL;
 
+ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS link_locked boolean NOT NULL DEFAULT false;
+
 -- The receipt a transaction belongs to: one client payment can arrive as several credits plus a VAT part.
 ALTER TABLE hub.tx_meta ADD COLUMN IF NOT EXISTS business_group text;
 
 -- Identifies an account in the statement it is imported from, so a newer statement updates the same account.
 ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS external_ref text;
 CREATE UNIQUE INDEX IF NOT EXISTS account_external_ref_idx ON hub.investment_accounts (external_ref) WHERE external_ref IS NOT NULL;
+
+-- How much of an expense the tax authority recognises, per rule: income tax and input VAT are set apart.
+ALTER TABLE hub.business_rules ADD COLUMN IF NOT EXISTS label text;
+ALTER TABLE hub.business_rules ADD COLUMN IF NOT EXISTS income_pct numeric(5,2) NOT NULL DEFAULT 100;
+ALTER TABLE hub.business_rules ADD COLUMN IF NOT EXISTS vat_pct numeric(5,2) NOT NULL DEFAULT 100;
+ALTER TABLE hub.business_rules DROP CONSTRAINT IF EXISTS business_rules_field_check;
+ALTER TABLE hub.business_rules ADD CONSTRAINT business_rules_field_check CHECK (field IN ('business_name','business_prefix','category'));
+
+-- What an income is (salary, bonus, RSU…), and whether the Hub counts a transaction differently from RiseUp.
+ALTER TABLE hub.tx_meta ADD COLUMN IF NOT EXISTS income_kind text;
+ALTER TABLE hub.tx_meta ADD COLUMN IF NOT EXISTS income_kind_source text;
+ALTER TABLE hub.tx_meta ADD COLUMN IF NOT EXISTS excluded_override boolean;
+ALTER TABLE hub.tx_meta ADD COLUMN IF NOT EXISTS override_source text;
+
+-- Transactions as the Hub's cashflow counts them.
+CREATE OR REPLACE VIEW hub.cash_tx AS
+  SELECT t.transaction_id, t.tx_date, t.billing_date, t.business_name, t.amount, t.is_income, t.cashflow_month, t.category,
+    t.expense_type, t.actual_type, t.source, t.source_type, t.is_installment, t.is_excluded,
+    coalesce(m.excluded_override, t.is_excluded) AS excluded, m.excluded_override, m.income_kind
+  FROM hub.transactions t LEFT JOIN hub.tx_meta m USING (transaction_id);
+
+-- One-time: home-office and vehicle bills Ayelet's business shares with the household. The two rules replaced here
+-- never matched, because the bank spells those payees differently.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM hub.settings WHERE key = 'seed_expense_rules') THEN
+    DELETE FROM hub.business_rules WHERE field = 'business_name' AND pattern IN ('ארנונה עירית שוהם', 'חשמל בזק');
+    INSERT INTO hub.business_rules (field, pattern, label, income_pct, vat_pct) VALUES
+      ('business_prefix', 'מועצה מקומית שוהם', 'ארנונה', 25, 0),
+      ('business_prefix', 'מועצה מקומית שהם', 'ארנונה', 25, 0),
+      ('business_prefix', 'בזק ENERGY', 'חשמל', 25, 25),
+      ('business_prefix', 'בזק הוראות קבע', 'חשמל', 25, 25),
+      ('business_prefix', 'פלאפון', 'טלפון נייד', 50, 25),
+      ('business_prefix', 'פנגו', 'חניה', 45, 25),
+      ('business_prefix', 'דרך ארץ', 'כבישי אגרה', 45, 25),
+      ('business_prefix', 'כביש 6', 'כבישי אגרה', 45, 25),
+      ('business_prefix', 'חשבונית ירוקה', 'תוכנה וניהול', 100, 100)
+    ON CONFLICT DO NOTHING;
+    INSERT INTO hub.settings (key, value) VALUES ('seed_expense_rules', 'true');
+  END IF;
+END $$;
 
 -- One-time: tax authorities only a business pays (VAT, self-employed income tax) belong to Ayelet's business.
 DO $$ BEGIN

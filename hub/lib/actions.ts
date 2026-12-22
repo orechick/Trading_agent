@@ -9,6 +9,8 @@ import { q, q1, setSetting } from "./db";
 import { SESSION_COOKIE, safeEqual, sessionToken } from "./auth";
 import { applyBusinessRules, syncRiseup, syncRunning } from "./sync";
 import { isMonth, today } from "./format";
+import { INCOME_KINDS } from "./income";
+import { COMMON } from "./rules";
 import { extractDocument } from "./ocr";
 import { ibkrAccount } from "./backend";
 import { KINDS, LIQUID_KINDS, flexConfigured, syncFlex, writeSnapshot } from "./investments";
@@ -21,6 +23,11 @@ const numOf = (f: FormData, k: string) => {
 const intOrNull = (f: FormData, k: string) => {
   const n = parseInt(str(f, k), 10);
   return Number.isInteger(n) ? n : null;
+};
+/** A 0–100 percentage; an empty or invalid field means fully recognised. */
+const percent = (f: FormData, k: string) => {
+  const n = str(f, k) === "" ? 100 : numOf(f, k);
+  return n >= 0 && n <= 100 ? n : 100;
 };
 const done = () => revalidatePath("/", "layout");
 
@@ -92,6 +99,34 @@ export async function setBusiness(f: FormData) {
   done();
 }
 
+/** Counts a transaction in the cashflow (or leaves it out) regardless of RiseUp; empty goes back to RiseUp's choice. */
+export async function setExcluded(f: FormData) {
+  await guard();
+  const id = str(f, "transaction_id");
+  const value = str(f, "value");
+  if (!id) return;
+  const override = value === "" ? null : value === "1";
+  await q(
+    `INSERT INTO tx_meta (transaction_id, excluded_override, override_source) VALUES ($1, $2, 'manual')
+     ON CONFLICT (transaction_id) DO UPDATE SET excluded_override = EXCLUDED.excluded_override, override_source = 'manual', updated_at = now()`,
+    [id, override],
+  );
+  done();
+}
+
+export async function setIncomeKind(f: FormData) {
+  await guard();
+  const id = str(f, "transaction_id");
+  const kind = str(f, "kind");
+  if (!id || !(kind in INCOME_KINDS)) return;
+  await q(
+    `INSERT INTO tx_meta (transaction_id, income_kind, income_kind_source) VALUES ($1, $2, 'manual')
+     ON CONFLICT (transaction_id) DO UPDATE SET income_kind = EXCLUDED.income_kind, income_kind_source = 'manual', updated_at = now()`,
+    [id, kind],
+  );
+  done();
+}
+
 export async function setTxProject(f: FormData) {
   await guard();
   const id = str(f, "transaction_id");
@@ -131,11 +166,32 @@ export async function setTxAccount(f: FormData) {
 // ---------- business rules ----------
 export async function addRule(f: FormData) {
   await guard();
-  const field = str(f, "field") === "category" ? "category" : "business_name";
+  const field = ["category", "business_prefix"].includes(str(f, "field")) ? str(f, "field") : "business_name";
   const pattern = str(f, "pattern");
   if (pattern.length < 2) return;
-  await q("INSERT INTO business_rules (field, pattern) VALUES ($1, $2) ON CONFLICT DO NOTHING", [field, pattern]);
+  await q("INSERT INTO business_rules (field, pattern, label, income_pct, vat_pct) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING", [
+    field, pattern, str(f, "label") || null, percent(f, "income_pct"), percent(f, "vat_pct"),
+  ]);
   await applyBusinessRules();
+  done();
+}
+
+export async function addCommonRules(f: FormData) {
+  await guard();
+  const group = COMMON.find((g) => g.label === str(f, "group"));
+  if (!group) return;
+  for (const p of group.prefixes) {
+    await q("INSERT INTO business_rules (field, pattern, label, income_pct, vat_pct) VALUES ('business_prefix', $1, $2, $3, $4) ON CONFLICT DO NOTHING", [p, group.label, group.income, group.vat]);
+  }
+  await applyBusinessRules();
+  done();
+}
+
+export async function updateRule(f: FormData) {
+  await guard();
+  await q("UPDATE business_rules SET label = $2, income_pct = $3, vat_pct = $4 WHERE id = $1", [
+    intOrNull(f, "id"), str(f, "label") || null, percent(f, "income_pct"), percent(f, "vat_pct"),
+  ]);
   done();
 }
 
@@ -193,41 +249,87 @@ export async function togglePlanItem(f: FormData) {
   done();
 }
 
-export async function addScenario(f: FormData) {
+interface PlanDraft { title: string; kind: "income" | "expense"; amount: number; month: string; repeat: number }
+
+/** Plan items built in the browser. Anything malformed rejects the whole list, so a plan is never saved in part. */
+function planDrafts(json: string): PlanDraft[] | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json || "[]");
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(raw) || raw.length > 60) return null;
+  const out: PlanDraft[] = [];
+  for (const r of raw as Record<string, unknown>[]) {
+    const amount = Number(r?.amount);
+    const repeat = Number(r?.repeat ?? 1);
+    const title = String(r?.title ?? "").trim().slice(0, 120);
+    if (!title || !(amount > 0 && amount < 1e8) || !isMonth(r?.month) || !Number.isInteger(repeat) || repeat < 1 || repeat > 120) return null;
+    out.push({ title, kind: r.kind === "income" ? "income" : "expense", amount: Math.round(amount * 100) / 100, month: r.month, repeat });
+  }
+  return out;
+}
+
+const insertDrafts = (items: PlanDraft[], projectId: number | null, scenarioId: number | null) =>
+  q(
+    `INSERT INTO plan_items (title, kind, amount, month, repeat_months, project_id, scenario_id)
+     SELECT r.title, r.kind, r.amount, r.month, r.repeat, $2, $3
+     FROM jsonb_to_recordset($1::jsonb) AS r(title text, kind text, amount numeric, month text, repeat int)`,
+    [JSON.stringify(items), projectId, scenarioId],
+  );
+
+/** Saves what the "what if" panel shows as a scenario that can be compared and opened later. */
+export async function saveWhatIf(_prev: string | null, f: FormData): Promise<string | null> {
   await guard();
   const name = str(f, "name");
-  if (!name) return;
+  const items = planDrafts(str(f, "items"));
   const inc = numOf(f, "income_pct");
   const exp = numOf(f, "expense_pct");
-  await q("INSERT INTO scenarios (name, income_pct, expense_pct, notes) VALUES ($1,$2,$3,$4)", [
-    name,
-    Number.isFinite(inc) ? inc : 0,
-    Number.isFinite(exp) ? exp : 0,
-    str(f, "notes") || null,
-  ]);
+  if (!name) return "צריך לתת שם לתרחיש";
+  if (!items || !(Math.abs(inc) <= 100) || !(Math.abs(exp) <= 100)) return "אחד הערכים לא תקין";
+  const row = await q1<{ id: number }>("INSERT INTO scenarios (name, income_pct, expense_pct) VALUES ($1,$2,$3) RETURNING id", [name, inc, exp]);
+  await insertDrafts(items, null, row!.id);
   done();
+  return `התרחיש ״${name}״ נשמר ונוסף לטבלת ההשוואה`;
+}
+
+/** Adds suggested items to the plan in one go. */
+export async function addPlanItems(f: FormData) {
+  await guard();
+  const items = planDrafts(str(f, "items"));
+  if (!items?.length) return;
+  await insertDrafts(items, null, null);
+  done();
+}
+
+/** Saves the funding option chosen in the project planner, for a new project or for an existing one without a plan. */
+export async function saveProjectPlan(_prev: string | null, f: FormData): Promise<string | null> {
+  await guard();
+  const items = planDrafts(str(f, "items"));
+  if (!items?.length) return "אין תכנית לשמירה";
+  let id = intOrNull(f, "project_id");
+  const name = str(f, "name");
+  const budget = numOf(f, "budget");
+  const start = str(f, "start_month");
+  const end = str(f, "end_month");
+  if (!(budget > 0) || !isMonth(start) || !isMonth(end)) return "חסרים תקציב או חודש";
+  if (id) {
+    const found = await q1("UPDATE projects SET budget = $2, start_month = $3, end_month = $4 WHERE id = $1 RETURNING id", [id, budget, start, end]);
+    if (!found) return "הפרויקט לא נמצא";
+    await q("DELETE FROM plan_items WHERE project_id = $1 AND NOT done", [id]);
+  } else {
+    if (!name) return "צריך לתת שם לפרויקט";
+    id = (await q1<{ id: number }>("INSERT INTO projects (name, budget, start_month, end_month) VALUES ($1,$2,$3,$4) RETURNING id", [name, budget, start, end]))!.id;
+  }
+  await insertDrafts(items, id, null);
+  done();
+  return "התכנית נשמרה ונכנסה לתזרים השנתי";
 }
 
 export async function deleteScenario(f: FormData) {
   await guard();
   await q("DELETE FROM scenarios WHERE id = $1", [intOrNull(f, "id")]);
-  done();
-}
-
-export async function addProject(f: FormData) {
-  await guard();
-  const name = str(f, "name");
-  if (!name) return;
-  const budget = numOf(f, "budget");
-  const start = str(f, "start_month");
-  const end = str(f, "end_month");
-  await q("INSERT INTO projects (name, budget, start_month, end_month, notes) VALUES ($1,$2,$3,$4,$5)", [
-    name,
-    budget > 0 ? budget : 0,
-    isMonth(start) ? start : null,
-    isMonth(end) ? end : null,
-    str(f, "notes") || null,
-  ]);
   done();
 }
 
@@ -279,6 +381,24 @@ export async function addSnapshot(f: FormData) {
   if (!account) return;
   await writeSnapshot(id, value, account.currency, asOf, "manual");
   done();
+}
+
+/** Updates many accounts from one report: fields named value_<account id>; empty ones are left alone. */
+export async function bulkSnapshots(_prev: string | null, f: FormData): Promise<string | null> {
+  await guard();
+  const asOf = str(f, "as_of");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf) || asOf > today()) return "תאריך הדוח לא תקין";
+  const accounts = await q<{ id: number; currency: string }>("SELECT id, currency FROM investment_accounts WHERE active");
+  let saved = 0;
+  for (const a of accounts) {
+    const value = numOf(f, `value_${a.id}`);
+    if (str(f, `value_${a.id}`) === "" || !(value >= 0)) continue;
+    const error = await writeSnapshot(a.id, value, a.currency, asOf, "manual");
+    if (error) return error;
+    saved++;
+  }
+  done();
+  return saved ? `עודכנו ${saved} חשבונות` : "לא הוזן אף שווי";
 }
 
 export async function updateAccount(f: FormData) {
@@ -400,7 +520,8 @@ export async function linkDocument(f: FormData) {
   await guard();
   const id = intOrNull(f, "id");
   const tx = str(f, "transaction_id") || null;
-  await q("UPDATE documents SET transaction_id = $2 WHERE id = $1", [id, tx]);
+  // A link the user removes stays removed; one they make is theirs.
+  await q("UPDATE documents SET transaction_id = $2, link_locked = $3 WHERE id = $1", [id, tx, !tx]);
   if (tx) {
     await q(
       `UPDATE documents d SET is_business = true FROM tx_meta m
