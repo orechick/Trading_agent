@@ -124,8 +124,11 @@ async function scoreWithLLM(items: RawItem[]): Promise<{ scored: number; model: 
   if (!routeFor("bulk").length || !items.length) return null;
   let scored = 0, model = "";
   let failures = 0;
-  for (let i = 0; i < items.length && failures < 2; i += 25) {
-    const batch = items.slice(i, i + 25);
+  // Slow free-tier answers must not hold up the daily run: a few batches at once, and what is left when time is up uses the lexicon.
+  const deadline = Date.now() + LLM_BUDGET_MS, batches: RawItem[][] = [];
+  for (let i = 0; i < items.length; i += 25) batches.push(items.slice(i, i + 25));
+  await pool(batches, 3, async (batch) => {
+    if (failures >= 2 || Date.now() > deadline) return;
     const prompt = `You are a financial sentiment classifier. For each numbered item decide what it implies for the NAMED ticker's stock price over the next few weeks.
 Return a JSON array, one object per item: {"i": <number>, "score": <-1..1, negative=bearish, positive=bullish, 0=neutral or irrelevant>, "confidence": <0..1, low for jokes, memes, vague or off-topic text>}.
 
@@ -133,7 +136,7 @@ ${batch.map((it, k) => `${k}. [${it.symbol}] (${it.source}) ${it.title.slice(0, 
     try {
       const r = await callLLM("bulk", prompt, { json: true, maxTokens: 4096 });
       const arr = parseJson<any[]>(r.text);
-      if (!Array.isArray(arr)) { failures++; continue; }
+      if (!Array.isArray(arr)) { failures++; return; }
       model = r.model; failures = 0;
       for (const o of arr) {
         const it = batch[Number(o?.i)];
@@ -143,7 +146,7 @@ ${batch.map((it, k) => `${k}. [${it.symbol}] (${it.source}) ${it.title.slice(0, 
         it.model = r.model; scored++;
       }
     } catch { failures++; /* this batch falls back to the lexicon; stop after two failed batches in a row */ }
-  }
+  });
   return { scored, model };
 }
 
@@ -153,7 +156,7 @@ async function setHealth(source: string, ok: boolean, items: number, error?: str
 }
 
 /** How many symbols and items one collection run looks at: enough for everything held plus the strongest movers, small enough to finish. */
-const FOCUS_STOCKS = 60, MAX_SCORED = 900;
+const FOCUS_STOCKS = 60, MAX_SCORED = 900, LLM_BUDGET_MS = 5 * 60_000;
 
 /** Funds, everything held in a live portfolio, and the stocks that moved most over the last month. */
 async function focusAssets(all: Asset[]): Promise<Asset[]> {
