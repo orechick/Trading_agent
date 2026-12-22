@@ -28,7 +28,7 @@ export async function GET(req: Request) {
           CASE WHEN t.is_income THEN 'הכנסה' ELSE 'הוצאה' END AS kind,
           CASE WHEN t.is_income THEN t.amount ELSE -t.amount END AS amount, d.doc_number, d.id AS doc_id
        FROM transactions t JOIN tx_meta m USING (transaction_id)
-       LEFT JOIN LATERAL (SELECT id, doc_number FROM documents WHERE transaction_id = t.transaction_id ORDER BY id LIMIT 1) d ON true
+       LEFT JOIN LATERAL (SELECT id, doc_number FROM documents WHERE transaction_id IN (t.transaction_id, m.business_group) ORDER BY id LIMIT 1) d ON true
        WHERE m.is_business AND t.cashflow_month LIKE $1 ORDER BY t.tx_date`,
       [`${year}-%`],
     ),

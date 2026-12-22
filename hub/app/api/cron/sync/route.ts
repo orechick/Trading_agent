@@ -1,4 +1,4 @@
-import { syncIfStale, syncRiseup, lastSync } from "@/lib/sync";
+import { dailySync, syncRiseup, lastSync } from "@/lib/sync";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -11,6 +11,6 @@ export async function POST(req: Request) {
 
 /** Scheduled trigger (Vercel Cron sends GET): backfills on first run, refreshes recent months afterwards. */
 export async function GET() {
-  await syncIfStale(6);
+  await dailySync();
   return Response.json({ ok: true, last: await lastSync() });
 }

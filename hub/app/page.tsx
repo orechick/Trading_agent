@@ -5,11 +5,12 @@ import { addMonths, agoLabel, currentMonth, dateLabel, ils, monthLabel } from "@
 import { capacity, monthSummaries, netWorth, projection } from "@/lib/queries";
 import { budgetRows, largeExpenses, seasonalSpikes } from "@/lib/insights";
 import { taxKind } from "@/lib/tax";
-import { lastSync, riseupConfigured, syncIfStale } from "@/lib/sync";
+import { lastSync, riseupConfigured, syncIfStale, syncRunning } from "@/lib/sync";
 import { CashflowBars } from "@/components/Charts";
 import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { syncNow } from "@/lib/actions";
+import { SyncWatcher } from "@/components/SyncWatcher";
 
 export const maxDuration = 300;
 
@@ -17,13 +18,14 @@ export default async function Overview() {
   // Refresh from RiseUp in the background when the data is stale (also covers the first backfill).
   after(() => syncIfStale(6).catch((e) => console.error("[hub] sync failed:", e)));
   const now = currentMonth();
-  const [history, nw, cap, proj, sync, alerts] = await Promise.all([
+  const [history, nw, cap, proj, sync, alerts, syncing] = await Promise.all([
     monthSummaries(addMonths(now, -11), now),
     netWorth(),
     capacity(),
     projection(now, 4, null),
     lastSync(),
     loadAlerts(now),
+    syncRunning(),
   ]);
   const cur = history[history.length - 1];
   const hasData = history.some((m) => m.count > 0);
@@ -35,10 +37,12 @@ export default async function Overview() {
   return (
     <>
       <PageHeader title="סקירה" subtitle={`${monthLabel(now)} · סנכרון אחרון ${agoLabel(sync?.finished_at)}`}>
-        <form action={syncNow}>
-          <input type="hidden" name="months" value="3" />
-          <Submit className="btn-ghost" pendingText="מסנכרן…">סנכרון מ-RiseUp</Submit>
-        </form>
+        {syncing ? <SyncWatcher /> : (
+          <form action={syncNow}>
+            <input type="hidden" name="months" value="3" />
+            <Submit className="btn-ghost" pendingText="מתחיל…">סנכרון מ-RiseUp</Submit>
+          </form>
+        )}
       </PageHeader>
 
       {!riseupConfigured() ? (
@@ -117,7 +121,7 @@ async function loadAlerts(now: string) {
     q<{ business_name: string }>(
       `SELECT t.business_name FROM transactions t JOIN tx_meta m USING (transaction_id)
        WHERE m.is_business AND NOT t.is_excluded AND t.cashflow_month >= $1
-         AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.transaction_id = t.transaction_id)`,
+         AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.transaction_id IN (t.transaction_id, m.business_group))`,
       [addMonths(now, -2)],
     ),
     q<{ c: string }>("SELECT count(*) AS c FROM documents WHERE transaction_id IS NULL AND doc_type IN ('receipt','invoice')"),

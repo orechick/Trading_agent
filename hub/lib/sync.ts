@@ -1,5 +1,7 @@
-import { q, q1 } from "./db";
+import { q, q1, setSetting } from "./db";
 import { addMonths, currentMonth } from "./format";
+import { applyIncomeRule } from "./income";
+import { flexConfigured, syncFlex } from "./investments";
 
 const API = "https://input.riseup.co.il/api/external";
 
@@ -30,6 +32,7 @@ async function riseup<T>(path: string): Promise<T> {
     const res = await fetch(`${API}${path}`, {
       headers: { Authorization: `Bearer ${pat}`, Accept: "application/json" },
       cache: "no-store",
+      signal: AbortSignal.timeout(45_000),
     });
     if (res.status === 429 && attempt < 3) {
       const wait = Number(res.headers.get("Retry-After")) || 5;
@@ -74,7 +77,8 @@ async function upsertTransactions(txs: RiseupTx[]): Promise<void> {
         amount = EXCLUDED.amount, is_income = EXCLUDED.is_income, cashflow_month = EXCLUDED.cashflow_month,
         category = EXCLUDED.category, expense_type = EXCLUDED.expense_type, actual_type = EXCLUDED.actual_type,
         source = EXCLUDED.source, source_type = EXCLUDED.source_type, account_hash = EXCLUDED.account_hash,
-        is_excluded = EXCLUDED.is_excluded, is_installment = EXCLUDED.is_installment, raw = EXCLUDED.raw, synced_at = now()`,
+        is_excluded = EXCLUDED.is_excluded, is_installment = EXCLUDED.is_installment, raw = EXCLUDED.raw, synced_at = now()
+     WHERE transactions.raw IS DISTINCT FROM EXCLUDED.raw`,
     [JSON.stringify(rows)],
   );
 }
@@ -99,6 +103,22 @@ export async function applyBusinessRules(): Promise<void> {
          (r.field = 'category' AND t.category = r.pattern) OR
          (r.field = 'business_name' AND t.business_name ILIKE '%' || r.pattern || '%'))`,
   );
+  await applyIncomeRule();
+}
+
+/** Runs `work` over `items`, a few at a time, and keeps the order of the results. */
+async function inParallel<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        results[i] = await work(items[i]);
+      }
+    }),
+  );
+  return results;
 }
 
 async function saveSnapshot(kind: string, path: string): Promise<void> {
@@ -132,17 +152,6 @@ async function doSync(monthsBack: number): Promise<SyncResult> {
   let txCount = 0;
   const problems: string[] = [];
   try {
-    for (const m of months) {
-      const { transactions } = await riseup<{ transactions: RiseupTx[] }>(`/transactions?cashflowMonth=${m}`);
-      // A transaction RiseUp moved to another month or deleted must not linger under this month.
-      await q("DELETE FROM transactions WHERE cashflow_month = $1 AND transaction_id <> ALL($2::text[])", [
-        m,
-        transactions.map((t) => t.transactionId),
-      ]);
-      await upsertTransactions(transactions);
-      txCount += transactions.length;
-    }
-    await applyBusinessRules();
     const snapshots: [string, string][] = [
       ["balances", "/balances/current"],
       ["mortgage", "/mortgages"],
@@ -152,13 +161,27 @@ async function doSync(monthsBack: number): Promise<SyncResult> {
       ["benchmarks", "/benchmarks"],
       ["budget", "/budget/current"],
     ];
-    for (const [kind, path] of snapshots) {
-      try {
-        await saveSnapshot(kind, path);
-      } catch (e) {
-        problems.push(`${kind}: ${(e as Error).message}`);
-      }
+    const [fetched] = await Promise.all([
+      inParallel(months, 4, async (m) => (await riseup<{ transactions: RiseupTx[] }>(`/transactions?cashflowMonth=${m}`)).transactions),
+      inParallel(snapshots, 3, async ([kind, path]) => {
+        try {
+          await saveSnapshot(kind, path);
+        } catch (e) {
+          problems.push(`${kind}: ${(e as Error).message}`);
+        }
+      }),
+    ]);
+    // Written oldest month first, so a transaction that moved between months ends up under its latest one.
+    for (const [i, m] of months.entries()) {
+      // A transaction RiseUp moved to another month or deleted must not linger under this month.
+      await q("DELETE FROM transactions WHERE cashflow_month = $1 AND transaction_id <> ALL($2::text[])", [
+        m,
+        fetched[i].map((t) => t.transactionId),
+      ]);
+      await upsertTransactions(fetched[i]);
+      txCount += fetched[i].length;
     }
+    await applyBusinessRules();
     const message = problems.length ? `חלקי — ${problems.join("; ")}` : "הסנכרון הושלם";
     await q("UPDATE sync_log SET finished_at = now(), ok = true, tx_count = $2, message = $3 WHERE id = $1", [
       log!.id,
@@ -181,6 +204,22 @@ export async function lastSync() {
   return q1<{ started_at: Date; finished_at: Date | null; ok: boolean | null; tx_count: number | null; message: string | null }>(
     "SELECT started_at, finished_at, ok, tx_count, message FROM sync_log WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1",
   );
+}
+
+/** True while a sync that started recently has not finished. */
+export async function syncRunning(): Promise<boolean> {
+  return Boolean(await q1("SELECT 1 AS x FROM sync_log WHERE finished_at IS NULL AND started_at > now() - interval '3 minutes' LIMIT 1"));
+}
+
+/** The daily job: RiseUp, then IBKR when it is connected. IBKR's result is kept for the settings page. */
+export async function dailySync(): Promise<void> {
+  await syncIfStale(6);
+  if (!flexConfigured()) return;
+  try {
+    await setSetting("ibkr_status", { ok: true, message: await syncFlex(), at: new Date().toISOString() });
+  } catch (e) {
+    await setSetting("ibkr_status", { ok: false, message: (e as Error).message, at: new Date().toISOString() });
+  }
 }
 
 /** Used by the background timer: the first run backfills two years, later runs refresh recent months. */

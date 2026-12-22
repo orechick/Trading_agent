@@ -2,6 +2,7 @@ import { getSetting, getSnapshot, q } from "@/lib/db";
 import { addMonths, currentMonth, dateLabel, ils, monthLabel, monthsDiff, today } from "@/lib/format";
 import { INVEST_SQL, baseline, netWorth, type Loan, type Mortgage } from "@/lib/queries";
 import { tradingConfigured } from "@/lib/backend";
+import { flexConfigured } from "@/lib/investments";
 import { Donut, SimpleBars, ValueLine } from "@/components/Charts";
 import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
@@ -114,7 +115,7 @@ export default async function InvestmentsPage() {
                       <td><div className="font-medium">{a.name}</div><div className="text-xs text-muted">{[a.provider, a.owner].filter(Boolean).join(" · ")}</div></td>
                       <td><Chip tone={a.liquid ? "brand" : "muted"}>{KIND[a.kind] ?? a.kind}</Chip></td>
                       <td className="text-end"><Money value={a.value_ils} className="font-semibold" />{a.currency !== "ILS" ? <div className="num text-xs text-muted">{a.currency} {Math.round(a.value).toLocaleString()}</div> : null}</td>
-                      <td className="text-xs">{a.as_of ? <span className={stale ? "text-warn" : "text-muted"}>{dateLabel(a.as_of)}{a.source === "ibkr" ? " · IBKR" : ""}</span> : <span className="text-warn">אין שווי</span>}</td>
+                      <td className="text-xs">{a.as_of ? <span className={stale ? "text-warn" : "text-muted"}>{dateLabel(a.as_of)}{a.source === "ibkr" ? " · IBKR" : a.source === "maslaka" ? " · מסלקה" : a.source === "ibi" ? " · דוח IBI" : ""}</span> : <span className="text-warn">אין שווי</span>}</td>
                       <td className="text-end">{dep ? <Money value={dep} /> : <span className="text-slate-300">—</span>}</td>
                       <td className="text-end">{dep && a.value_ils ? <Money value={a.value_ils - dep} signed /> : <span className="text-slate-300">—</span>}</td>
                       <td>
@@ -134,7 +135,7 @@ export default async function InvestmentsPage() {
                           <input name="as_of" type="date" defaultValue={today()} className="input !w-32 !px-2 !py-1 text-xs" />
                           <button className="btn-ghost">עדכן</button>
                         </form>
-                        {a.provider.toUpperCase().includes("IBKR") && tradingConfigured() ? (
+                        {a.provider.toUpperCase().includes("IBKR") && tradingConfigured() && !flexConfigured() ? (
                           <ActionForm action={pullIbkr} className="mt-1">
                             <input type="hidden" name="account_id" value={a.id} />
                             <Submit className="btn-ghost" pendingText="מושך…">משוך מ-IBKR</Submit>
@@ -166,7 +167,7 @@ export default async function InvestmentsPage() {
         </form>
         </details>
         <p className="mt-2 text-xs text-muted">
-          ל-IBI, לפנסיה, לגמל ולהשתלמות אין API פתוח — השווי מתעדכן ידנית (מומלץ פעם בחודש/רבעון מהדוח). חשבון דולרי מומר לפי שער {usd ? usd.toFixed(3) : "שלא הוגדר עדיין (הגדרות)"}.
+          פנסיה, גמל והשתלמות מתעדכנים מדוח המסלקה הפנסיונית, IBKR מתעדכן אוטומטית אחרי חיבור (הגדרות), ו-IBI מהדוח החודשי. אפשר גם לעדכן ידנית. חשבון דולרי מומר לפי שער {usd ? usd.toFixed(3) : "שלא הוגדר עדיין (הגדרות)"}.
         </p>
       </div>
 

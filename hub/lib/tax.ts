@@ -22,7 +22,7 @@ export interface BizTx { transaction_id: string; month: string; name: string; am
 export async function businessTransactions(year: number): Promise<BizTx[]> {
   const rows = await q<{ transaction_id: string; month: string; name: string; amount: string; is_income: boolean; has_doc: boolean }>(
     `SELECT t.transaction_id, t.cashflow_month AS month, t.business_name AS name, t.amount, t.is_income,
-        EXISTS (SELECT 1 FROM documents d WHERE d.transaction_id = t.transaction_id) AS has_doc
+        EXISTS (SELECT 1 FROM documents d WHERE d.transaction_id IN (t.transaction_id, m.business_group)) AS has_doc
      FROM transactions t JOIN tx_meta m USING (transaction_id)
      WHERE m.is_business AND t.cashflow_month LIKE $1`,
     [`${year}-%`],

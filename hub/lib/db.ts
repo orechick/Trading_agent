@@ -202,6 +202,13 @@ ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 
 ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS source_ref text;
 CREATE UNIQUE INDEX IF NOT EXISTS doc_source_ref_idx ON hub.documents (source, source_ref) WHERE source_ref IS NOT NULL;
 
+-- The receipt a transaction belongs to: one client payment can arrive as several credits plus a VAT part.
+ALTER TABLE hub.tx_meta ADD COLUMN IF NOT EXISTS business_group text;
+
+-- Identifies an account in the statement it is imported from, so a newer statement updates the same account.
+ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS external_ref text;
+CREATE UNIQUE INDEX IF NOT EXISTS account_external_ref_idx ON hub.investment_accounts (external_ref) WHERE external_ref IS NOT NULL;
+
 -- One-time: tax authorities only a business pays (VAT, self-employed income tax) belong to Ayelet's business.
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM hub.settings WHERE key = 'seed_tax_rules') THEN

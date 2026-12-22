@@ -1,24 +1,34 @@
 import { getSetting, q } from "@/lib/db";
 import { agoLabel } from "@/lib/format";
-import { riseupConfigured } from "@/lib/sync";
+import { riseupConfigured, syncRunning } from "@/lib/sync";
+import { flexConfigured } from "@/lib/investments";
+import { ActionForm } from "@/components/ActionForm";
+import { SyncWatcher } from "@/components/SyncWatcher";
 import { ocrConfigured } from "@/lib/ocr";
 import { tradingConfigured, tradingSummary } from "@/lib/backend";
 import { Chip, PageHeader } from "@/components/ui";
 import { Submit } from "@/components/Submit";
-import { logout, saveSettings, syncNow } from "@/lib/actions";
+import { logout, pullFlex, saveSettings, syncNow } from "@/lib/actions";
 
 export default async function SettingsPage() {
-  const [logs, counts, emergency, usd, trading] = await Promise.all([
+  const [logs, counts, emergency, usd, trading, syncing, ibkr, storage] = await Promise.all([
     q<{ id: number; started_at: Date; finished_at: Date | null; ok: boolean | null; tx_count: number | null; message: string | null }>("SELECT * FROM sync_log ORDER BY id DESC LIMIT 8"),
     q<{ tx: string; first: string | null; last: string | null; docs: string }>("SELECT (SELECT count(*) FROM transactions) AS tx, (SELECT min(cashflow_month) FROM transactions) AS first, (SELECT max(cashflow_month) FROM transactions) AS last, (SELECT count(*) FROM documents) AS docs"),
     getSetting<number>("emergency_months", 4),
     getSetting<number | null>("usd_ils", null),
     tradingSummary(),
+    syncRunning(),
+    getSetting<{ ok: boolean; message: string; at: string } | null>("ibkr_status", null),
+    q<{ hub: string; db: string }>(
+      `SELECT pg_database_size(current_database()) AS db,
+          coalesce((SELECT sum(pg_total_relation_size(c.oid)) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'hub' AND c.relkind = 'r'), 0) AS hub`),
   ]);
   const c = counts[0];
+  const mb = (bytes: string) => `${(Number(bytes) / 1_048_576).toFixed(1)}MB`;
   const CONNECTIONS: [string, boolean, string][] = [
     ["RiseUp", riseupConfigured(), riseupConfigured() ? "טוקן מוגדר · קריאה בלבד" : "חסר RISEUP_PAT"],
     ["Trading Agent", Boolean(trading), tradingConfigured() ? (trading ? "מחובר" : "מוגדר אך לא עונה") : "חסר BACKEND_URL"],
+    ["Interactive Brokers", flexConfigured() && ibkr?.ok !== false, flexConfigured() ? (ibkr?.message ?? "מוגדר · עדיין לא נמשך") : "חסר IBKR_FLEX_TOKEN או IBKR_FLEX_QUERY_ID"],
     ["זיהוי מסמכים (OCR)", ocrConfigured(), ocrConfigured() ? "Gemini" : "חסר GOOGLE_AI_API_KEY"],
     ["גישת מכונה (Bridge)", Boolean(process.env.BRIDGE_TOKEN), process.env.BRIDGE_TOKEN ? "BRIDGE_TOKEN מוגדר" : "חסר BRIDGE_TOKEN"],
   ];
@@ -36,7 +46,8 @@ export default async function SettingsPage() {
               <li key={name} className="flex items-center justify-between"><span>{name}</span><span className="flex items-center gap-2"><span className="text-xs text-muted">{detail}</span><Chip tone={ok ? "pos" : "warn"}>{ok ? "פעיל" : "לא פעיל"}</Chip></span></li>
             ))}
           </ul>
-          <p className="mt-3 text-xs text-muted">IBI, קרנות פנסיה, גמל והשתלמות אינם מציעים API ללקוחות פרטיים, ולכן השווי שלהם מתעדכן ידנית במסך ההשקעות.</p>
+          <p className="mt-3 text-xs text-muted">פנסיה, גמל והשתלמות מתעדכנים מדוח המסלקה הפנסיונית, ו-IBI מהדוח החודשי. אפשר גם לעדכן ידנית במסך ההשקעות.</p>
+          {flexConfigured() ? <ActionForm action={pullFlex} className="mt-3"><Submit className="btn-ghost" pendingText="מושך… עד חצי דקה">משוך עכשיו מ-IBKR</Submit></ActionForm> : null}
         </div>
         <div className="card">
           <div className="card-title">פרמטרים</div>
@@ -48,12 +59,21 @@ export default async function SettingsPage() {
           <p className="mt-2 text-xs text-muted">שער הדולר נמשך מה-Trading Agent כשהוא זמין; הערך כאן משמש רק כשאין שער חי.</p>
         </div>
         <div className="card lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="card-title !mb-1">גיבוי הנתונים</div>
+              <p className="text-xs text-muted">קובץ אחד עם כל העסקאות, התיוגים, המסמכים וההשקעות. למסד הנתונים אין גיבוי אוטומטי, לכן כדאי להוריד פעם בחודש. בשימוש: {mb(storage[0].hub)} מתוך {mb(storage[0].db)} במסד המשותף.</p>
+            </div>
+            <a className="btn" href="/api/bridge/backup" download>הורדת גיבוי</a>
+          </div>
+        </div>
+        <div className="card lg:col-span-2">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="card-title !mb-0">סנכרון RiseUp</div>
-            <div className="flex gap-2">
+            {syncing ? <SyncWatcher /> : <div className="flex gap-2">
               <form action={syncNow}><input type="hidden" name="months" value="3" /><Submit className="btn" pendingText="מסנכרן…">סנכרן 3 חודשים</Submit></form>
               <form action={syncNow}><input type="hidden" name="months" value="24" /><Submit className="btn-ghost !py-2" pendingText="מסנכרן…">טעינה מלאה (24 חודשים)</Submit></form>
-            </div>
+            </div>}
           </div>
           <p className="mb-2 text-xs text-muted">סנכרון אוטומטי רץ ברקע כל כמה שעות. RiseUp הוא מקור לקריאה בלבד — תיוגים, קישורי מסמכים ותכנון נשמרים כאן לפי מזהה העסקה.</p>
           <div className="overflow-x-auto">

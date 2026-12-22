@@ -7,6 +7,8 @@ import { Submit } from "@/components/Submit";
 import { addRule, deleteRule, saveTaxSettings, setBusiness } from "@/lib/actions";
 import { TAX_LABEL, businessTransactions, taxKind, taxProjection, taxRates, vatReport } from "@/lib/tax";
 
+const TAG: Record<string, string> = { rule: "כלל", vat_split: "לקוח, עם מע״מ", poalim: "מזדמן מהפועלים" };
+
 export default async function BusinessPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
   const thisYear = Number(currentMonth().slice(0, 4));
@@ -14,11 +16,11 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
   const onlyMissing = sp.missing === "1";
 
   const [txs, rules, suggestions, categories] = await Promise.all([
-    q<{ transaction_id: string; tx_date: Date; cashflow_month: string; business_name: string; amount: string; is_income: boolean; category: string; business_source: string | null; doc_id: number | null; doc_number: string | null }>(
-      `SELECT t.transaction_id, t.tx_date, t.cashflow_month, t.business_name, t.amount, t.is_income, t.category, m.business_source,
+    q<{ transaction_id: string; tx_date: Date; cashflow_month: string; business_name: string; amount: string; is_income: boolean; category: string; business_source: string | null; business_group: string | null; doc_id: number | null; doc_number: string | null }>(
+      `SELECT t.transaction_id, t.tx_date, t.cashflow_month, t.business_name, t.amount, t.is_income, t.category, m.business_source, m.business_group,
           d.id AS doc_id, d.doc_number
        FROM transactions t JOIN tx_meta m USING (transaction_id)
-       LEFT JOIN LATERAL (SELECT id, doc_number FROM documents WHERE transaction_id = t.transaction_id ORDER BY id LIMIT 1) d ON true
+       LEFT JOIN LATERAL (SELECT id, doc_number FROM documents WHERE transaction_id IN (t.transaction_id, m.business_group) ORDER BY id LIMIT 1) d ON true
        WHERE m.is_business AND t.cashflow_month LIKE $1 ORDER BY t.tx_date DESC`,
       [`${year}-%`],
     ),
@@ -47,16 +49,26 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
   const vat = vatReport(year, bizTx, rates.vat);
   const proj = taxProjection(year, bizTx, rates);
 
+  // Bank amounts include VAT, which is collected for the state: income, expenses and profit are shown without it.
+  const beforeVat = (x: number) => (x * 100) / (100 + rates.vat);
   const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, "0")}`);
   const byMonth = months.map((month) => {
     const rows = txs.filter((t) => t.cashflow_month === month);
-    const income = rows.filter((t) => t.is_income).reduce((s, t) => s + Number(t.amount), 0);
-    const expense = rows.filter((t) => !t.is_income && !taxKind(t.business_name)).reduce((s, t) => s + Number(t.amount), 0);
-    return { month, income, expense, net: income - expense, missing: rows.filter((t) => !t.doc_id).length, count: rows.length };
+    const income = beforeVat(rows.filter((t) => t.is_income && !taxKind(t.business_name)).reduce((s, t) => s + Number(t.amount), 0));
+    const expense = beforeVat(rows.filter((t) => !t.is_income && !taxKind(t.business_name)).reduce((s, t) => s + Number(t.amount), 0));
+    return { month, income, expense, net: income - expense, count: rows.length };
   });
   const income = byMonth.reduce((s, m) => s + m.income, 0);
   const expense = byMonth.reduce((s, m) => s + m.expense, 0);
-  const needInvoice = txs.filter((t) => !taxKind(t.business_name));
+  // One client payment can be several bank credits; it needs one invoice, so only its first credit is counted.
+  const receipts = new Set<string>();
+  const needInvoice = txs.filter((t) => {
+    if (taxKind(t.business_name)) return false;
+    if (!t.business_group) return true;
+    if (receipts.has(t.business_group)) return false;
+    receipts.add(t.business_group);
+    return true;
+  });
   const missing = needInvoice.filter((t) => !t.doc_id);
   const taxes = { vat: 0, income: 0, bl: 0 };
   for (const t of txs) {
@@ -65,7 +77,7 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
   }
   const taxTotal = taxes.vat + taxes.income + taxes.bl;
   const byCategory = new Map<string, number>();
-  for (const t of txs.filter((t) => !t.is_income && !taxKind(t.business_name))) byCategory.set(t.category, (byCategory.get(t.category) ?? 0) + Number(t.amount));
+  for (const t of txs.filter((t) => !t.is_income && !taxKind(t.business_name))) byCategory.set(t.category, (byCategory.get(t.category) ?? 0) + beforeVat(Number(t.amount)));
   const shown = onlyMissing ? missing : txs;
 
   return (
@@ -78,8 +90,8 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
       </PageHeader>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <Stat label="הכנסות העסק" value={ils(income)} />
-        <Stat label="הוצאות העסק" value={ils(expense)} />
+        <Stat label="הכנסות לפני מע״מ" value={ils(income)} hint={`נכנסו לבנק ${ils(income * (1 + rates.vat / 100))}`} />
+        <Stat label="הוצאות לפני מע״מ" value={ils(expense)} />
         <Stat label="רווח לפני מס" value={ils(income - expense)} tone={income - expense >= 0 ? "pos" : "neg"} />
         <Stat label="מסים ששולמו" value={ils(taxTotal)} hint={`מע״מ ${ils(taxes.vat)} · מס הכנסה ${ils(taxes.income)} · ב״ל ${ils(taxes.bl)}`} />
         <Stat label="עסקאות בלי חשבונית" value={String(missing.length)} tone={missing.length ? "warn" : "pos"} hint={`מתוך ${needInvoice.length} עסקאות, בלי תשלומי מסים`} />
@@ -205,7 +217,7 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
                         <form action={setBusiness} className="flex items-center gap-1">
                           <input type="hidden" name="transaction_id" value={t.transaction_id} />
                           <input type="hidden" name="value" value="0" />
-                          <span className="text-xs text-muted">{t.business_source === "rule" ? "כלל" : "ידני"}</span>
+                          <span className="text-xs text-muted">{TAG[t.business_source ?? ""] ?? "ידני"}</span>
                           <button className="btn-danger">הסר</button>
                         </form>
                       </td>

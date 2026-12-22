@@ -4,13 +4,14 @@ import { DOC_TYPES, insertDocument, isBusinessTx, matchTransaction } from "./doc
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { q, q1, setSetting } from "./db";
 import { SESSION_COOKIE, safeEqual, sessionToken } from "./auth";
-import { applyBusinessRules, syncRiseup } from "./sync";
+import { applyBusinessRules, syncRiseup, syncRunning } from "./sync";
 import { isMonth, today } from "./format";
 import { extractDocument } from "./ocr";
-import { ibkrAccount, usdIls } from "./backend";
-import { getSetting } from "./db";
+import { ibkrAccount } from "./backend";
+import { KINDS, LIQUID_KINDS, flexConfigured, syncFlex, writeSnapshot } from "./investments";
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const numOf = (f: FormData, k: string) => {
@@ -59,7 +60,12 @@ export async function logout() {
 export async function syncNow(f: FormData) {
   await guard();
   const months = Math.min(36, Math.max(1, intOrNull(f, "months") ?? 3));
-  await syncRiseup(months);
+  if (!(await syncRunning())) {
+    // The log row is what the page watches, so wait only until it exists and let the sync finish in the background.
+    const sync = syncRiseup(months);
+    after(() => sync);
+    await Promise.race([sync, new Promise((r) => setTimeout(r, 300))]);
+  }
   done();
 }
 
@@ -243,27 +249,13 @@ export async function deleteProject(f: FormData) {
 }
 
 // ---------- investments ----------
-const KINDS = ["brokerage", "pension", "gemel", "hishtalmut", "gemel_invest", "savings_policy", "deposit", "real_estate", "other"];
-
-async function fxRate(currency: string): Promise<number | null> {
-  if (currency === "ILS") return 1;
-  if (currency !== "USD") return null;
-  const live = await usdIls();
-  if (live) {
-    await setSetting("usd_ils", live);
-    return live;
-  }
-  const saved = await getSetting<number | null>("usd_ils", null);
-  return saved;
-}
-
 export async function addAccount(f: FormData) {
   await guard();
   const name = str(f, "name");
   if (!name) return;
   const kind = KINDS.includes(str(f, "kind")) ? str(f, "kind") : "other";
   const currency = str(f, "currency") === "USD" ? "USD" : "ILS";
-  const liquid = ["brokerage", "deposit", "gemel_invest", "savings_policy"].includes(kind);
+  const liquid = LIQUID_KINDS.includes(kind);
   const deposit = numOf(f, "monthly_deposit");
   const cap = numOf(f, "yearly_cap");
   const row = await q1<{ id: number }>(
@@ -275,17 +267,6 @@ export async function addAccount(f: FormData) {
   const value = numOf(f, "value");
   if (row && value >= 0 && str(f, "value") !== "") await writeSnapshot(row.id, value, currency, today(), "manual");
   done();
-}
-
-async function writeSnapshot(accountId: number, value: number, currency: string, asOf: string, source: string): Promise<string | null> {
-  const rate = await fxRate(currency);
-  if (!rate) return "חסר שער דולר — יש להזין אותו בהגדרות";
-  await q(
-    `INSERT INTO investment_snapshots (account_id, as_of, value, value_ils, source) VALUES ($1,$2,$3,$4,$5)
-     ON CONFLICT (account_id, as_of) DO UPDATE SET value = EXCLUDED.value, value_ils = EXCLUDED.value_ils, source = EXCLUDED.source`,
-    [accountId, asOf, value, value * rate, source],
-  );
-  return null;
 }
 
 export async function addSnapshot(f: FormData) {
@@ -324,6 +305,21 @@ export async function archiveAccount(f: FormData) {
 }
 
 /** Records today's IBKR net liquidation from the Trading Agent backend — only when its gateway is really connected. */
+export async function pullFlex(_prev: string | null, _f: FormData): Promise<string | null> {
+  await guard();
+  if (!flexConfigured()) return "IBKR עדיין לא חובר";
+  let message: string;
+  try {
+    message = await syncFlex();
+    await setSetting("ibkr_status", { ok: true, message, at: new Date().toISOString() });
+  } catch (e) {
+    message = (e as Error).message;
+    await setSetting("ibkr_status", { ok: false, message, at: new Date().toISOString() });
+  }
+  done();
+  return message;
+}
+
 export async function pullIbkr(_prev: string | null, f: FormData): Promise<string | null> {
   await guard();
   const id = intOrNull(f, "account_id");
