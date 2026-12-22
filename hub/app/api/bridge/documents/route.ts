@@ -63,6 +63,7 @@ export async function POST(req: Request) {
     amount,
     docDate: date,
     docNumber: given.docNumber ?? ocr?.doc_number ?? null,
+    expiresOn: isDate(body.expiresOn) ? body.expiresOn : null,
     isBusiness: body.isBusiness === true || (await isBusinessTx(txId)),
     transactionId: txId,
     notes: typeof body.notes === "string" ? body.notes.slice(0, 500) : null,

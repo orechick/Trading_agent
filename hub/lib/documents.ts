@@ -55,6 +55,7 @@ export interface NewDocument {
   amount?: number | null;
   docDate?: string | null;
   docNumber?: string | null;
+  expiresOn?: string | null;
   isBusiness?: boolean;
   transactionId?: string | null;
   notes?: string | null;
@@ -67,8 +68,8 @@ export interface NewDocument {
 export async function insertDocument(d: NewDocument): Promise<{ id: number; transactionId: string | null } | null> {
   const row = await q1<{ id: number; transaction_id: string | null }>(
     `INSERT INTO documents (filename, mime, size, data, doc_type, vendor, amount, doc_date, doc_number, is_business,
-        transaction_id, notes, ocr, source, source_ref)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+        transaction_id, notes, ocr, source, source_ref, expires_on)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
      ON CONFLICT (source, source_ref) WHERE source_ref IS NOT NULL DO NOTHING
      RETURNING id, transaction_id`,
     [
@@ -87,6 +88,7 @@ export async function insertDocument(d: NewDocument): Promise<{ id: number; tran
       d.ocr ? JSON.stringify(d.ocr) : null,
       d.source ?? "upload",
       d.sourceRef ?? null,
+      d.expiresOn ?? null,
     ],
   );
   return row ? { id: row.id, transactionId: row.transaction_id } : null;
