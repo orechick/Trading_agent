@@ -20,19 +20,25 @@ async function logFetch(symbol: string, provider: string, ok: boolean, rows: num
   await q("INSERT INTO price_fetch_log(symbol,provider,ok,rows,error) VALUES($1,$2,$3,$4,$5)", [symbol, provider, ok, rows, error?.slice(0, 300) ?? null]);
 }
 
+const EPOCH = Date.UTC(2000, 0, 1);
+const dayNo = (date: string) => Math.round((Date.parse(date + "T00:00:00Z") - EPOCH) / DAY);
+const dayIso = (n: number) => iso(new Date(EPOCH + n * DAY));
+
+/** Merge bars into the packed yearly blocks; `replace` drops whatever the new history does not contain. */
 async function storeBars(symbol: string, bars: Bar[], source: string, replace: boolean) {
-  // Rewrite only what differs, so a reload does not leave a dead copy of the whole history on disk.
-  if (replace && bars.length) await q("DELETE FROM prices WHERE symbol=$1 AND NOT (date = ANY($2::date[]))", [symbol, bars.map((b) => b.date)]);
-  for (let i = 0; i < bars.length; i += 1000) {
-    const chunk = bars.slice(i, i + 1000);
-    await q(
-      `INSERT INTO prices(symbol,date,close,source)
-       SELECT $1, d::date, c, $2 FROM unnest($3::text[], $4::numeric[]) AS t(d,c)
-       ON CONFLICT(symbol,date) DO UPDATE SET close=EXCLUDED.close, source=EXCLUDED.source
-       WHERE prices.close IS DISTINCT FROM EXCLUDED.close OR prices.source IS DISTINCT FROM EXCLUDED.source`,
-      [symbol, source, chunk.map((b) => b.date), chunk.map((b) => b.close)],
-    );
-  }
+  if (!bars.length) return;
+  const byDay = new Map(bars.map((b) => [dayNo(b.date), b.close]));
+  await q(
+    `WITH n AS (SELECT d, c FROM unnest($3::int[], $4::float8[]) AS t(d, c)),
+     gone AS (DELETE FROM price_blocks WHERE $5 AND symbol = $1 AND NOT (year = ANY (SELECT extract(year FROM DATE '2000-01-01' + d)::smallint FROM n))),
+     old AS (SELECT u.d::int AS d, u.c FROM price_blocks b, unnest(b.days, b.closes) AS u(d, c)
+             WHERE NOT $5 AND b.symbol = $1 AND b.year = ANY (SELECT extract(year FROM DATE '2000-01-01' + d)::smallint FROM n)),
+     m AS (SELECT d, c FROM n UNION ALL SELECT d, c FROM old WHERE d NOT IN (SELECT d FROM n))
+     INSERT INTO price_blocks AS b (symbol, year, days, closes, source)
+       SELECT $1, extract(year FROM DATE '2000-01-01' + d)::smallint, array_agg(d::smallint ORDER BY d), array_agg(c ORDER BY d), $2 FROM m GROUP BY 2
+     ON CONFLICT (symbol, year) DO UPDATE SET days = EXCLUDED.days, closes = EXCLUDED.closes, source = EXCLUDED.source
+       WHERE (b.days, b.closes, b.source) IS DISTINCT FROM (EXCLUDED.days, EXCLUDED.closes, EXCLUDED.source)`,
+    [symbol, source, [...byDay.keys()], [...byDay.values()], replace]);
 }
 
 export interface RefreshResult { symbol: string; ok: boolean; provider?: string; rows: number; lastDate?: string; error?: string; skipped?: boolean }
@@ -134,22 +140,25 @@ export async function loadMatrix(opts: { symbols?: string[]; start?: string; end
   const wanted = opts.symbols ? all.filter((a) => opts.symbols!.includes(a.symbol)) : all;
   const assets: Record<string, Asset> = Object.fromEntries(wanted.map((a) => [a.symbol, a]));
   const symbols = wanted.map((a) => a.symbol);
-  const rows = await q<{ symbol: string; date: string; close: number }>(
-    `SELECT symbol, date, close FROM prices WHERE symbol = ANY($1) AND date >= $2 AND date <= $3 ORDER BY date`,
-    [[...symbols, FX_SYMBOL], opts.start ?? "1900-01-01", opts.end ?? "2999-12-31"],
-  );
-  const raw: Record<string, Map<string, number>> = {};
-  const dateSet = new Set<string>();
-  for (const r of rows) {
-    (raw[r.symbol] ??= new Map()).set(r.date, r.close);
-    if (r.symbol !== FX_SYMBOL) dateSet.add(r.date);
+  const from = opts.start ? dayNo(opts.start) : -Infinity, to = opts.end ? dayNo(opts.end) : Infinity;
+  const blocks = await q<{ symbol: string; days: number[]; closes: number[] }>(
+    `SELECT symbol, days, closes FROM price_blocks WHERE symbol = ANY($1) AND year BETWEEN $2 AND $3`,
+    [[...symbols, FX_SYMBOL], Number((opts.start ?? "1900").slice(0, 4)), Number((opts.end ?? "2999").slice(0, 4))]);
+  const raw: Record<string, typeof blocks> = {};
+  const daySet = new Set<number>();
+  for (const b of blocks) {
+    let any = false;
+    for (const d of b.days) if (d >= from && d <= to) { any = true; if (b.symbol !== FX_SYMBOL) daySet.add(d); }
+    if (any) (raw[b.symbol] ??= []).push(b);
   }
-  const dates = [...dateSet].sort();
+  const days = [...daySet].sort((a, b) => a - b), at = new Map(days.map((d, i) => [d, i])), dates = days.map(dayIso);
   // Holidays are bridged, but a series that simply stops (delisted, or no longer refreshed) ends after two
   // weeks: carried forward forever it would look like a riskless asset and the optimisers would load up on it.
-  const ffill = (m: Map<string, number> | undefined, maxTail = MAX_STALE): (number | null)[] => {
+  const ffill = (own: typeof blocks, maxTail = MAX_STALE): (number | null)[] => {
+    const col: (number | null)[] = new Array(days.length).fill(null);
+    for (const b of own) b.days.forEach((d, k) => { const i = at.get(d); if (i != null) col[i] = b.closes[k]; });
     let last: number | null = null, lastAt = -1;
-    const col = dates.map((d, i) => { const v = m?.get(d); if (v != null) { last = v; lastAt = i; } return last; });
+    for (let i = 0; i < col.length; i++) if (col[i] != null) { last = col[i]; lastAt = i; } else col[i] = last;
     for (let i = lastAt + 1 + maxTail; i < col.length; i++) col[i] = null;
     return col;
   };

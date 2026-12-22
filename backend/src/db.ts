@@ -59,13 +59,31 @@ CREATE TABLE IF NOT EXISTS assets (
   added_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE TABLE IF NOT EXISTS prices (
+-- Daily closes, one row per symbol and year. A row per day cost 90 bytes to hold 8 bytes of price;
+-- packed, twelve years of 500 symbols take about 15 MB instead of 130. Read it through the view "prices".
+CREATE TABLE IF NOT EXISTS price_blocks (
   symbol  TEXT NOT NULL,
-  date    DATE NOT NULL,
-  close   NUMERIC NOT NULL,                -- dividend/split adjusted close
-  source  TEXT NOT NULL,
-  PRIMARY KEY (symbol, date)
+  year    SMALLINT NOT NULL,
+  days    SMALLINT[] NOT NULL,             -- days since 2000-01-01, ascending
+  closes  FLOAT8[] NOT NULL,               -- dividend/split adjusted close, same order
+  source  TEXT NOT NULL,                   -- who wrote the block last
+  PRIMARY KEY (symbol, year)
 );
+DO $$
+BEGIN
+  IF (SELECT relkind FROM pg_class WHERE oid = to_regclass('prices')) = 'r' THEN
+    INSERT INTO price_blocks (symbol, year, days, closes, source)
+      SELECT symbol, extract(year FROM date), array_agg((date - DATE '2000-01-01')::smallint ORDER BY date),
+             array_agg(close::float8 ORDER BY date), (array_agg(source ORDER BY date DESC))[1]
+      FROM prices GROUP BY 1, 2 ON CONFLICT DO NOTHING;
+    IF (SELECT count(*) FROM prices) > (SELECT coalesce(sum(cardinality(days)), 0) FROM price_blocks) THEN
+      RAISE EXCEPTION 'price_blocks holds fewer prices than the old table; nothing was changed';
+    END IF;
+    DROP TABLE prices;
+  END IF;
+END $$;
+CREATE OR REPLACE VIEW prices AS
+  SELECT b.symbol, DATE '2000-01-01' + u.d AS date, u.c AS close, b.source FROM price_blocks b, unnest(b.days, b.closes) AS u(d, c);
 
 CREATE TABLE IF NOT EXISTS price_fetch_log (
   id        BIGSERIAL PRIMARY KEY,

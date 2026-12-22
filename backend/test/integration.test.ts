@@ -241,7 +241,7 @@ describe("portfolio book on the database", () => {
     expect(a.risk.contributions.reduce((x: number, c: any) => x + c.share, 0)).toBeCloseTo(1, 6); expect(a.securities[0].fundamentals).toBeTruthy(); expect(a.flags.length).toBeGreaterThan(0);
   });
   it("a stopped price series ends instead of turning into a riskless asset", async () => {
-    await q(`DELETE FROM prices WHERE symbol = 'DIS' AND date > current_date - 200`);
+    await q(`DELETE FROM price_blocks WHERE symbol = 'DIS' AND year >= extract(year FROM current_date - 200)`);
     const m = await loadMatrix(); expect(m.prices.DIS[m.dates.length - 1]).toBeNull(); expect(m.prices.AAPL[m.dates.length - 1]).not.toBeNull();
   });
   it("tests only the chosen method when one is picked", async () => {
