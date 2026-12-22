@@ -19,6 +19,8 @@ export const DEFAULT_SOURCE_WEIGHTS: Record<string, number> = { news: 1, alphava
 
 const ENTITY: Record<string, string> = { quot: '"', apos: "'", lt: "<", gt: ">", nbsp: " ", amp: "&" };
 export const decodeEntities = (s: string) => s.replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Math.min(Number(n), 0x10ffff))).replace(/&(quot|apos|lt|gt|nbsp|amp);/g, (_, n) => ENTITY[n]);
+/** Cut text for storage. Cutting can split an emoji in half, and Postgres refuses a whole batch over one such half or a NUL. */
+export const clip = (s: string, n: number) => Buffer.from(s.slice(0, n)).toString().replace(/\u0000/g, "");
 const hash = (i: RawItem) => createHash("sha1").update(`${i.source}|${i.symbol}|${i.url || i.title}`).digest("hex");
 const baseTicker = (s: string) => s.replace(/\.TA$/, "");
 
@@ -211,7 +213,7 @@ export async function collectSignals(): Promise<{ fetched: number; stored: numbe
   for (const it of novel) if (it.score == null) { const l = lexiconScore(it.title); it.score = l.score; it.confidence = l.confidence; it.model = "lexicon"; }
 
   for (let i = 0; i < novel.length; i += 300) {
-    const rows = novel.slice(i, i + 300).map((it) => ({ symbol: it.symbol, source: it.source, score: it.score, confidence: it.confidence, title: it.title.slice(0, 400), url: it.url.slice(0, 600), model: it.model, item_hash: hash(it), published: it.published.toISOString() }));
+    const rows = novel.slice(i, i + 300).map((it) => ({ symbol: it.symbol, source: it.source, score: it.score, confidence: it.confidence, title: clip(it.title, 400), url: clip(it.url, 600), model: it.model, item_hash: hash(it), published: it.published.toISOString() }));
     await q(`INSERT INTO signals (symbol, source, score, confidence, title, url, model, item_hash, published)
              SELECT symbol, source, score, confidence, title, url, model, item_hash, published
              FROM jsonb_to_recordset($1::jsonb) AS t(symbol text, source text, score numeric, confidence numeric, title text, url text, model text, item_hash text, published timestamptz)
