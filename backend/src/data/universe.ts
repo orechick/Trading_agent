@@ -217,13 +217,13 @@ const IL_STOCKS: Seed[] = [
   ["ICL.TA", "ICL Group"], ["BEZQ.TA", "Bezeq"], ["CEL.TA", "Cellcom Israel"], ["PTNR.TA", "Partner Communications"],
   ["NVMI.TA", "Nova"], ["TSEM.TA", "Tower Semiconductor"], ["CAMT.TA", "Camtek"], ["ORA.TA", "Ormat Technologies"],
   ["AZRG.TA", "Azrieli Group"], ["MLSR.TA", "Melisron"], ["AMOT.TA", "Amot Investments"], ["ALHE.TA", "Alony Hetz Properties"],
-  ["BIG.TA", "Big Shopping Centers"], ["MVNE.TA", "Mivne Real Estate"], ["GZT.TA", "G City"],
+  ["BIG.TA", "Big Shopping Centers"], ["MVNE.TA", "Mivne Real Estate"], ["GCT.TA", "G City"],
   ["PHOE.TA", "Phoenix Financial"], ["HARL.TA", "Harel Insurance"], ["MGDL.TA", "Migdal Insurance"], ["CLIS.TA", "Clal Insurance"], ["MMHD.TA", "Menora Mivtachim"],
   ["DLEKG.TA", "Delek Group"], ["NVPT.TA", "Navitas Petroleum"], ["NWMD.TA", "NewMed Energy"], ["ORL.TA", "Bazan Oil Refineries"], ["ILCO.TA", "Israel Corporation"],
   ["ENLT.TA", "Enlight Renewable Energy"], ["ENRG.TA", "Energix"], ["SPEN.TA", "Shapir Engineering"], ["SKBN.TA", "Shikun & Binui"], ["ELTR.TA", "Electra"],
   ["STRS.TA", "Strauss Group"], ["SAE.TA", "Shufersal"], ["RMLI.TA", "Rami Levy"], ["MAXO.TA", "Max Stock"], ["FTAL.TA", "Fattal Holdings"],
   ["MTRX.TA", "Matrix IT"], ["HLAN.TA", "Hilan"], ["ONE.TA", "One Software Technologies"], ["FORTY.TA", "Formula Systems"], ["TASE.TA", "Tel Aviv Stock Exchange"], ["IBI.TA", "IBI Investment House"],
-].map(([s, n]) => [s, n, "stock", s === "AZRG.TA" || s === "MLSR.TA" || s === "AMOT.TA" || s === "ALHE.TA" || s === "BIG.TA" || s === "MVNE.TA" || s === "GZT.TA" ? "reit" : "equity"] as Seed);
+].map(([s, n]) => [s, n, "stock", s === "AZRG.TA" || s === "MLSR.TA" || s === "AMOT.TA" || s === "ALHE.TA" || s === "BIG.TA" || s === "MVNE.TA" || s === "GCT.TA" ? "reit" : "equity"] as Seed);
 
 /** Seeded by earlier versions but delisted, merged, renamed or never a real ticker: switched off on start-up. */
 const RETIRED = [
@@ -259,7 +259,7 @@ const IL_SECTORS: Record<string, string[]> = {
   Financials: ["LUMI", "POLI", "DSCT", "MZTF", "FIBI", "PHOE", "HARL", "MGDL", "CLIS", "MMHD", "TASE", "IBI"], Healthcare: ["TEVA"],
   Technology: ["NICE", "NVMI", "TSEM", "CAMT", "MTRX", "HLAN", "ONE", "FORTY"], Industrials: ["ESLT", "SPEN", "SKBN", "ELTR"], Materials: ["ICL", "ILCO"],
   Communication: ["BEZQ", "CEL", "PTNR"], Utilities: ["ORA", "ENLT", "ENRG"], Energy: ["DLEKG", "NVPT", "NWMD", "ORL"],
-  "Real Estate": ["AZRG", "MLSR", "AMOT", "ALHE", "BIG", "MVNE", "GZT"], Consumer: ["STRS", "SAE", "RMLI", "MAXO", "FTAL"],
+  "Real Estate": ["AZRG", "MLSR", "AMOT", "ALHE", "BIG", "MVNE", "GCT"], Consumer: ["STRS", "SAE", "RMLI", "MAXO", "FTAL"],
 };
 for (const [sec, list] of Object.entries(IL_SECTORS)) for (const s of list) SECTOR_OF[`${s}.TA`] = sec;
 const ETF_SECTORS: Record<string, string> = { XLK: "Technology", XLF: "Financials", XLE: "Energy", XLV: "Healthcare", VNQ: "Real Estate" };
@@ -290,6 +290,10 @@ export async function seedUniverse(): Promise<void> {
   if (await getSetting("universe_cleanup", 0) < 1) {
     await q(`UPDATE assets SET active = FALSE WHERE symbol = ANY($1)`, [RETIRED]);
     await setSetting("universe_cleanup", 1);
+  }
+  if (await getSetting("universe_cleanup", 0) < 2) { // G City trades as GCT now
+    await q(`UPDATE assets SET active = FALSE WHERE symbol = 'GZT.TA'`);
+    await setSetting("universe_cleanup", 2);
   }
 }
 

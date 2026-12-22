@@ -3,6 +3,8 @@
  * nothing in this file (or anywhere else) fabricates prices.
  */
 
+import { yfinance } from "./yfinance.js";
+
 export interface Bar { date: string; close: number }
 export interface LiveQuote { price: number; prevClose: number; currency?: string; high52w?: number; low52w?: number; volume?: number }
 
@@ -186,7 +188,7 @@ export const ecb: PriceProvider = {
   },
 };
 
-let chain: PriceProvider[] = [yahoo, twelveData, alphaVantage, ecb];
+let chain: PriceProvider[] = [yfinance, yahoo, twelveData, alphaVantage, ecb];
 export function getProviders(): PriceProvider[] { return chain.filter((p) => p.configured()); }
 export function allProviders(): PriceProvider[] { return chain; }
 /** Test hook: swap the provider chain. */

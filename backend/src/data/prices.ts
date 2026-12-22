@@ -116,7 +116,7 @@ export async function refreshPrices(symbols?: string[], opts: { years?: number; 
       out.push(await refreshSymbol(s, opts.years, opts.force));
     }
   };
-  await Promise.all(Array.from({ length: Math.min(opts.concurrency ?? 4, list.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(opts.concurrency ?? 40, list.length) }, worker));
   return out;
 }
 
