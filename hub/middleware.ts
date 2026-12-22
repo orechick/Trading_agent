@@ -10,7 +10,9 @@ export async function middleware(req: NextRequest) {
   if (pathname.startsWith("/api/bridge") || pathname.startsWith("/api/cron")) {
     const token = process.env.BRIDGE_TOKEN;
     const given = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
-    if (token && safeEqual(given, token)) return NextResponse.next();
+    // X-Hub-Token carries the same BRIDGE_TOKEN for callers whose proxy rewrites the Authorization header.
+    const alt = req.headers.get("x-hub-token") ?? "";
+    if (token && (safeEqual(given, token) || safeEqual(alt, token))) return NextResponse.next();
     const cron = process.env.CRON_SECRET;
     if (cron && pathname.startsWith("/api/cron") && safeEqual(given, cron)) return NextResponse.next();
   }
