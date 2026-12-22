@@ -9,6 +9,8 @@ export interface LiveQuote { price: number; prevClose: number; currency?: string
 export interface PriceProvider {
   name: string;
   configured(): boolean;
+  /** Left out when the provider covers every symbol. */
+  supports?(symbol: string): boolean;
   /** Daily adjusted closes from `from` (YYYY-MM-DD) to today, ascending. */
   history(symbol: string, from: string): Promise<Bar[]>;
   quote?(symbol: string): Promise<LiveQuote>;
@@ -170,7 +172,21 @@ export const alphaVantage: PriceProvider = {
   },
 };
 
-let chain: PriceProvider[] = [yahoo, twelveData, alphaVantage];
+// ---------- European Central Bank reference rates (no key; USD/ILS only) ----------
+export const ecb: PriceProvider = {
+  name: "ecb",
+  configured: () => true,
+  supports: (symbol) => symbol === "USDILS=X",
+  async history(_symbol, from) {
+    const json = await getJson(`https://api.frankfurter.dev/v1/${from}..?base=USD&symbols=ILS`);
+    const bars = Object.entries((json?.rates ?? {}) as Record<string, { ILS?: number }>).map(([date, r]) => ({ date, close: Number(r.ILS) }))
+      .filter((b) => b.date >= from && b.close > 0).sort((a, b) => a.date.localeCompare(b.date));
+    if (bars.length === 0) throw new Error("No bars");
+    return bars;
+  },
+};
+
+let chain: PriceProvider[] = [yahoo, twelveData, alphaVantage, ecb];
 export function getProviders(): PriceProvider[] { return chain.filter((p) => p.configured()); }
 export function allProviders(): PriceProvider[] { return chain; }
 /** Test hook: swap the provider chain. */

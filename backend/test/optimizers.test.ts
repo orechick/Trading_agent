@@ -9,7 +9,7 @@ import { lastScheduledRun } from "../src/cron.js";
 import { DEFAULT_UNIVERSE, sectorOf } from "../src/data/universe.js";
 import { dropDust } from "../src/engine/cycle.js";
 import { decodeEntities } from "../src/engine/signals.js";
-import { cleanKey } from "../src/data/providers.js";
+import { cleanKey, ecb } from "../src/data/providers.js";
 import { syntheticMatrix } from "./fixtures.js";
 
 const m = syntheticMatrix(4), sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
@@ -136,5 +136,15 @@ describe("tidy output", () => {
   it("cleans titles once and pasted keys", () => {
     expect(decodeEntities("&quot;S&amp;P&#39;s&quot; &amp;lt;")).toBe("\"S&P's\" &lt;");
     expect(cleanKey(' "abc"\n')).toBe("abc");
+  });
+});
+
+describe("central-bank exchange rate", () => {
+  it("covers USD/ILS only and returns ascending closes", async () => {
+    expect([ecb.supports!("USDILS=X"), ecb.supports!("AAPL")]).toEqual([true, false]);
+    const real = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ rates: { "2026-12-22": { ILS: 3.35 }, "2026-12-21": { ILS: 3.32 }, "2026-12-01": { ILS: 9 } } }))) as any;
+    try { expect(await ecb.history("USDILS=X", "2026-12-20")).toEqual([{ date: "2026-12-21", close: 3.32 }, { date: "2026-12-22", close: 3.35 }]); }
+    finally { globalThis.fetch = real; }
   });
 });

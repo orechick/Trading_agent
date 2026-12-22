@@ -55,7 +55,7 @@ export async function refreshSymbol(symbol: string, years = 12, force = false): 
   if (!force && last && last >= lastExpectedSession()) return { symbol, ok: true, rows: 0, lastDate: last, skipped: true };
 
   const errors: string[] = [];
-  for (const p of getProviders()) {
+  for (const p of getProviders().filter((x) => x.supports?.(symbol) ?? true)) {
     try {
       let from = force || !last ? fullFrom : addDays(last, -20);
       let bars = await p.history(symbol, from);

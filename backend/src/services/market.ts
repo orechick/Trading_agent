@@ -23,7 +23,7 @@ const unavailable = (ticker: string): Quote => ({ ticker, price: 0, change: 0, c
 export const isLive = (q: Quote | undefined | null): q is Quote => !!q && q.source !== "unavailable" && q.price > 0;
 
 export async function fetchQuote(ticker: string): Promise<Quote> {
-  for (const p of getProviders()) {
+  for (const p of getProviders().filter((x) => x.supports?.(ticker) ?? true)) {
     try {
       const q = p.quote ? await p.quote(ticker) : null;
       if (!q || !(q.price > 0)) continue;
@@ -44,7 +44,7 @@ const RANGE_DAYS: Record<string, number> = { "1mo": 31, "3mo": 92, "6mo": 183, "
 export async function fetchHistorical(ticker: string, range = "1y", _interval = "1d"): Promise<HistoricalData> {
   const to = new Date().toISOString().slice(0, 10);
   const from = new Date(Date.now() - (RANGE_DAYS[range] ?? 366) * 86400000).toISOString().slice(0, 10);
-  for (const p of getProviders()) {
+  for (const p of getProviders().filter((x) => x.supports?.(ticker) ?? true)) {
     try {
       const bars = (await p.history(ticker, from)).filter((b) => b.date <= to);
       if (bars.length) return { ticker, dates: bars.map((b) => b.date), prices: bars.map((b) => b.close), source: p.name };
