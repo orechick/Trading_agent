@@ -21,7 +21,7 @@ export default function OptimizeView({ onOpen }: { onOpen: (id: number) => void 
   }, [poll]);
   const run = async () => {
     setErr(null);
-    try { const { job: j } = await api("optimize", { body: { riskLevel: risk, horizonDays: horizon, capital: { usd: Number(usdCap) || 0, ils: Number(ils) || 0 }, family: family || undefined } }); setJob(j); if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(poll, 1000); }
+    try { const { job: j } = await api("optimize", { body: { riskLevel: risk, horizonDays: horizon, capital: { usd: usdCap.trim() === "" ? undefined : Number(usdCap), ils: ils.trim() === "" ? undefined : Number(ils) }, family: family || undefined } }); setJob(j); if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(poll, 1000); }
     catch (e) { setErr(errMsg(e)); }
   };
   const track = async (a: any) => { setSaving(a.strategyKey); try { const d = await api("portfolios", { body: { name: a.name.slice(0, 60), weights: a.weights, strategyKey: a.strategyKey, riskLevel: a.riskLevel } }); onOpen(d.id); } catch (e) { setErr(errMsg(e)); } setSaving(""); };

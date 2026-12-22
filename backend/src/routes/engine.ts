@@ -190,7 +190,8 @@ let job: OptimizeJob | null = null;
 async function optimize(b: any, j: OptimizeJob) {
   const cur = await getProfile();
   const profile: Profile = { ...cur, riskLevel: clampInt(b.riskLevel, 1, 10, cur.riskLevel), horizonDays: clampInt(b.horizonDays, 7, 3650, cur.horizonDays),
-    capital: { usd: Number(b.capital?.usd ?? cur.capital.usd) || 0, ils: Number(b.capital?.ils ?? cur.capital.ils) || 0 } };
+    capital: { usd: Math.max(0, Number(b.capital?.usd ?? cur.capital.usd)) || 0, ils: Math.max(0, Number(b.capital?.ils ?? cur.capital.ils)) || 0 } };
+  if (profile.capital.usd + profile.capital.ils <= 0) throw new Error("Enter an amount to invest, in dollars or shekels.");
   await setSetting("profile", profile);
   const family = typeof b.family === "string" && b.family in FAMILY_LABELS ? (b.family as Family) : null, key = typeof b.strategyKey === "string" && b.strategyKey ? b.strategyKey : null;
   const sweep = { start: addDays(today(), -Math.round(365.25 * profile.backtestYears)), horizonDays: profile.horizonDays, taxRate: profile.taxRate,
