@@ -7,7 +7,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 
 const OPEN = new Set(["/api/health", "/api/data/ingest"]);
-const HEAVY = /^\/api\/(optimize|scenarios\/run|backtest\/run|cycle\/run|signals\/collect|strategies\/propose|llm\/|google-finance|data\/refresh|sql$)/;
+const HEAVY = /^\/api\/(optimize$|portfolios\/\d+\/overview|scenarios\/run|backtest\/run|cycle\/run|signals\/collect|strategies\/propose|llm\/|google-finance|data\/refresh|sql$)/;
 
 function same(a: string, b: string): boolean {
   const x = Buffer.from(a), y = Buffer.from(b);

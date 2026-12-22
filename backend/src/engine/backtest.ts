@@ -6,7 +6,7 @@ import type { PriceMatrix } from "../data/prices.js";
 import type { Asset } from "../data/universe.js";
 import { computeMetrics, type Metrics } from "./metrics.js";
 import {
-  applyRiskOverlay, bondSleeve, computeWeights, requiredHistory, TACTICAL,
+  applyRiskOverlay, bondSleeve, computeWeights, requiredHistory, TACTICAL, usesStocks,
   type StrategySpec, type Window,
 } from "./strategies.js";
 
@@ -26,11 +26,12 @@ export function rebalanceIndices(dates: string[], fromIndex: number, freq: "mont
   return out;
 }
 
-function windowAt(m: PriceMatrix, t: number, lookback: number): Window | null {
+function windowAt(m: PriceMatrix, t: number, lookback: number, stocks: boolean): Window | null {
   const from = t - lookback;
   if (from < 0) return null;
   const symbols: string[] = [];
   for (const s of Object.keys(m.prices)) {
+    if (!stocks && m.assets[s].kind === "stock") continue;
     const col = m.prices[s];
     if (col[from] != null && col[t] != null) symbols.push(s);   // listed for the whole lookback
   }
@@ -59,20 +60,35 @@ export function historyNeeded(spec: StrategySpec, bySpecKey: Map<string, Strateg
 }
 
 /** The expensive step: run the strategy rule on every rebalance date. Done once per strategy and reused across risk levels. */
-export function buildSchedule(m: PriceMatrix, spec: StrategySpec, startIndex: number, pool: StrategySpec[] = [], freq: "monthly" | "quarterly" = "monthly"): Schedule {
+function* scheduleSteps(m: PriceMatrix, spec: StrategySpec, startIndex: number, pool: StrategySpec[] = [], freq: "monthly" | "quarterly" = "monthly"): Generator<void, Schedule> {
   const byKey = new Map(pool.map((s) => [s.key, s]));
   const lookback = historyNeeded(spec, byKey);
   const first = Math.max(startIndex, lookback);
   const rebalances: Rebalance[] = [];
+  const touchesStocks = (s: StrategySpec, depth = 0): boolean => (s.family === "blend" ? depth < 2 && (s.params.components ?? []).some((c: any) => { const k = byKey.get(c.key); return !!k && touchesStocks(k, depth + 1); }) : usesStocks(s));
+  const stocks = touchesStocks(spec);
   for (const t of rebalanceIndices(m.dates, first, freq)) {
-    const w = windowAt(m, t, lookback);
+    const w = windowAt(m, t, lookback, stocks);
     if (!w) continue;
     rebalances.push({ index: t, date: m.dates[t], symbols: w.symbols, assets: w.assets, base: weightsFor(spec, w, byKey), sleeve: bondSleeve(w) });
+    yield;
   }
   const tactical = spec.family === "blend"
     ? (spec.params.components ?? []).every((c: any) => TACTICAL.includes(byKey.get(c.key)?.family as any))
     : TACTICAL.includes(spec.family);
   return { spec, rebalances, tactical };
+}
+
+export function buildSchedule(...args: Parameters<typeof scheduleSteps>): Schedule {
+  const it = scheduleSteps(...args); let r = it.next();
+  while (!r.done) r = it.next();
+  return r.value;
+}
+/** Same result, but hands control back between rebalances so the server keeps answering during a long sweep. */
+export async function buildScheduleAsync(...args: Parameters<typeof scheduleSteps>): Promise<Schedule> {
+  const it = scheduleSteps(...args); let r = it.next(), last = Date.now();
+  while (!r.done) { if (Date.now() - last > 40) { await new Promise<void>((ok) => setImmediate(ok)); last = Date.now(); } r = it.next(); }
+  return r.value;
 }
 
 /** Final target weights for one rebalance at a given risk level. */

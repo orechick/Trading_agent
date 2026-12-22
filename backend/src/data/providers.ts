@@ -111,18 +111,31 @@ function tdThrottled<T>(fn: () => Promise<T>): Promise<T> {
   tdQueue = run.catch(() => {}).then(() => new Promise((r) => setTimeout(r, gap)));
   return run;
 }
+let tdPausedUntil = 0;
+/** One Twelve Data call. The daily allowance running out pauses the provider until midnight UTC; a per-minute refusal waits and retries once. */
+async function tdGet(url: string, retry = true): Promise<any> {
+  if (Date.now() < tdPausedUntil) throw new Error("daily allowance used up, resumes at midnight UTC");
+  let json: any;
+  try { json = await tdThrottled(() => getJson(url)); }
+  catch (e) { if (!/HTTP 429/.test(String(e))) throw e; json = { status: "error", code: 429, message: "rate limited" }; }
+  if (json?.code === 429) {
+    if (/for the day|daily/i.test(json.message ?? "")) { tdPausedUntil = Math.ceil((Date.now() + 1000) / 86400000) * 86400000; throw new Error("daily allowance used up, resumes at midnight UTC"); }
+    if (retry) { await new Promise((r) => setTimeout(r, 61_000)); return tdGet(url, false); }
+  }
+  return json;
+}
 export const twelveData: PriceProvider = {
   name: "twelvedata",
   configured: () => !!process.env.TWELVEDATA_API_KEY,
   async history(symbol, from) {
-    const json = await tdThrottled(() => getJson(`https://api.twelvedata.com/time_series?${tdSymbol(symbol)}&interval=1day&start_date=${from}&outputsize=5000&adjust=all&order=ASC&apikey=${process.env.TWELVEDATA_API_KEY}`));
+    const json = await tdGet(`https://api.twelvedata.com/time_series?${tdSymbol(symbol)}&interval=1day&start_date=${from}&outputsize=5000&adjust=all&order=ASC&apikey=${process.env.TWELVEDATA_API_KEY}`);
     if (json?.status === "error" || !Array.isArray(json?.values)) throw new Error(json?.message || "No data");
     const bars = (json.values as any[]).map((v) => ({ date: String(v.datetime).slice(0, 10), close: parseFloat(v.close) })).filter((b) => b.close > 0);
     if (bars.length === 0) throw new Error("No bars");
     return bars;
   },
   async quote(symbol) {
-    const json = await tdThrottled(() => getJson(`https://api.twelvedata.com/quote?${tdSymbol(symbol)}&apikey=${process.env.TWELVEDATA_API_KEY}`));
+    const json = await tdGet(`https://api.twelvedata.com/quote?${tdSymbol(symbol)}&apikey=${process.env.TWELVEDATA_API_KEY}`);
     const price = parseFloat(json?.close);
     if (!(price > 0)) throw new Error(json?.message || "No price");
     return { price, prevClose: parseFloat(json.previous_close) || price, currency: json.currency };

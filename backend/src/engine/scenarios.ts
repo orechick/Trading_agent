@@ -9,7 +9,7 @@ import { computeMetrics, DEFAULT_FITNESS, fitness, horizonDistribution, type Fit
 import { buildDefaultPool, specKey, type StrategySpec } from "./strategies.js";
 import { assessRobustness, returnsBetween, type Robustness } from "./robustness.js";
 import {
-  buildSchedule, downsample, historyNeeded, indexOnOrAfter, simulate, sliceMetrics, splitSegments, targetWeights,
+  buildSchedule, buildScheduleAsync, downsample, historyNeeded, indexOnOrAfter, simulate, sliceMetrics, splitSegments, targetWeights,
   type Curve, type Schedule, type Segment,
 } from "./backtest.js";
 
@@ -74,6 +74,9 @@ export interface ScenarioOptions {
   start?: string; end?: string; horizonDays?: number; riskLevels?: number[]; costBps?: number;
   fitnessWeights?: FitnessWeights; persist?: boolean; trigger?: string; taxRate?: number;
   matrix?: PriceMatrix; pool?: PoolEntry[];
+  /** Test only these strategies (the investor picked a method); the rest of the pool stays available to blends. */
+  only?: (s: PoolEntry) => boolean;
+  onProgress?: (done: number, total: number, name: string) => void;
 }
 
 /** Selection score: reward validation more than train, punish instability between them, nudge by learned trust. */
@@ -132,7 +135,10 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
   if (!m.dates.length) throw new Error("No price data in the database yet. Run a price refresh first.");
 
   const byKey = new Map(pool.map((s) => [s.key, s as StrategySpec]));
-  const maxLookback = Math.max(...pool.map((s) => historyNeeded(s, byKey)));
+  const tested = opts.only ? allPool.filter(opts.only) : pool;
+  if (!tested.length) throw new Error("No strategy in the pool matches this choice.");
+  for (const s of tested) byKey.set(s.key, s);
+  const maxLookback = Math.max(...tested.map((s) => historyNeeded(s, byKey)));
   const requestedStart = opts.start ?? m.dates[0];
   const evalStart = Math.max(indexOnOrAfter(m.dates, requestedStart), maxLookback);
   const sessions = m.dates.length - evalStart;
@@ -154,8 +160,9 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
   const perLevel = new Map<number, { cand: Candidate; curve: Curve; sched: Schedule }[]>(riskLevels.map((l) => [l, []]));
   const rows: any[] = [];
   let combos = 0;
-  for (const spec of pool) {
-    const sched = buildSchedule(m, spec, evalStart, pool);
+  for (const [i, spec] of tested.entries()) {
+    opts.onProgress?.(i, tested.length, spec.name);
+    const sched = await buildScheduleAsync(m, spec, evalStart, allPool);
     for (const level of riskLevels) {
       const curve = simulate(m, sched, level, costBps);
       if (!curve) continue;
@@ -195,7 +202,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
 
     // model averaging: an equal blend of the three best single strategies is less exposed to picking a lucky winner
     const parts = list.filter((x) => x.cand.family !== "blend").slice(0, 3);
-    if (parts.length === 3) {
+    if (parts.length === 3 && !opts.only) {
       const params = { components: parts.map((x) => ({ key: x.cand.key, weight: 0.333 })) };
       const spec: StrategySpec = { key: specKey("blend", params), name: `Ensemble: ${parts.map((x) => x.cand.name.split(" · ")[0]).join(" + ")}`, family: "blend", params, origin: "ensemble",
         rationale: `Equal blend of the three best-scoring strategies at risk level ${level}, used when a single winner looks over-fitted.` };
@@ -222,7 +229,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
         }
       }
     }
-    const fullPool = [...pool, ...ensembles];
+    const fullPool: StrategySpec[] = [...allPool, ...ensembles];
     levels.push({
       riskLevel: level,
       best: top.cand,
@@ -241,7 +248,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
     runId: run?.id ?? null,
     period: { requestedStart, start: full.start, end: full.end, sessions },
     segments, horizonDays, costBps,
-    strategiesTested: pool.length, combinationsTested: combos,
+    strategiesTested: tested.length, combinationsTested: combos,
     universe: { symbols: Object.keys(m.prices).length, missing: m.missing },
     levels,
     benchmark: bench ? { symbol: "SPY", metrics: sliceMetrics(bench, full.start, full.end), equity: downsample(bench.dates, bench.equity) } : null,

@@ -1,4 +1,4 @@
-import { q } from "../db.js";
+import { getSetting, q, setSetting } from "../db.js";
 
 export interface Asset {
   symbol: string;
@@ -36,10 +36,10 @@ const US_TECH: Seed[] = [
   ["SNPS", "Synopsys"], ["CDNS", "Cadence Design"], ["CRWD", "CrowdStrike"], ["MRVL", "Marvell Technology"], ["MSI", "Motorola Solutions"],
   ["FTNT", "Fortinet"], ["ADSK", "Autodesk"], ["ROP", "Roper Technologies"], ["NXPI", "NXP Semiconductors"], ["MPWR", "Monolithic Power"],
   ["FICO", "Fair Isaac"], ["IT", "Gartner"], ["ON", "ON Semiconductor"], ["CTSH", "Cognizant"], ["CDW", "CDW"],
-  ["ANSS", "Ansys"], ["HPQ", "HP Inc"], ["HPE", "Hewlett Packard Enterprise"], ["TYL", "Tyler Technologies"], ["ZBRA", "Zebra Technologies"],
+  ["HPQ", "HP Inc"], ["HPE", "Hewlett Packard Enterprise"], ["TYL", "Tyler Technologies"], ["ZBRA", "Zebra Technologies"],
   ["TER", "Teradyne"], ["TRMB", "Trimble"], ["NTAP", "NetApp"], ["PTC", "PTC"], ["GEN", "Gen Digital"],
   ["KEYS", "Keysight Technologies"], ["FSLR", "First Solar"], ["ENPH", "Enphase Energy"], ["SMCI", "Super Micro Computer"],
-  ["DELL", "Dell Technologies"], ["GDDY", "GoDaddy"], ["EPAM", "EPAM Systems"], ["JNPR", "Juniper Networks"],
+  ["DELL", "Dell Technologies"], ["GDDY", "GoDaddy"], ["EPAM", "EPAM Systems"], 
   ["SWKS", "Skyworks Solutions"], ["AKAM", "Akamai Technologies"], ["FFIV", "F5 Networks"], ["QRVO", "Qorvo"],
   ["WDC", "Western Digital"], ["STX", "Seagate Technology"],
 ].map(([s, n]) => [s, n, "stock", "equity"] as Seed);
@@ -48,9 +48,9 @@ const US_TECH: Seed[] = [
 const US_COMM: Seed[] = [
   ["AMZN", "Amazon"], ["TSLA", "Tesla"], ["NFLX", "Netflix"], ["DIS", "Walt Disney"], ["CMCSA", "Comcast"],
   ["T", "AT&T"], ["VZ", "Verizon"], ["TMUS", "T-Mobile US"], ["CHTR", "Charter Communications"], ["EA", "Electronic Arts"],
-  ["TTWO", "Take-Two Interactive"], ["LYV", "Live Nation"], ["OMC", "Omnicom Group"], ["IPG", "Interpublic Group"],
+  ["TTWO", "Take-Two Interactive"], ["LYV", "Live Nation"], ["OMC", "Omnicom Group"], 
   ["MTCH", "Match Group"], ["NWSA", "News Corp A"], ["NWS", "News Corp B"], ["FOXA", "Fox Corp A"], ["FOX", "Fox Corp B"],
-  ["PARA", "Paramount Global"], ["WBD", "Warner Bros Discovery"],
+  ["PSKY", "Paramount Skydance"], ["WBD", "Warner Bros Discovery"],
 ].map(([s, n]) => [s, n, "stock", "equity"] as Seed);
 
 // Consumer Discretionary
@@ -58,7 +58,7 @@ const US_CONSUMER_DISC: Seed[] = [
   ["HD", "Home Depot"], ["MCD", "McDonald's"], ["LOW", "Lowe's"], ["TJX", "TJX Companies"], ["BKNG", "Booking Holdings"],
   ["SBUX", "Starbucks"], ["NKE", "Nike"], ["ABNB", "Airbnb"], ["CMG", "Chipotle"], ["ORLY", "O'Reilly Auto"],
   ["AZO", "AutoZone"], ["MAR", "Marriott Intl"], ["HLT", "Hilton Worldwide"], ["ROST", "Ross Stores"], ["DHI", "D.R. Horton"],
-  ["LEN", "Lennar"], ["GM", "General Motors"], ["F", "Ford Motor"], ["YUM", "Yum! Brands"], ["DARDEN", "Darden Restaurants"],
+  ["LEN", "Lennar"], ["GM", "General Motors"], ["F", "Ford Motor"], ["YUM", "Yum! Brands"], ["DRI", "Darden Restaurants"],
   ["EXPE", "Expedia Group"], ["POOL", "Pool Corp"], ["BBY", "Best Buy"], ["TSCO", "Tractor Supply"], ["DPZ", "Domino's Pizza"],
   ["DECK", "Deckers Outdoor"], ["RCL", "Royal Caribbean"], ["CCL", "Carnival Corp"], ["GPC", "Genuine Parts"],
   ["LVS", "Las Vegas Sands"], ["WYNN", "Wynn Resorts"], ["MGM", "MGM Resorts"], ["ULTA", "Ulta Beauty"],
@@ -72,7 +72,7 @@ const US_CONSUMER_DISC: Seed[] = [
 const US_CONSUMER_STAPLES: Seed[] = [
   ["PG", "Procter & Gamble"], ["COST", "Costco"], ["WMT", "Walmart"], ["KO", "Coca-Cola"], ["PEP", "PepsiCo"],
   ["PM", "Philip Morris"], ["MO", "Altria Group"], ["MDLZ", "Mondelez"], ["CL", "Colgate-Palmolive"], ["STZ", "Constellation Brands"],
-  ["KHC", "Kraft Heinz"], ["GIS", "General Mills"], ["HSY", "Hershey"], ["K", "Kellanova"], ["SJM", "J.M. Smucker"],
+  ["KHC", "Kraft Heinz"], ["GIS", "General Mills"], ["HSY", "Hershey"], ["SJM", "J.M. Smucker"],
   ["KMB", "Kimberly-Clark"], ["ADM", "Archer-Daniels-Midland"], ["SYY", "Sysco"], ["KR", "Kroger"], ["MNST", "Monster Beverage"],
   ["EL", "Estee Lauder"], ["CHD", "Church & Dwight"], ["MKC", "McCormick"], ["CAG", "Conagra Brands"], ["TSN", "Tyson Foods"],
   ["BG", "Bunge Global"], ["CPB", "Campbell Soup"], ["TAP", "Molson Coors"], ["HRL", "Hormel Foods"],
@@ -105,12 +105,12 @@ const US_FINANCIALS: Seed[] = [
   ["USB", "US Bancorp"], ["PNC", "PNC Financial"], ["TFC", "Truist Financial"], ["AIG", "AIG"],
   ["AFL", "Aflac"], ["MET", "MetLife"], ["PRU", "Prudential Financial"], ["ALL", "Allstate"],
   ["TRV", "Travelers"], ["AJG", "Arthur J Gallagher"], ["BRO", "Brown & Brown"], ["MSCI", "MSCI"],
-  ["NDAQ", "Nasdaq Inc"], ["FIS", "Fidelity National"], ["COF", "Capital One"], ["DFS", "Discover Financial"],
-  ["FI", "Fiserv"], ["PYPL", "PayPal"], ["COIN", "Coinbase"], ["FITB", "Fifth Third Bancorp"],
+  ["NDAQ", "Nasdaq Inc"], ["FIS", "Fidelity National"], ["COF", "Capital One"], 
+  ["FISV", "Fiserv"], ["PYPL", "PayPal"], ["COIN", "Coinbase"], ["FITB", "Fifth Third Bancorp"],
   ["MTB", "M&T Bank"], ["KEY", "KeyCorp"], ["HBAN", "Huntington Bancshares"], ["CFG", "Citizens Financial"],
   ["RF", "Regions Financial"], ["STT", "State Street"], ["NTRS", "Northern Trust"], ["CINF", "Cincinnati Financial"],
   ["L", "Loews"], ["RJF", "Raymond James"], ["ERIE", "Erie Indemnity"], ["WRB", "W.R. Berkley"],
-  ["RE", "Everest Group"], ["BEN", "Franklin Resources"], ["IVZ", "Invesco"], ["TROW", "T. Rowe Price"],
+  ["EG", "Everest Group"], ["BEN", "Franklin Resources"], ["IVZ", "Invesco"], ["TROW", "T. Rowe Price"],
   ["GL", "Globe Life"], ["MKTX", "MarketAxess"],
 ].map(([s, n]) => [s, n, "stock", "equity"] as Seed);
 
@@ -136,11 +136,11 @@ const US_INDUSTRIALS: Seed[] = [
 // Energy
 const US_ENERGY: Seed[] = [
   ["XOM", "Exxon Mobil"], ["CVX", "Chevron"], ["COP", "ConocoPhillips"], ["SLB", "Schlumberger"],
-  ["EOG", "EOG Resources"], ["MPC", "Marathon Petroleum"], ["PXD", "Pioneer Natural Resources"], ["PSX", "Phillips 66"],
+  ["EOG", "EOG Resources"], ["MPC", "Marathon Petroleum"], ["PSX", "Phillips 66"],
   ["VLO", "Valero Energy"], ["WMB", "Williams Companies"], ["OKE", "ONEOK"], ["KMI", "Kinder Morgan"],
-  ["HES", "Hess Corp"], ["BKR", "Baker Hughes"], ["HAL", "Halliburton"], ["FANG", "Diamondback Energy"],
+  ["BKR", "Baker Hughes"], ["HAL", "Halliburton"], ["FANG", "Diamondback Energy"],
   ["DVN", "Devon Energy"], ["TRGP", "Targa Resources"], ["CTRA", "Coterra Energy"], ["OXY", "Occidental Petroleum"],
-  ["EQT", "EQT Corp"], ["MRO", "Marathon Oil"], ["APA", "APA Corp"],
+  ["EQT", "EQT Corp"], ["APA", "APA Corp"],
 ].map(([s, n]) => [s, n, "stock", "equity"] as Seed);
 
 // Utilities
@@ -183,7 +183,7 @@ const US_OTHER: Seed[] = [
   // Data / Analytics / Info Services
   ["VRSN", "VeriSign"], ["MCHP", "Microchip Technology"], ["LULU", "Lululemon"],
   ["MNDY", "Monday.com"], ["DDOG", "Datadog"], ["ZS", "Zscaler"], ["TEAM", "Atlassian"],
-  ["WDAY", "Workday"], ["SPLK", "Splunk"], ["SNOW", "Snowflake"], ["VEEV", "Veeva Systems"],
+  ["WDAY", "Workday"], ["SNOW", "Snowflake"], ["VEEV", "Veeva Systems"],
   ["TTD", "The Trade Desk"], ["DASH", "DoorDash"], ["RIVN", "Rivian Automotive"],
   ["LCID", "Lucid Group"], ["CPNG", "Coupang"], ["GRAB", "Grab Holdings"],
   ["ARM", "Arm Holdings"], ["PLTR", "Palantir Technologies"],
@@ -205,30 +205,31 @@ const US_OTHER: Seed[] = [
   ["RVTY", "Revvity"], ["SEDG", "SolarEdge Technologies"],
   ["SOLV", "Solventum"], ["STE", "STERIS"], ["SWK", "Stanley Black & Decker"],
   ["TDY", "Teledyne Technologies"], ["TPL", "Texas Pacific Land"],
-  ["TXT", "Textron"], ["VLTO", "Veralto"], ["WBA", "Walgreens Boots Alliance"],
-  ["WRK", "WestRock"], ["WY", "Weyerhaeuser"], ["ZBH", "Zimmer Biomet"],
+  ["TXT", "Textron"], ["VLTO", "Veralto"], 
+  ["WY", "Weyerhaeuser"], ["ZBH", "Zimmer Biomet"],
   ["TRGP", "Targa Resources"],
 ].map(([s, n]) => [s, n, "stock", "equity"] as Seed);
 
 // ─── TASE (Tel Aviv) — TA-35 + Major Israeli Stocks ────────────────────────
 const IL_STOCKS: Seed[] = [
-  ["LUMI.TA", "Bank Leumi"], ["POLI.TA", "Bank Hapoalim"], ["TEVA.TA", "Teva Pharmaceutical"],
-  ["NICE.TA", "NICE Systems"], ["ESLT.TA", "Elbit Systems"], ["ICL.TA", "ICL Group"],
-  ["BEZQ.TA", "Bezeq"], ["DSCT.TA", "Discount Bank"], ["MZTF.TA", "Mizrahi Tefahot"],
-  ["AZRG.TA", "Azrieli Group"], ["FIBI.TA", "First Intl Bank"], ["AMOT.TA", "Amot Investments"],
-  ["BSEN.TA", "B Communications"], ["CEL.TA", "Cellcom Israel"], ["CLIS.TA", "Clal Insurance"],
-  ["DEL1.TA", "Delek Group"], ["DLEKG.TA", "Delek Automotive"], ["ENLT.TA", "Enlight Renewable Energy"],
-  ["FTAL.TA", "Fattal Holdings"], ["GZIT.TA", "Gazit-Globe"], ["HARL.TA", "Harel Insurance"],
-  ["IBI.TA", "IBI Investment House"], ["IGLD.TA", "Israel Gold"], ["ILDC.TA", "Israel Land Development"],
-  ["ISCD.TA", "Israel Corp"], ["LAHAV.TA", "Lahav Light Industries"], ["MTRX.TA", "Matrix IT"],
-  ["MGDL.TA", "Migdal Insurance"], ["NXTG.TA", "NextGen Biomed"], ["ORA.TA", "Africa Israel Investments"],
-  ["OPAL.TA", "Opal Luxury Time Pieces"], ["PRTC.TA", "Partner Communications"],
-  ["PHOE.TA", "Phoenix Insurance"], ["RLCO.TA", "Rlco Industries"], ["SHPG.TA", "Shapir Engineering"],
-  ["SKBN.TA", "Shikun & Binui"], ["SPEN.TA", "Span-Olda"], ["STRS.TA", "Strauss Group"],
-  ["ORL.TA", "Oil Refineries"], ["ALHE.TA", "Alony Hetz Properties"],
-  ["MELISRON.TA", "Melisron"], ["MISH.TA", "Mishorim Real Estate"],
-  ["WLFD.TA", "Willi-Food"], ["MAXO.TA", "Max Stock"],
-].map(([s, n]) => [s, n, "stock", "equity"] as Seed);
+  ["LUMI.TA", "Bank Leumi"], ["POLI.TA", "Bank Hapoalim"], ["DSCT.TA", "Discount Bank"], ["MZTF.TA", "Mizrahi Tefahot"],
+  ["FIBI.TA", "First Intl Bank"], ["TEVA.TA", "Teva Pharmaceutical"], ["NICE.TA", "NICE Systems"], ["ESLT.TA", "Elbit Systems"],
+  ["ICL.TA", "ICL Group"], ["BEZQ.TA", "Bezeq"], ["CEL.TA", "Cellcom Israel"], ["PTNR.TA", "Partner Communications"],
+  ["NVMI.TA", "Nova"], ["TSEM.TA", "Tower Semiconductor"], ["CAMT.TA", "Camtek"], ["ORA.TA", "Ormat Technologies"],
+  ["AZRG.TA", "Azrieli Group"], ["MLSR.TA", "Melisron"], ["AMOT.TA", "Amot Investments"], ["ALHE.TA", "Alony Hetz Properties"],
+  ["BIG.TA", "Big Shopping Centers"], ["MVNE.TA", "Mivne Real Estate"], ["GZT.TA", "G City"],
+  ["PHOE.TA", "Phoenix Financial"], ["HARL.TA", "Harel Insurance"], ["MGDL.TA", "Migdal Insurance"], ["CLIS.TA", "Clal Insurance"], ["MMHD.TA", "Menora Mivtachim"],
+  ["DLEKG.TA", "Delek Group"], ["NVPT.TA", "Navitas Petroleum"], ["NWMD.TA", "NewMed Energy"], ["ORL.TA", "Bazan Oil Refineries"], ["ILCO.TA", "Israel Corporation"],
+  ["ENLT.TA", "Enlight Renewable Energy"], ["ENRG.TA", "Energix"], ["SPEN.TA", "Shapir Engineering"], ["SKBN.TA", "Shikun & Binui"], ["ELTR.TA", "Electra"],
+  ["STRS.TA", "Strauss Group"], ["SAE.TA", "Shufersal"], ["RMLI.TA", "Rami Levy"], ["MAXO.TA", "Max Stock"], ["FTAL.TA", "Fattal Holdings"],
+  ["MTRX.TA", "Matrix IT"], ["HLAN.TA", "Hilan"], ["ONE.TA", "One Software Technologies"], ["FORTY.TA", "Formula Systems"], ["TASE.TA", "Tel Aviv Stock Exchange"], ["IBI.TA", "IBI Investment House"],
+].map(([s, n]) => [s, n, "stock", s === "AZRG.TA" || s === "MLSR.TA" || s === "AMOT.TA" || s === "ALHE.TA" || s === "BIG.TA" || s === "MVNE.TA" || s === "GZT.TA" ? "reit" : "equity"] as Seed);
+
+/** Seeded by earlier versions but delisted, merged, renamed or never a real ticker: switched off on start-up. */
+const RETIRED = [
+  "DARDEN", "PXD", "HES", "MRO", "SPLK", "ANSS", "JNPR", "DFS", "WRK", "WBA", "PARA", "IPG", "K", "RE", "FI",
+  "BSEN.TA", "DEL1.TA", "GZIT.TA", "IGLD.TA", "ILDC.TA", "ISCD.TA", "LAHAV.TA", "NXTG.TA", "OPAL.TA", "PRTC.TA", "RLCO.TA", "SHPG.TA", "MELISRON.TA", "MISH.TA", "WLFD.TA",
+];
 
 // ─── Merge all US stocks, deduplicating by symbol ──────────────────────────
 const _allUsRaw: Seed[] = [
@@ -242,6 +243,33 @@ for (const s of _allUsRaw) {
   if (!_seenUs.has(s[0])) { _seenUs.add(s[0]); US_STOCKS.push(s); }
 }
 
+const SECTOR_OF: Record<string, string> = {};
+const tag = (list: Seed[], sector: string) => { for (const [s] of list) SECTOR_OF[s] ??= sector; };
+for (const s of ["AMZN", "TSLA"]) SECTOR_OF[s] = "Consumer";
+for (const s of ["LULU", "DASH", "RIVN", "LCID", "CPNG", "DLTR", "KDP", "CCEP", "NCLH"]) SECTOR_OF[s] = "Consumer";
+for (const s of ["BIO", "DVA", "EMBC", "RVTY", "SOLV", "STE", "ZBH", "VEEV"]) SECTOR_OF[s] = "Healthcare";
+for (const s of ["ACGL", "CBOE", "CG", "FDS"]) SECTOR_OF[s] = "Financials";
+for (const s of ["PCAR", "AOS", "BR", "EXPD", "GNRC", "JBHT", "SWK", "TDY", "TXT", "VLTO"]) SECTOR_OF[s] = "Industrials";
+for (const s of ["CSGP", "WY"]) SECTOR_OF[s] = "Real Estate";
+SECTOR_OF.AES = "Utilities"; SECTOR_OF.TPL = "Energy";
+tag(US_TECH, "Technology"); tag(US_COMM, "Communication"); tag(US_CONSUMER_DISC, "Consumer"); tag(US_CONSUMER_STAPLES, "Consumer");
+tag(US_HEALTHCARE, "Healthcare"); tag(US_FINANCIALS, "Financials"); tag(US_INDUSTRIALS, "Industrials"); tag(US_ENERGY, "Energy");
+tag(US_UTILITIES, "Utilities"); tag(US_REALESTATE, "Real Estate"); tag(US_MATERIALS, "Materials"); tag(US_OTHER, "Technology");
+const IL_SECTORS: Record<string, string[]> = {
+  Financials: ["LUMI", "POLI", "DSCT", "MZTF", "FIBI", "PHOE", "HARL", "MGDL", "CLIS", "MMHD", "TASE", "IBI"], Healthcare: ["TEVA"],
+  Technology: ["NICE", "NVMI", "TSEM", "CAMT", "MTRX", "HLAN", "ONE", "FORTY"], Industrials: ["ESLT", "SPEN", "SKBN", "ELTR"], Materials: ["ICL", "ILCO"],
+  Communication: ["BEZQ", "CEL", "PTNR"], Utilities: ["ORA", "ENLT", "ENRG"], Energy: ["DLEKG", "NVPT", "NWMD", "ORL"],
+  "Real Estate": ["AZRG", "MLSR", "AMOT", "ALHE", "BIG", "MVNE", "GZT"], Consumer: ["STRS", "SAE", "RMLI", "MAXO", "FTAL"],
+};
+for (const [sec, list] of Object.entries(IL_SECTORS)) for (const s of list) SECTOR_OF[`${s}.TA`] = sec;
+const ETF_SECTORS: Record<string, string> = { XLK: "Technology", XLF: "Financials", XLE: "Energy", XLV: "Healthcare", VNQ: "Real Estate" };
+
+/** Sector for display and diversification checks. Broad funds are reported as what they hold. */
+export function sectorOf(a: Pick<Asset, "symbol" | "kind" | "asset_class">): string {
+  if (a.kind === "etf") return ETF_SECTORS[a.symbol] ?? ({ equity: "Broad equity", bond: "Bonds", gold: "Gold", commodity: "Commodities", reit: "Real Estate" } as const)[a.asset_class];
+  return SECTOR_OF[a.symbol] ?? "Other";
+}
+
 export const DEFAULT_UNIVERSE: Asset[] = [
   ...US_ETFS.map(([symbol, name, kind, asset_class]) => ({ symbol, name, kind, asset_class, market: "US" as const, currency: "USD" as const, active: true })),
   ...US_STOCKS.map(([symbol, name, kind, asset_class]) => ({ symbol, name, kind, asset_class, market: "US" as const, currency: "USD" as const, active: true })),
@@ -252,12 +280,16 @@ export const DEFAULT_UNIVERSE: Asset[] = [
 export const FX_SYMBOL = "USDILS=X";
 
 export async function seedUniverse(): Promise<void> {
-  for (const a of DEFAULT_UNIVERSE) {
-    await q(
-      `INSERT INTO assets(symbol,name,market,kind,asset_class,currency) VALUES($1,$2,$3,$4,$5,$6)
-       ON CONFLICT(symbol) DO NOTHING`,
-      [a.symbol, a.name, a.market, a.kind, a.asset_class, a.currency],
-    );
+  await q(
+    `INSERT INTO assets(symbol,name,market,kind,asset_class,currency)
+     SELECT symbol,name,market,kind,asset_class,currency FROM jsonb_to_recordset($1::jsonb)
+       AS t(symbol text, name text, market text, kind text, asset_class text, currency text)
+     ON CONFLICT(symbol) DO UPDATE SET name = EXCLUDED.name, asset_class = EXCLUDED.asset_class WHERE assets.market = 'IL'`,
+    [JSON.stringify(DEFAULT_UNIVERSE)]);
+  // done once, so a symbol the investor adds back by hand stays on
+  if (await getSetting("universe_cleanup", 0) < 1) {
+    await q(`UPDATE assets SET active = FALSE WHERE symbol = ANY($1)`, [RETIRED]);
+    await setSetting("universe_cleanup", 1);
   }
 }
 

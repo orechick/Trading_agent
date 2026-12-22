@@ -8,11 +8,13 @@ import { seedUniverse, listAssets } from "../src/data/universe.js";
 import { dataHealth, liveQuote, loadMatrix, refreshPrices, addDays, today } from "../src/data/prices.js";
 import { runScenarios, latestScenarios, runSingleBacktest } from "../src/engine/scenarios.js";
 import { buildProposal, describeTarget } from "../src/engine/cycle.js";
+import { archiveWeak, createPortfolio, listBook, setArchived } from "../src/engine/portfolios.js";
+import { analyzePortfolio } from "../src/engine/analysis.js";
 import { evaluateDueForecasts, getProfile, paperState, rebalancePaper, recordForecasts, updateMetaWeights } from "../src/engine/learning.js";
 import { aggregate, applyTilt, lexiconScore, matchSymbols } from "../src/engine/signals.js";
 import { applyAdjustments, type Review } from "../src/engine/committee.js";
 import { riskyCap } from "../src/engine/strategies.js";
-import { fakeProvider } from "./fixtures.js";
+import { fakeProvider, SMALL } from "./fixtures.js";
 
 const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);
 
@@ -20,6 +22,7 @@ beforeAll(async () => {
   await getPool().query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
   expect(await migrate()).toBe(true);
   await seedUniverse();
+  await q(`UPDATE assets SET active = FALSE WHERE NOT symbol = ANY($1)`, [[...SMALL]]);
   setProviders([fakeProvider({ fail: new Set(["PEP"]) }) as any]);
 });
 afterAll(async () => { await closeDb(); });
@@ -208,5 +211,41 @@ describe("committee bounds", () => {
     for (let i = 0; i < 50; i++) x = updateMetaWeights(x, { a: 0.1, b: -0.1 }) as any;
     expect(x.a).toBeLessThanOrEqual(5);
     expect(x.b).toBeGreaterThanOrEqual(0.2);
+  });
+});
+
+describe("portfolio book on the database", () => {
+  it("saves, edits, archives, restores and hides portfolios", async () => {
+    const id = await createPortfolio({ name: "Mine", weights: { SPY: 60, BND: 40 } });
+    const d = (await describeTarget(`WHERE id = $1`, [id]))!; expect(d.name).toBe("Mine"); expect(d.weights.SPY).toBeCloseTo(0.6); expect(d.origin).toBe("custom");
+    await expect(createPortfolio({ weights: { NOPE: 1 } })).rejects.toThrow(/universe/);
+    const v2 = await createPortfolio({ name: "Mine 2", weights: { SPY: 0.5, GLD: 0.5 }, parentId: id });
+    expect((await listBook("active")).portfolios.map((p) => p.id)).toContain(v2);
+    expect((await listBook("archive")).portfolios.find((p) => p.id === id)!.archiveReason).toMatch(/Replaced/);
+    expect(await setArchived(id, false)).toBe(true);
+    const row = (await listBook("active", 1)).portfolios.find((p) => p.id === id)!; expect(row.pinned).toBe(true); expect(row.score!.spark.length).toBeGreaterThan(10);
+  });
+  it("archives weak daily portfolios with a reason, but never pinned, chosen or today's", async () => {
+    const add = async (weights: object, extra = "") => (await q1<{ id: number }>(`INSERT INTO portfolio_targets (risk_level,horizon_days,capital_usd,strategy_key,weights,base_weights,metrics,forecast,origin,pinned,status) VALUES (5,365,1000,'x',$1,$1,'{}','{}','daily',${extra === "pinned"},'${extra === "active" ? "active" : "proposed"}') RETURNING id`, [JSON.stringify(weights)]))!.id;
+    const m = await loadMatrix({ start: addDays(today(), -1120) }), T = m.dates.length - 1, f = m.dates.findIndex((x) => x >= addDays(m.dates[T], -1096));
+    const stocks = Object.keys(m.prices).filter((s) => m.assets[s].asset_class !== "bond" && m.prices[s][f] != null).sort((a, b) => (m.prices[a][T]! / m.prices[a][f]!) - (m.prices[b][T]! / m.prices[b][f]!));
+    const worst = { [stocks[0]]: 1 }, best = { [stocks.at(-1)!]: 1 };
+    const weak = await add(worst), good = await add(best), pinned = await add(worst, "pinned"), active = await add(worst, "active"), newest = await add(worst);
+    const out = await archiveWeak(newest), ids = out.map((o) => o.id);
+    expect(ids).toContain(weak); for (const k of [good, pinned, active, newest]) expect(ids).not.toContain(k);
+    expect(out.find((o) => o.id === weak)!.reason).toMatch(/below the/);
+    await q(`UPDATE portfolio_targets SET deleted_at = now() WHERE id = ANY($1)`, [[weak, good, pinned, active, newest]]);
+  });
+  it("analyses a portfolio without any outside service", async () => {
+    const id = await createPortfolio({ weights: { AAPL: 0.5, SPY: 0.5 } }), a = (await analyzePortfolio(id))!;
+    expect(a.risk.contributions.reduce((x: number, c: any) => x + c.share, 0)).toBeCloseTo(1, 6); expect(a.securities[0].fundamentals).toBeTruthy(); expect(a.flags.length).toBeGreaterThan(0);
+  });
+  it("a stopped price series ends instead of turning into a riskless asset", async () => {
+    await q(`DELETE FROM prices WHERE symbol = 'DIS' AND date > current_date - 200`);
+    const m = await loadMatrix(); expect(m.prices.DIS[m.dates.length - 1]).toBeNull(); expect(m.prices.AAPL[m.dates.length - 1]).not.toBeNull();
+  });
+  it("tests only the chosen method when one is picked", async () => {
+    const r = await runScenarios({ start: addDays(today(), -365 * 5), only: (s) => s.family === "schur_hrp", riskLevels: [5], persist: false });
+    expect(r.levels[0].best.family).toBe("schur_hrp"); expect(r.strategiesTested).toBe(3); expect(Object.keys(r.levels[0].weights).length).toBeGreaterThan(2);
   });
 });

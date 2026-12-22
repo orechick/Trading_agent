@@ -6,17 +6,22 @@
  * Nothing here places a real order; approving a proposal only marks it as the active target.
  */
 import { q, q1, getSetting, setSetting } from "../db.js";
-import { addDays, latestUsdPrices, loadMatrix, refreshPrices, today } from "../data/prices.js";
+import { addDays, lastExpectedSession, latestUsdPrices, loadMatrix, refreshPrices, refreshQueue, today } from "../data/prices.js";
+import { sectorOf } from "../data/universe.js";
 import { applyTilt, collectSignals, currentViews } from "./signals.js";
 import { reviewProposal } from "./committee.js";
 import { generateReport } from "./report.js";
 import { capitalUsd, evalDays, evaluateDueForecasts, getProfile, markPaper, proposeStrategies, rebalancePaper, recordForecasts, reviewCandidates, TILT_KEY, type ForecastInput, type Profile } from "./learning.js";
+import { archiveWeak, defaultName, recordDaily, setArchived } from "./portfolios.js";
 import { currentWeights, loadPool, runScenarios, type ScenarioResult } from "./scenarios.js";
+
+/** The nightly run waits this long for prices and then works with what it has; the rest arrives through the day. */
+const PRICE_BUDGET_MS = 25 * 60_000;
 
 let running: Promise<any> | null = null;
 export const cycleRunning = () => running != null;
 
-export async function buildProposal(result: ScenarioResult, profile: Profile, opts: { committee?: boolean } = {}) {
+export async function buildProposal(result: ScenarioResult, profile: Profile, opts: { committee?: boolean; origin?: "daily" | "optimizer"; name?: string } = {}) {
   const level = result.levels.find((l) => l.riskLevel === profile.riskLevel) ?? result.levels[Math.min(result.levels.length - 1, Math.max(0, profile.riskLevel - 1))];
   const m = await loadMatrix({ start: addDays(today(), -900) });
   const pool = await loadPool();
@@ -48,13 +53,13 @@ export async function buildProposal(result: ScenarioResult, profile: Profile, op
     selection: { method: level.method, combinationsTested: result.combinationsTested, strategiesTested: result.strategiesTested, period: result.period, segments: result.segments, costBps: result.costBps },
     tilt: { strength, shifts: tilt.shifts, views: held.slice(0, 12).map((v) => ({ symbol: v.symbol, view: v.view, items: v.items, bySource: v.bySource, headline: v.top[0]?.title ?? null, url: v.top[0]?.url ?? null })) },
     committee: { status: committee.status, consensusScore: committee.consensusScore, applied: committee.applied, members: committee.reviews.map((r) => ({ provider: r.provider, model: r.model, verdict: r.verdict, score: r.score, error: r.error ?? null })) },
-    capital: cap, warnings: result.warnings,
+    capital: cap, warnings: [...(m.dates.length && m.dates[m.dates.length - 1] < addDays(lastExpectedSession(), -5) ? [`Prices end on ${m.dates[m.dates.length - 1]}: no provider has delivered newer ones.`] : []), ...result.warnings],
   };
   const row = await q1<{ id: number }>(
-    `INSERT INTO portfolio_targets (risk_level, horizon_days, capital_usd, strategy_key, weights, base_weights, metrics, forecast, explain, run_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+    `INSERT INTO portfolio_targets (risk_level, horizon_days, capital_usd, strategy_key, weights, base_weights, metrics, forecast, explain, run_id, origin, name)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
     [level.riskLevel, profile.horizonDays, cap.usd, level.best.key, JSON.stringify(committee.weights), JSON.stringify(base),
-     JSON.stringify(level.best.metrics), JSON.stringify(level.forecast ?? {}), JSON.stringify(explain), result.runId]);
+     JSON.stringify(level.best.metrics), JSON.stringify(level.forecast ?? {}), JSON.stringify(explain), result.runId, opts.origin ?? "daily", opts.name ?? null]);
   const targetId = row!.id;
   for (const r of committee.reviews)
     await q(`INSERT INTO llm_reviews (target_id, model, provider, score, verdict, concerns, adjustments, reasoning) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -83,9 +88,9 @@ async function cycle(opts: CycleOptions) {
   const run = await q1<{ id: number }>(`INSERT INTO runs (kind, params) VALUES ('cycle', $1) RETURNING id`, [JSON.stringify({ trigger: opts.trigger ?? "manual", profile })]);
   try {
     if (opts.refresh !== false) {
-      const res = await refreshPrices();
+      const queue = await refreshQueue(), res = await refreshPrices(queue, { budgetMs: PRICE_BUDGET_MS });
       const failed = res.filter((r) => !r.ok);
-      steps.prices = { symbols: res.length, updated: res.filter((r) => r.ok && !r.skipped).length, upToDate: res.filter((r) => r.skipped).length, failed: failed.map((f) => ({ symbol: f.symbol, error: f.error })) };
+      steps.prices = { waiting: queue.length - res.length, firstError: failed[0]?.error?.slice(0, 200), symbols: res.length, updated: res.filter((r) => r.ok && !r.skipped).length, upToDate: res.filter((r) => r.skipped).length, failed: failed.slice(0, 60).map((f) => ({ symbol: f.symbol, error: f.error?.slice(0, 160) })), failedCount: failed.length };
     }
     if (opts.signals !== false) { try { steps.signals = await collectSignals(); } catch (e) { steps.signals = { error: String(e) }; } }
     steps.learning = await evaluateDueForecasts();
@@ -100,9 +105,16 @@ async function cycle(opts: CycleOptions) {
     steps.scenarios = { runId: result.runId, combinations: result.combinationsTested, strategies: result.strategiesTested, period: result.period };
     if (result.runId) steps.pool = await reviewCandidates(result.runId);
 
-    const proposal = await buildProposal(result, profile, { committee: opts.committee });
+    const proposal = await buildProposal(result, profile, { committee: opts.committee, origin: "daily" });
     steps.proposal = { targetId: proposal.targetId, riskLevel: proposal.level.riskLevel, strategy: proposal.level.best.name, committee: proposal.committee.status, consensusScore: proposal.committee.consensusScore };
     steps.paper = await rebalancePaper(proposal.targetId, proposal.weights, proposal.capitalUsd);
+
+    // one daily portfolio per day: an earlier run of the same day gives way unless it was pinned or chosen
+    for (const d of await q<{ id: number }>(`SELECT id FROM portfolio_targets WHERE origin = 'daily' AND id <> $1 AND created_at::date = current_date AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [proposal.targetId]))
+      await setArchived(d.id, true, "Replaced by a later run on the same day");
+    const archived = await archiveWeak(proposal.targetId);
+    await recordDaily(proposal.targetId, archived);
+    steps.book = { saved: proposal.targetId, archived };
 
     try { const rep = await generateReport("daily"); steps.report = { id: rep.id }; } catch (e) { steps.report = { error: String(e) }; }
     await q(`UPDATE runs SET status = 'done', summary = $2, finished_at = now() WHERE id = $1`, [run!.id, JSON.stringify(steps)]);
@@ -123,23 +135,26 @@ export function runCycle(opts: CycleOptions = {}) {
 /** Light intraday job: pull the latest closes and mark the paper portfolio. */
 export async function intradayRefresh() {
   if (running) return { skipped: "cycle running" };
-  const res = await refreshPrices();
-  return { updated: res.filter((r) => r.ok && !r.skipped).length, failed: res.filter((r) => !r.ok).length, paperNav: await markPaper() };
+  const queue = await refreshQueue(), res = await refreshPrices(queue, { budgetMs: 90 * 60_000 });
+  const bad = res.filter((r) => !r.ok);
+  return { queued: queue.length, updated: res.filter((r) => r.ok && !r.skipped).length, failed: bad.length, firstError: bad[0]?.error?.slice(0, 240), paperNav: await markPaper() };
 }
 
 /** A stored target, enriched with names and a concrete share list at the latest prices. */
 export async function describeTarget(where = `ORDER BY id DESC LIMIT 1`, params: unknown[] = []) {
-  const t = await q1<any>(`SELECT * FROM portfolio_targets ${where}`, params);
+  const t = await q1<any>(`SELECT * FROM (SELECT * FROM portfolio_targets WHERE deleted_at IS NULL) t ${where}`, params);
   if (!t) return null;
   const symbols = Object.keys(t.weights);
-  const assets = Object.fromEntries((await q<any>(`SELECT symbol, name, market, kind, asset_class FROM assets WHERE symbol = ANY($1)`, [symbols])).map((a) => [a.symbol, a]));
+  const assets = Object.fromEntries((await q<any>(`SELECT symbol, name, market, kind, asset_class, currency FROM assets WHERE symbol = ANY($1)`, [symbols])).map((a) => [a.symbol, a]));
   const px = await latestUsdPrices(symbols);
   const holdings = symbols.map((s) => {
     const w = t.weights[s], usd = w * t.capital_usd;
-    return { symbol: s, name: assets[s]?.name ?? s, market: assets[s]?.market, kind: assets[s]?.kind, assetClass: assets[s]?.asset_class,
+    return { symbol: s, name: assets[s]?.name ?? s, market: assets[s]?.market, kind: assets[s]?.kind, assetClass: assets[s]?.asset_class, sector: assets[s] ? sectorOf(assets[s]) : "Unknown",
       weight: w, baseWeight: t.base_weights[s] ?? 0, usd, priceUsd: px[s]?.price ?? null, priceDate: px[s]?.date ?? null, shares: px[s] ? usd / px[s].price : null };
   }).sort((a, b) => b.weight - a.weight);
   const reviews = await q(`SELECT provider, model, score, verdict, concerns, adjustments, reasoning, created_at FROM llm_reviews WHERE target_id = $1 ORDER BY id`, [t.id]);
   return { id: t.id, status: t.status, riskLevel: t.risk_level, horizonDays: t.horizon_days, capitalUsd: t.capital_usd, strategyKey: t.strategy_key,
-    createdAt: t.created_at, activatedAt: t.activated_at, runId: t.run_id, metrics: t.metrics, forecast: t.forecast, explain: t.explain, holdings, reviews };
+    createdAt: t.created_at, activatedAt: t.activated_at, runId: t.run_id, metrics: t.metrics, forecast: t.forecast, explain: t.explain, holdings, reviews,
+    weights: t.weights as Record<string, number>, name: (t.name ?? defaultName(t)) as string, origin: t.origin as string, pinned: t.pinned as boolean, note: t.note as string | null, parentId: t.parent_id as number | null,
+    archivedAt: t.archived_at as string | null, archiveReason: t.archive_reason as string | null, overview: t.overview };
 }

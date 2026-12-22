@@ -190,6 +190,10 @@ const DSL = `Allowed strategy families and parameters (you may ONLY choose value
 - "fixed_mix": {classWeights: {equity, bond, gold, commodity, reit}}  (fractions)
 - "trend" (fixed mix, each risky sleeve held only above its moving average): {classWeights, sma: 50-300}
 - "ml_ridge" (ridge regression of next-month relative return on momentum/volatility/reversal features, refitted every month on past data only; holds the top-K predicted): {scope, topK: 2-20, alpha: 0.01-100 (shrinkage), horizon: 10-42}
+- "pso" (particle swarm, return minus tail loss with a limit on the number of holdings): {scope, lookback: 252-504, maxNames: 3-25, riskAversion: 1-20}
+- "cem" (cross-entropy search, tail-loss and drawdown limits first, return last): {scope, lookback: 252-504, maxNames: 3-25, riskLimit: 0.4-1.2 (share of an equal-weight mix's risk)}
+- "schur_hrp" (hierarchical risk parity bent toward minimum variance): {scope, lookback: 126-504, gamma: 0-1}
+- "ml_ensemble" (bagged ridge, lasso and trees on the same features): {scope, topK: 2-20, horizon: 10-42}
 - "blend": {components: [{key: "<existing strategy key>", weight}]}  (2-4 existing strategies)
 "scope":"all" includes individual stocks; "etf" is ETFs only.`;
 

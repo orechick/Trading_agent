@@ -3,6 +3,8 @@ import { getProviders, allProviders, type Bar, type LiveQuote } from "./provider
 import { listAssets, FX_SYMBOL, type Asset } from "./universe.js";
 
 const DAY = 86400000;
+/** Sessions a price may be carried forward past its last real bar. */
+export const MAX_STALE = 10;
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 export const today = () => iso(new Date());
 export const addDays = (date: string, n: number) => iso(new Date(new Date(date + "T00:00:00Z").getTime() + n * DAY));
@@ -68,12 +70,40 @@ export async function refreshSymbol(symbol: string, years = 12, force = false): 
   return { symbol, ok: false, rows: 0, lastDate: last ?? undefined, error: errors.join(" | ") || "No provider configured" };
 }
 
-export async function refreshPrices(symbols?: string[], opts: { years?: number; force?: boolean; concurrency?: number } = {}): Promise<RefreshResult[]> {
+/**
+ * What to refresh, most important first: the exchange rate, funds, everything held in a live portfolio,
+ * then stocks with the oldest data. Symbols tried in the last 8 hours are left out, and ones that keep
+ * failing are retried only every few days, because free price plans allow a few hundred calls a day.
+ */
+export async function refreshQueue(): Promise<string[]> {
+  const [assets, last, log, held] = await Promise.all([
+    listAssets(),
+    q<{ symbol: string; last: string }>(`SELECT symbol, max(date) AS last FROM prices GROUP BY symbol`),
+    q<{ symbol: string; ok_recent: boolean; tried_recent: boolean; fails: number }>(
+      `SELECT symbol, bool_or(ok AND ts > now() - interval '8 hours') AS ok_recent, bool_or(ts > now() - interval '6 hours') AS tried_recent,
+              (count(DISTINCT ts::date) FILTER (WHERE NOT ok) * (CASE WHEN bool_or(ok) THEN 0 ELSE 1 END))::int AS fails
+       FROM price_fetch_log WHERE ts > now() - interval '5 days' GROUP BY symbol`),
+    q<{ symbol: string }>(`SELECT DISTINCT jsonb_object_keys(weights) AS symbol FROM portfolio_targets WHERE archived_at IS NULL AND deleted_at IS NULL
+                           UNION SELECT symbol FROM paper_positions`),
+  ]);
+  const lastOf = new Map(last.map((r) => [r.symbol, r.last])), logOf = new Map(log.map((r) => [r.symbol, r])), heldSet = new Set(held.map((r) => r.symbol));
+  const expected = lastExpectedSession();
+  const all = [{ symbol: FX_SYMBOL, kind: "fx" }, ...assets];
+  const rank = (a: { symbol: string; kind: string }) => (a.kind === "fx" ? 0 : a.kind === "etf" ? 1 : heldSet.has(a.symbol) ? 2 : lastOf.has(a.symbol) ? 3 : 4);
+  return all.filter((a) => {
+    const l = logOf.get(a.symbol);
+    if ((lastOf.get(a.symbol) ?? "") >= expected || l?.ok_recent) return false;
+    return !(l && (l.tried_recent || l.fails >= 3) && rank(a) >= 3);
+  }).sort((a, b) => rank(a) - rank(b) || (lastOf.get(a.symbol) ?? "").localeCompare(lastOf.get(b.symbol) ?? "")).map((a) => a.symbol);
+}
+
+export async function refreshPrices(symbols?: string[], opts: { years?: number; force?: boolean; concurrency?: number; budgetMs?: number } = {}): Promise<RefreshResult[]> {
   const list = symbols ?? [...(await listAssets()).map((a) => a.symbol), FX_SYMBOL];
   const out: RefreshResult[] = [];
+  const deadline = opts.budgetMs ? Date.now() + opts.budgetMs : Infinity;
   let i = 0;
   const worker = async () => {
-    while (i < list.length) {
+    while (i < list.length && Date.now() < deadline) {
       const s = list[i++];
       out.push(await refreshSymbol(s, opts.years, opts.force));
     }
@@ -97,8 +127,8 @@ export interface PriceMatrix {
  * Aligned USD price matrix from the stored history. Tel-Aviv quotes (agorot) are converted
  * with the stored USD/ILS series. Gaps are forward-filled (holidays differ between markets).
  */
-export async function loadMatrix(opts: { symbols?: string[]; start?: string; end?: string } = {}): Promise<PriceMatrix> {
-  const all = await listAssets();
+export async function loadMatrix(opts: { symbols?: string[]; start?: string; end?: string; includeInactive?: boolean } = {}): Promise<PriceMatrix> {
+  const all = await listAssets(!opts.includeInactive);
   const wanted = opts.symbols ? all.filter((a) => opts.symbols!.includes(a.symbol)) : all;
   const assets: Record<string, Asset> = Object.fromEntries(wanted.map((a) => [a.symbol, a]));
   const symbols = wanted.map((a) => a.symbol);
@@ -113,11 +143,15 @@ export async function loadMatrix(opts: { symbols?: string[]; start?: string; end
     if (r.symbol !== FX_SYMBOL) dateSet.add(r.date);
   }
   const dates = [...dateSet].sort();
-  const ffill = (m: Map<string, number> | undefined): (number | null)[] => {
-    let last: number | null = null;
-    return dates.map((d) => { const v = m?.get(d); if (v != null) last = v; return last; });
+  // Holidays are bridged, but a series that simply stops (delisted, or no longer refreshed) ends after two
+  // weeks: carried forward forever it would look like a riskless asset and the optimisers would load up on it.
+  const ffill = (m: Map<string, number> | undefined, maxTail = MAX_STALE): (number | null)[] => {
+    let last: number | null = null, lastAt = -1;
+    const col = dates.map((d, i) => { const v = m?.get(d); if (v != null) { last = v; lastAt = i; } return last; });
+    for (let i = lastAt + 1 + maxTail; i < col.length; i++) col[i] = null;
+    return col;
   };
-  const fx = raw[FX_SYMBOL] ? ffill(raw[FX_SYMBOL]) : [];
+  const fx = raw[FX_SYMBOL] ? ffill(raw[FX_SYMBOL], Infinity) : [];
   const prices: Record<string, (number | null)[]> = {};
   const missing: string[] = [];
   for (const s of symbols) {

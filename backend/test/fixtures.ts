@@ -8,7 +8,10 @@ function rng(seed: number) {
 }
 function gauss(r: () => number) { return Math.sqrt(-2 * Math.log(r() + 1e-12)) * Math.cos(2 * Math.PI * r()); }
 
-export function syntheticMatrix(years = 9, seed = 7): PriceMatrix {
+/** Funds plus the 40 best-known stocks and 6 Tel Aviv names: enough to exercise every rule quickly. */
+export const SMALL = new Set([...DEFAULT_UNIVERSE.filter((a) => a.kind === "etf").map((a) => a.symbol), "AAPL", "MSFT", "NVDA", "GOOGL", "META", "AMZN", "TSLA", "AVGO", "ORCL", "CRM", "AMD", "ADBE", "NFLX", "DIS", "HD", "MCD", "PG", "COST", "WMT", "KO", "PEP", "LLY", "UNH", "JNJ", "MRK", "ABBV", "BRK-B", "JPM", "V", "MA", "BAC", "XOM", "CVX", "NEE", "PLD", "LIN", "CAT", "GE", "RTX", "HON", "LUMI.TA", "POLI.TA", "TEVA.TA", "NICE.TA", "ESLT.TA", "ICL.TA"]);
+
+export function syntheticMatrix(years = 9, seed = 7, all = false): PriceMatrix {
   const r = rng(seed);
   const dates: string[] = [];
   const d = new Date(Date.UTC(2015, 0, 2));
@@ -19,7 +22,7 @@ export function syntheticMatrix(years = 9, seed = 7): PriceMatrix {
   const assets: Record<string, Asset> = {};
   const prices: Record<string, (number | null)[]> = {};
   const market = dates.map(() => gauss(r));
-  DEFAULT_UNIVERSE.filter((a) => a.currency === "USD").forEach((a, k) => {
+  DEFAULT_UNIVERSE.filter((a) => a.currency === "USD" && (all || SMALL.has(a.symbol))).forEach((a, k) => {
     assets[a.symbol] = a;
     const bond = a.asset_class === "bond";
     const vol = (bond ? 0.05 : a.kind === "stock" ? 0.28 : 0.17) / Math.sqrt(252);

@@ -2,14 +2,17 @@ import express, { Router, type Request, type Response } from "express";
 import { dbConfigured, dbError, dbReady, getPool, q, q1, getSetting, setSetting } from "../db.js";
 import { dataHealth, ingestBars, liveQuote, loadMatrix, refreshPrices, refreshSymbol, addDays, today } from "../data/prices.js";
 import { generateReport } from "../engine/report.js";
-import { ML_FEATURES, requiredHistory, ridgeModel } from "../engine/strategies.js";
+import { FAMILY_LABELS, ML_FEATURES, requiredHistory, ridgeModel, type Family } from "../engine/strategies.js";
 import { allProviders } from "../data/providers.js";
-import { deactivateAsset, listAssets, normalizeSymbol, upsertAsset } from "../data/universe.js";
-import { latestScenarios, loadPool, runScenarios, runSingleBacktest } from "../engine/scenarios.js";
+import { deactivateAsset, listAssets, normalizeSymbol, sectorOf, upsertAsset } from "../data/universe.js";
+import { currentWeights, latestScenarios, loadPool, runScenarios, runSingleBacktest } from "../engine/scenarios.js";
 import { collectSignals, currentViews, DEFAULT_SOURCE_WEIGHTS } from "../engine/signals.js";
 import { llmStatus } from "../engine/llmRouter.js";
 import { DEFAULT_PROFILE, evalDays, getProfile, paperState, proposeStrategies, type Profile } from "../engine/learning.js";
 import { buildProposal, cycleRunning, describeTarget, runCycle } from "../engine/cycle.js";
+import { comparePortfolios, createPortfolio, getBook, listBook, PERIODS, portfolioPerformance, portfolioRow, saveBook, setArchived } from "../engine/portfolios.js";
+import { analyzePortfolio, writeOverview } from "../engine/analysis.js";
+import { companyDirectory, getFundamentals } from "../services/fundamentals.js";
 import { generateExecutionPlan } from "../services/execution.js";
 
 export const engine = Router();
@@ -162,9 +165,9 @@ engine.get("/api/target/:id", h(async (req, res) => res.json((await describeTarg
 /** Approving only records the investor's decision; real orders still go through the manual order desk. */
 engine.post("/api/target/:id/approve", h(async (req, res) => {
   const id = clampInt(req.params.id, 0, 1e9, 0);
-  if (!(await q1(`SELECT 1 FROM portfolio_targets WHERE id = $1`, [id]))) return res.status(404).json({ error: "Target not found" });
+  if (!(await q1(`SELECT 1 FROM portfolio_targets WHERE id = $1 AND deleted_at IS NULL`, [id]))) return res.status(404).json({ error: "Target not found" });
   await q(`UPDATE portfolio_targets SET status = 'superseded' WHERE status = 'active' AND id <> $1`, [id]);
-  await q(`UPDATE portfolio_targets SET status = 'active', activated_at = now() WHERE id = $1`, [id]);
+  await q(`UPDATE portfolio_targets SET status = 'active', activated_at = now(), archived_at = NULL, archive_reason = NULL WHERE id = $1`, [id]);
   await q(`INSERT INTO learning_log (kind, detail) VALUES ('target_approved', $1)`, [JSON.stringify({ targetId: id })]);
   res.json(await describeTarget(`WHERE id = $1`, [id]));
 }));
@@ -180,17 +183,89 @@ engine.post("/api/target/:id/plan", h(async (req, res) => {
   res.json({ plan: generateExecutionPlan(allocations as any, req.body?.currentPositions ?? {}, t.capitalUsd), skipped, note: "Prices are USD-equivalent latest closes. Review every order before approving; whole shares only." });
 }));
 
-/** "Find my optimal portfolio": save the profile, sweep if needed, then build a reviewed proposal. */
-engine.post("/api/optimize", h(async (req, res) => {
-  const cur = await getProfile(), b = req.body ?? {};
+/** Building a portfolio can take minutes, so it runs as one background job that the page polls. */
+interface OptimizeJob { id: number; state: "running" | "done" | "failed"; stage: string; progress: number; startedAt: string; result?: any; error?: string }
+let job: OptimizeJob | null = null;
+
+async function optimize(b: any, j: OptimizeJob) {
+  const cur = await getProfile();
   const profile: Profile = { ...cur, riskLevel: clampInt(b.riskLevel, 1, 10, cur.riskLevel), horizonDays: clampInt(b.horizonDays, 7, 3650, cur.horizonDays),
     capital: { usd: Number(b.capital?.usd ?? cur.capital.usd) || 0, ils: Number(b.capital?.ils ?? cur.capital.ils) || 0 } };
   await setSetting("profile", profile);
-  let result = await latestScenarios();
-  const stale = !result || result.horizonDays !== profile.horizonDays || Date.now() - Date.parse(result.finishedAt) > 20 * 3600 * 1000 || !!b.fresh;
-  if (stale) result = { ...(await runScenarios({ start: addDays(today(), -Math.round(365.25 * profile.backtestYears)), horizonDays: profile.horizonDays, taxRate: profile.taxRate, trigger: "optimize" })), finishedAt: new Date().toISOString() };
-  const p = await buildProposal(result!, profile, { committee: b.committee !== false });
-  res.json({ target: await describeTarget(`WHERE id = $1`, [p.targetId]), scenariosReused: !stale });
+  const family = typeof b.family === "string" && b.family in FAMILY_LABELS ? (b.family as Family) : null, key = typeof b.strategyKey === "string" && b.strategyKey ? b.strategyKey : null;
+  const sweep = { start: addDays(today(), -Math.round(365.25 * profile.backtestYears)), horizonDays: profile.horizonDays, taxRate: profile.taxRate,
+    onProgress: (d: number, n: number, name: string) => { j.progress = d / n; j.stage = `Testing ${name}`; } };
+  let result = null, reused = false;
+  if (family || key) result = await runScenarios({ ...sweep, only: key ? (s) => s.key === key : (s) => s.family === family, riskLevels: [profile.riskLevel], persist: false });
+  else {
+    const last = await latestScenarios();
+    reused = !!last && last.horizonDays === profile.horizonDays && Date.now() - Date.parse(last.finishedAt) < 20 * 3600 * 1000 && !b.fresh;
+    result = reused ? last! : await runScenarios({ ...sweep, trigger: "optimize" });
+  }
+  j.stage = "Models are reviewing the portfolio"; j.progress = 0.95;
+  const p = await buildProposal(result, profile, { committee: b.committee !== false, origin: "optimizer", name: family ? `${FAMILY_LABELS[family]} ${today()}` : undefined });
+  // second and third place, from different methods so the choice is a real one
+  const pool = await loadPool(), full = await loadMatrix(), seen = new Set([p.level.best.family]), alternatives: any[] = [];
+  for (const r of p.level.runnersUp) {
+    if (alternatives.length === 2) break;
+    if (seen.has(r.family) && !(family || key)) continue;
+    const spec = pool.find((s) => s.key === r.key); if (!spec) continue;
+    seen.add(r.family);
+    alternatives.push({ strategyKey: r.key, name: r.name, riskLevel: p.level.riskLevel, metrics: r.metrics, weights: currentWeights(full, spec, pool, p.level.riskLevel) });
+  }
+  return { target: await describeTarget(`WHERE id = $1`, [p.targetId]), alternatives, scenariosReused: reused };
+}
+
+engine.post("/api/optimize", h(async (req, res) => {
+  if (job?.state === "running") return res.status(409).json({ error: "An optimisation is already running.", job });
+  const j: OptimizeJob = (job = { id: (job?.id ?? 0) + 1, state: "running", stage: "Loading prices", progress: 0, startedAt: new Date().toISOString() });
+  const run = optimize(req.body ?? {}, j).then((r) => { j.result = r; j.state = "done"; j.progress = 1; }, (e) => { console.error("[optimize] failed:", e); j.error = e instanceof Error ? e.message : String(e); j.state = "failed"; });
+  if (req.body?.wait) await run;
+  res.status(j.state === "running" ? 202 : 200).json({ job: j });
+}));
+engine.get("/api/optimize/status", h(async (_req, res) => res.json({ job })));
+engine.get("/api/methods", h(async (_req, res) => {
+  const pool = await loadPool(), n: Record<string, number> = {}; for (const s of pool) if (s.origin !== "ensemble") n[s.family] = (n[s.family] ?? 0) + 1;
+  res.json({ methods: Object.entries(n).map(([family, count]) => ({ family, label: FAMILY_LABELS[family as Family] ?? family, count, isNew: ["pso", "cem", "schur_hrp", "ml_ensemble"].includes(family) })) });
+}));
+
+// ---------- portfolio book ----------
+const idOf = (req: Request) => clampInt(req.params.id, 0, 1e9, 0);
+const yearsOf = (v: unknown, d: number) => (PERIODS.includes(Number(v)) ? Number(v) : d);
+engine.get("/api/portfolios", h(async (req, res) => res.json(await listBook(req.query.view === "archive" ? "archive" : "active", req.query.years ? yearsOf(req.query.years, 3) : undefined))));
+engine.put("/api/portfolios/settings", h(async (req, res) => res.json({ settings: await saveBook(req.body) })));
+engine.get("/api/portfolios/compare", h(async (req, res) => {
+  const ids = String(req.query.ids ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 4);
+  res.json(await comparePortfolios(ids, yearsOf(req.query.years, (await getBook()).periodYears)));
+}));
+engine.get("/api/portfolios/feed", h(async (_req, res) => res.json({ items: await q(`SELECT id, detail, ts FROM learning_log WHERE kind = 'daily_portfolio' ORDER BY id DESC LIMIT 14`),
+  lastRun: await q1(`SELECT status, started_at, finished_at, summary->>'error' AS error FROM runs WHERE kind = 'cycle' ORDER BY id DESC LIMIT 1`), running: cycleRunning() })));
+engine.post("/api/portfolios", h(async (req, res) => { const id = await createPortfolio(req.body ?? {}); res.status(201).json(await describeTarget(`WHERE id = $1`, [id])); }));
+const gone = (res: Response) => res.status(404).json({ error: "Portfolio not found" });
+engine.get("/api/portfolios/:id", h(async (req, res) => { const t = await describeTarget(`WHERE id = $1`, [idOf(req)]); return t ? res.json(t) : gone(res); }));
+engine.patch("/api/portfolios/:id", h(async (req, res) => {
+  const b = req.body ?? {}, r = await q(`UPDATE portfolio_targets SET name = CASE WHEN $2::text IS NULL THEN name ELSE nullif(left(trim($2), 60), '') END, note = CASE WHEN $3::text IS NULL THEN note ELSE nullif(left($3, 1000), '') END, pinned = coalesce($4, pinned) WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+    [idOf(req), typeof b.name === "string" ? b.name : null, typeof b.note === "string" ? b.note : null, typeof b.pinned === "boolean" ? b.pinned : null]);
+  return r.length ? res.json(await describeTarget(`WHERE id = $1`, [idOf(req)])) : gone(res);
+}));
+engine.post("/api/portfolios/:id/archive", h(async (req, res) => ((await setArchived(idOf(req), true)) ? res.json({ ok: true }) : gone(res))));
+engine.post("/api/portfolios/:id/restore", h(async (req, res) => ((await setArchived(idOf(req), false)) ? res.json({ ok: true }) : gone(res))));
+/** Hidden from every list; the row stays so that forecasts made from it can still be graded. */
+engine.delete("/api/portfolios/:id", h(async (req, res) => ((await q(`UPDATE portfolio_targets SET deleted_at = now(), status = CASE WHEN status = 'active' THEN 'superseded' ELSE status END WHERE id = $1 AND deleted_at IS NULL RETURNING id`, [idOf(req)])).length ? res.json({ ok: true }) : gone(res))));
+engine.get("/api/portfolios/:id/performance", h(async (req, res) => { const r = await portfolioRow(idOf(req)); return r ? res.json(await portfolioPerformance(r, yearsOf(req.query.years, (await getBook()).periodYears))) : gone(res); }));
+engine.get("/api/portfolios/:id/analysis", h(async (req, res) => { const a = await analyzePortfolio(idOf(req)); return a ? res.json(a) : gone(res); }));
+engine.post("/api/portfolios/:id/overview", h(async (req, res) => { const o = await writeOverview(idOf(req), !!req.body?.force); return o ? res.json(o) : gone(res); }));
+
+/** Where a security is listed, so links open the right page. */
+engine.get("/api/symbol/:symbol", h(async (req, res) => {
+  const symbol = normalizeSymbol(req.params.symbol); if (!symbol) return res.status(400).json({ error: "Invalid symbol" });
+  const a = (await listAssets(false)).find((x) => x.symbol === symbol);
+  const px = await q<any>(`SELECT close, date FROM prices WHERE symbol = $1 ORDER BY date DESC LIMIT 260`, [symbol]);
+  let exchange: string | null = symbol.endsWith(".TA") ? "TLV" : null;
+  if (!exchange) { try { exchange = (await companyDirectory()).get(symbol)?.exchange || null; } catch { /* the page falls back to search links */ } }
+  const chg = (n: number) => (px[n] ? px[0].close / px[n].close - 1 : null);
+  res.json({ symbol, name: a?.name ?? symbol, kind: a?.kind ?? null, sector: a ? sectorOf(a) : null, currency: a?.currency ?? null, exchange, price: px[0]?.close ?? null, priceDate: px[0]?.date ?? null, change: { day: chg(1), month: chg(21), year: chg(252) },
+    news: await q(`SELECT title, url, source, score, published FROM signals WHERE symbol = $1 AND title IS NOT NULL ORDER BY published DESC LIMIT 5`, [symbol]), fundamentals: a ? await getFundamentals(symbol, a.kind) : null });
 }));
 
 // ---------- paper portfolio and learning ----------
@@ -254,21 +329,24 @@ engine.get("/api/market/browse", h(async (req, res) => {
   const qStr = typeof req.query.q === "string" ? req.query.q.trim().toUpperCase() : "";
   const sector = typeof req.query.sector === "string" ? req.query.sector : "";
 
-  const assets = await listAssets(false);
-  let filtered = assets;
+  const only = typeof req.query.symbols === "string" ? new Set(req.query.symbols.toUpperCase().split(",").slice(0, 200)) : null;
+  let filtered = (await listAssets()).filter((a) => !only || only.has(a.symbol));
   if (qStr) filtered = filtered.filter((a) => a.symbol.includes(qStr) || (a.name ?? "").toUpperCase().includes(qStr));
-  if (sector) filtered = filtered.filter((a) => (a.sector ?? a.asset_class ?? "").toLowerCase() === sector.toLowerCase());
+  if (sector) filtered = filtered.filter((a) => (sector === "Israel" ? a.market === "IL" : sector === "Funds" ? a.kind === "etf" : a.kind !== "etf" && sectorOf(a) === sector));
 
   const paged = filtered.slice(offset, offset + limit);
   // Try to get latest prices for the page
   const symbols = paged.map((a) => a.symbol);
-  const prices = symbols.length ? await q<any>(`SELECT DISTINCT ON (symbol) symbol, close, source, date FROM prices WHERE symbol = ANY($1) ORDER BY symbol, date DESC`, [symbols]) : [];
-  const priceMap = Object.fromEntries(prices.map((p) => [p.symbol, p]));
+  const prices = symbols.length ? await q<any>(`SELECT p.symbol, (array_agg(p.close ORDER BY p.date DESC))[1:2] AS c, max(p.date) AS date FROM prices p JOIN (SELECT symbol, max(date) AS last FROM prices WHERE symbol = ANY($1) GROUP BY symbol) l ON l.symbol = p.symbol AND p.date > l.last - 10 GROUP BY p.symbol`, [symbols]) : [];
+  const mood = symbols.length ? await q<any>(`SELECT symbol, sum(score * confidence) / nullif(sum(confidence), 0) AS mood, count(*)::int AS n FROM signals WHERE symbol = ANY($1) AND published > now() - interval '14 days' GROUP BY symbol`, [symbols]) : [];
+  const priceMap = Object.fromEntries(prices.map((p) => [p.symbol, p])), moodMap = Object.fromEntries(mood.map((x) => [x.symbol, x]));
 
   res.json({
     stocks: paged.map((a) => ({
-      symbol: a.symbol, name: a.name, sector: a.sector ?? a.asset_class, market: a.market, kind: a.kind,
-      price: priceMap[a.symbol]?.close ?? null, changePct: null, // changePct requires 2 days; skip for speed
+      symbol: a.symbol, name: a.name, sector: sectorOf(a), market: a.market, kind: a.kind, currency: a.currency,
+      price: priceMap[a.symbol] ? Number(priceMap[a.symbol].c[0]) : null, priceDate: priceMap[a.symbol]?.date ?? null,
+      changePct: priceMap[a.symbol]?.c[1] ? (Number(priceMap[a.symbol].c[0]) / Number(priceMap[a.symbol].c[1]) - 1) * 100 : null,
+      mood: moodMap[a.symbol]?.n >= 2 ? moodMap[a.symbol].mood : null,
     })),
     total: filtered.length, page, hasMore: offset + limit < filtered.length,
   });

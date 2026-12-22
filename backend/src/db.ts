@@ -231,6 +231,22 @@ CREATE TABLE IF NOT EXISTS settings (
   key    TEXT PRIMARY KEY,
   value  JSONB NOT NULL
 );
+
+-- portfolio book
+ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS name TEXT;
+ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'daily';   -- daily | optimizer | custom
+ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS note TEXT;
+ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS parent_id INT;
+ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS archive_reason TEXT;
+ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS overview JSONB;
+CREATE TABLE IF NOT EXISTS fundamentals (
+  symbol      TEXT PRIMARY KEY,
+  data        JSONB NOT NULL,
+  fetched_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 `;
 
 export async function migrate(): Promise<boolean> {

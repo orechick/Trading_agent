@@ -3,10 +3,19 @@
  * on a rebalance date, return long-only target weights. No strategy sees future data.
  */
 import type { Asset } from "../data/universe.js";
+import { cemWeights, ensembleScores, psoWeights, schurWeights, screen } from "./optimizers.js";
 
 export type Family =
   | "equal_weight" | "fixed_mix" | "inverse_vol" | "risk_parity" | "min_variance"
-  | "max_utility" | "momentum" | "dual_momentum" | "trend" | "blend" | "ml_ridge";
+  | "max_utility" | "momentum" | "dual_momentum" | "trend" | "blend" | "ml_ridge"
+  | "pso" | "cem" | "schur_hrp" | "ml_ensemble";
+
+/** Plain names for the method picker. */
+export const FAMILY_LABELS: Record<Family, string> = {
+  equal_weight: "Equal weight", fixed_mix: "Fixed mix", inverse_vol: "Inverse volatility", risk_parity: "Risk parity", min_variance: "Minimum variance",
+  max_utility: "Mean-variance", momentum: "Momentum", dual_momentum: "Dual momentum", trend: "Trend filter", blend: "Blend", ml_ridge: "Machine learning: ridge",
+  pso: "Particle swarm (PSO)", cem: "Cross-entropy method (CEM)", schur_hrp: "Hierarchical risk parity (Schur)", ml_ensemble: "Machine learning: ensemble",
+};
 
 export interface StrategySpec {
   key: string;
@@ -111,7 +120,7 @@ export function requiredHistory(spec: StrategySpec): number {
   const p = spec.params;
   if (spec.family === "trend") return (p.sma ?? 200) + 5;
   if (spec.family === "equal_weight" || spec.family === "fixed_mix") return 30;
-  if (spec.family === "ml_ridge") return ML_FEATURE_LOOKBACK + (p.horizon ?? 21) + (p.train ?? 378) + 5;
+  if (spec.family === "ml_ridge" || spec.family === "ml_ensemble") return ML_FEATURE_LOOKBACK + (p.horizon ?? 21) + (p.train ?? 378) + 5;
   return (p.lookback ?? 126) + (p.skip ?? 0) + 5;
 }
 
@@ -119,12 +128,12 @@ export function requiredHistory(spec: StrategySpec): number {
 export const ML_FEATURE_LOOKBACK = 126;
 export const ML_FEATURES = ["1m return", "6m-1m momentum", "3m return", "3m volatility", "distance from 6m high", "1w reversal"];
 
-function zscore(v: number[]): number[] {
+export function zscore(v: number[]): number[] {
   const m = mean(v), sd = Math.sqrt(sum(v.map((x) => (x - m) ** 2)) / Math.max(1, v.length - 1)) || 1;
   return v.map((x) => (x - m) / sd);
 }
 /** Cross-sectionally standardised features for the assets in `idx` on window row `t`. */
-function mlFeatures(prices: number[][], t: number, idx: number[]): number[][] {
+export function mlFeatures(prices: number[][], t: number, idx: number[]): number[][] {
   const cols = ML_FEATURES.map(() => [] as number[]);
   for (const i of idx) {
     const p = (k: number) => prices[k][i];
@@ -221,9 +230,14 @@ export function computeWeights(spec: StrategySpec, w: Window): number[] {
       return capAndNormalize(full, cap);
     }
 
+    case "pso": case "cem": case "schur_hrp": {
+      const idx = mask.map((m, i) => (m ? i : -1)).filter((i) => i >= 0);
+      return spec.family === "pso" ? psoWeights(w, idx, cap, p) : spec.family === "cem" ? cemWeights(w, idx, cap, p) : schurWeights(w, idx, cap, p);
+    }
+
     case "min_variance":
     case "max_utility": {
-      const idx = mask.map((m, i) => (m ? i : -1)).filter((i) => i >= 0);
+      const idx = screen(w, mask.map((m, i) => (m ? i : -1)).filter((i) => i >= 0), 60);
       const rets = dailyReturns(w.prices, lookback).map((r) => idx.map((i) => r[i]));
       const cov = covariance(rets).map((row) => row.map((v) => v * 252));
       const c = idx.map((i) => cap[i]);
@@ -266,10 +280,10 @@ export function computeWeights(spec: StrategySpec, w: Window): number[] {
       return capAndNormalize(raw, cap).map((x) => x * share);
     }
 
-    case "ml_ridge": {
-      const idx = mask.map((m, i) => (m && w.assets[i].asset_class !== "bond" ? i : -1)).filter((i) => i >= 0);
+    case "ml_ridge": case "ml_ensemble": {
+      const idx = screen(w, mask.map((m, i) => (m && w.assets[i].asset_class !== "bond" ? i : -1)).filter((i) => i >= 0), 150);
       if (idx.length < 4 || w.prices.length < requiredHistory(spec) - 4) return new Array(n).fill(0);
-      const { scores } = ridgeModel(w, idx, p);
+      const { scores } = spec.family === "ml_ensemble" ? ensembleScores(w, idx, p) : ridgeModel(w, idx, p);
       const topK = Math.min(p.topK ?? 5, idx.length);
       const picks = idx.map((i, k) => ({ i, s: scores[k] })).sort((a, b) => b.s - a.s).slice(0, topK).filter((x) => x.s > 0);
       const vol = volatilities(dailyReturns(w.prices, 126));
@@ -367,6 +381,15 @@ export function buildDefaultPool(): StrategySpec[] {
   add("ml_ridge", "ML Ridge top 4 · ETFs", { scope: "etf", topK: 4, alpha: 1, horizon: 21 });
   add("ml_ridge", "ML Ridge top 8 · ETFs+stocks", { scope: "all", topK: 8, alpha: 1, horizon: 21 });
   add("ml_ridge", "ML Ridge top 12 · ETFs+stocks (strong shrinkage)", { scope: "all", topK: 12, alpha: 10, horizon: 21 });
+  add("ml_ensemble", "ML Ensemble top 5 · ETFs", { scope: "etf", topK: 5, horizon: 21 });
+  add("ml_ensemble", "ML Ensemble top 12 · ETFs+stocks", { scope: "all", topK: 12, horizon: 21 });
+  for (const [scope, maxNames] of [["etf", 7], ["all", 15]] as const) {
+    add("pso", `Particle Swarm max ${maxNames} · ${scopeName(scope)}`, { scope, lookback: 378, maxNames, riskAversion: 4 });
+    add("cem", `Cross-Entropy max ${maxNames} · ${scopeName(scope)}`, { scope, lookback: 378, maxNames, riskLimit: 0.8 });
+    add("schur_hrp", `Schur HRP γ0.5 · ${scopeName(scope)}`, { scope, lookback: 252, gamma: 0.5 });
+  }
+  add("pso", "Particle Swarm max 7, no gradient · ETFs", { scope: "etf", lookback: 378, maxNames: 7, riskAversion: 4, gradient: false });   // control: the paper itself found plain PSO stronger at equal effort
+  add("schur_hrp", "Hierarchical Risk Parity · ETFs", { scope: "etf", lookback: 252, gamma: 0 });
   for (const sma of [150, 200]) for (const label of ["60/40", "Diversified Growth"])
     add("trend", `Trend Filter ${sma}d on ${label}`, { sma, classWeights: MIXES[label], label });
   return pool;
@@ -393,6 +416,14 @@ export function sanitizeSpec(raw: any, knownKeys: Set<string> = new Set()): Stra
       params = { scope, lookback: Math.round(num(p.lookback, 40, 378, 126)), topK: Math.round(num(p.topK, 2, 20, 5)), skip: Math.round(num(p.skip, 0, 42, 21)), weighting: p.weighting === "equal" ? "equal" : "invvol" }; break;
     case "ml_ridge":
       params = { scope, topK: Math.round(num(p.topK, 2, 20, 6)), alpha: num(p.alpha, 0.01, 100, 1), horizon: Math.round(num(p.horizon, 10, 42, 21)) }; break;
+    case "ml_ensemble":
+      params = { scope, topK: Math.round(num(p.topK, 2, 20, 8)), horizon: Math.round(num(p.horizon, 10, 42, 21)) }; break;
+    case "pso":
+      params = { scope, lookback: Math.round(num(p.lookback, 252, 504, 378)), maxNames: Math.round(num(p.maxNames, 3, 25, 10)), riskAversion: num(p.riskAversion, 1, 20, 4) }; break;
+    case "cem":
+      params = { scope, lookback: Math.round(num(p.lookback, 252, 504, 378)), maxNames: Math.round(num(p.maxNames, 3, 25, 12)), riskLimit: num(p.riskLimit, 0.4, 1.2, 0.8) }; break;
+    case "schur_hrp":
+      params = { scope, lookback: Math.round(num(p.lookback, 126, 504, 252)), gamma: num(p.gamma, 0, 1, 0.5) }; break;
     case "fixed_mix": case "trend": {
       const cw: Record<string, number> = {};
       for (const cls of ["equity", "bond", "gold", "commodity", "reit"]) { const v = num(p.classWeights?.[cls], 0, 1, 0); if (v > 0) cw[cls] = v; }
@@ -415,3 +446,6 @@ export function sanitizeSpec(raw: any, knownKeys: Set<string> = new Set()): Stra
   const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 80) : `${family} (LLM)`;
   return { key: specKey(family, params), name, family, params, origin: "llm", rationale: typeof raw.rationale === "string" ? raw.rationale.slice(0, 600) : undefined };
 }
+
+/** True when the rule may hold single stocks; the rest only ever need the fund columns. */
+export const usesStocks = (spec: StrategySpec) => spec.params.scope === "all";

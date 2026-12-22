@@ -150,9 +150,24 @@ async function setHealth(source: string, ok: boolean, items: number, error?: str
            ON CONFLICT (source) DO UPDATE SET ok = EXCLUDED.ok, items = EXCLUDED.items, error = EXCLUDED.error, ts = now()`, [source, ok, items, error ?? null]);
 }
 
+/** How many symbols and items one collection run looks at: enough for everything held plus the strongest movers, small enough to finish. */
+const FOCUS_STOCKS = 60, MAX_SCORED = 900;
+
+/** Funds, everything held in a live portfolio, and the stocks that moved most over the last month. */
+async function focusAssets(all: Asset[]): Promise<Asset[]> {
+  if (all.length <= 90) return all;
+  const held = new Set((await q<{ symbol: string }>(
+    `SELECT DISTINCT jsonb_object_keys(weights) AS symbol FROM portfolio_targets WHERE archived_at IS NULL AND deleted_at IS NULL UNION SELECT symbol FROM paper_positions`)).map((r) => r.symbol));
+  const movers = await q<{ symbol: string }>(
+    `SELECT symbol FROM (SELECT symbol, (array_agg(close ORDER BY date DESC))[1] / nullif((array_agg(close ORDER BY date))[1], 0) - 1 AS chg
+       FROM prices WHERE date > current_date - 35 GROUP BY symbol HAVING count(*) > 5) t WHERE chg IS NOT NULL ORDER BY abs(chg) DESC LIMIT $1`, [FOCUS_STOCKS]);
+  const pick = new Set([...held, ...movers.map((m) => m.symbol)]);
+  return all.filter((a) => a.kind === "etf" || pick.has(a.symbol));
+}
+
 /** Fetch every source, score the new items, store them. Sources that fail are reported, never faked. */
 export async function collectSignals(): Promise<{ fetched: number; stored: number; llmScored: number; sources: Record<string, { ok: boolean; items: number; error?: string }> }> {
-  const assets = await listAssets();
+  const assets = await focusAssets(await listAssets());
   const sources: Record<string, { ok: boolean; items: number; error?: string }> = {};
   const all: RawItem[] = [];
   const gather = async (name: string, targets: Asset[], fn: (a: Asset) => Promise<RawItem[]>, conc: number) => {
@@ -187,7 +202,7 @@ export async function collectSignals(): Promise<{ fetched: number; stored: numbe
   const seen = new Set<string>();
   const novel = fresh.filter((it, k) => { const h = hashes[k]; if (existing.has(h) || seen.has(h)) return false; seen.add(h); return true; });
 
-  const llm = await scoreWithLLM(novel.filter((i) => i.score == null));
+  const llm = await scoreWithLLM(novel.filter((i) => i.score == null).slice(0, MAX_SCORED));
   for (const it of novel) if (it.score == null) { const l = lexiconScore(it.title); it.score = l.score; it.confidence = l.confidence; it.model = "lexicon"; }
 
   for (let i = 0; i < novel.length; i += 300) {

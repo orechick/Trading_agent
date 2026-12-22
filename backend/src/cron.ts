@@ -40,7 +40,7 @@ async function runDailyCycle() {
   if (!dbReady()) return;
   console.log(`[cron] Daily cycle at ${new Date().toISOString()}`);
   const r = await runCycle({ trigger: "cron" });
-  console.log(`[cron] Daily cycle ${r.ok ? "done" : "FAILED: " + r.error}`, JSON.stringify({ prices: r.steps?.prices && { updated: r.steps.prices.updated, failed: r.steps.prices.failed?.length }, proposal: r.steps?.proposal }));
+  console.log(`[cron] Daily cycle ${r.ok ? "done" : "FAILED: " + r.error}`, JSON.stringify({ prices: r.steps?.prices && { updated: r.steps.prices.updated, failed: r.steps.prices.failedCount, waiting: r.steps.prices.waiting, firstError: r.steps.prices.firstError }, archived: r.steps?.book?.archived?.length, proposal: r.steps?.proposal }));
 }
 
 async function runIntraday() {
@@ -49,16 +49,25 @@ async function runIntraday() {
   catch (err) { console.error("[cron] Intraday refresh failed:", err); }
 }
 
+/** The most recent weekday 22:30 UTC in the past. */
+export function lastScheduledRun(now = new Date()): Date {
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 22, 30));
+  while (d > now || d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
+  return d;
+}
+
 export function startCronJobs() {
   // full learning cycle once a day after the US close; price refresh through the trading day (UTC)
   cron.schedule("30 22 * * 1-5", runDailyCycle, { timezone: "UTC" });
   cron.schedule("5 8-21/2 * * 0-5", runIntraday, { timezone: "UTC" });
-  // first boot with an empty database: load history and produce a first proposal without waiting for tonight
+  // A deploy or crash can cut the nightly run short. On start-up, close what was left open and catch up if the
+  // last finished run is older than the last one that should have happened.
   if (dbReady()) setTimeout(async () => {
     try {
-      const { q1 } = await import("./db.js");
-      const n = await q1<{ n: number }>("SELECT count(*)::int AS n FROM prices");
-      if (!n?.n) { console.log("[boot] empty price store — running the first cycle"); await runDailyCycle(); }
+      const { q, q1 } = await import("./db.js");
+      await q(`UPDATE runs SET status = 'interrupted', finished_at = now() WHERE status = 'running'`);
+      const last = await q1<{ at: string | null }>(`SELECT max(started_at) AS at FROM runs WHERE kind = 'cycle' AND status = 'done'`);
+      if (!last?.at || Date.parse(last.at) < lastScheduledRun().getTime()) { console.log("[boot] the last daily run is missing, catching up"); await runDailyCycle(); }
     } catch (err) { console.error("[boot] first cycle failed:", err); }
   }, 5000);
 
