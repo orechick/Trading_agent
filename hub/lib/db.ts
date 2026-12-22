@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Pool, type QueryResultRow } from "pg";
 
 declare global {
@@ -277,15 +278,39 @@ async function limitWal(): Promise<void> {
   }
 }
 
+const SCHEMA_ID = createHash("sha256").update(SCHEMA).digest("hex").slice(0, 16);
+
+/**
+ * Applies the schema once per version. Its ALTERs lock tables, so running it on every cold start made servers that
+ * started together deadlock with each other's page queries.
+ */
+async function migrate(): Promise<void> {
+  const current = await pool()
+    .query<{ value: string }>("SELECT value FROM hub.settings WHERE key = 'schema_id'")
+    .catch(() => null); // first run: nothing exists yet
+  if (current?.rows[0]?.value === SCHEMA_ID) return;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      // One implicit transaction: the lock makes other servers wait, and a failure leaves nothing half-applied.
+      await pool().query(`SELECT pg_advisory_xact_lock(7203415);
+${SCHEMA}
+INSERT INTO hub.settings (key, value) VALUES ('schema_id', '"${SCHEMA_ID}"') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;`);
+      break;
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      if (attempt >= 4 || (code !== "40P01" && code !== "55P03")) throw e;
+      await new Promise((r) => setTimeout(r, 200 * attempt + Math.random() * 200));
+    }
+  }
+  await limitWal();
+}
+
 async function ensureSchema(): Promise<void> {
   if (!globalThis.__hubSchema) {
-    globalThis.__hubSchema = pool()
-      .query(SCHEMA)
-      .then(limitWal)
-      .catch((e) => {
-        globalThis.__hubSchema = undefined;
-        throw e;
-      });
+    globalThis.__hubSchema = migrate().catch((e) => {
+      globalThis.__hubSchema = undefined;
+      throw e;
+    });
   }
   return globalThis.__hubSchema;
 }
