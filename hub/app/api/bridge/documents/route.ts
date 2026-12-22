@@ -5,7 +5,7 @@ import { extractDocument } from "@/lib/ocr";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-const MIMES = ["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "text/html"];
+const MIMES = ["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "text/html", "text/plain"];
 const isDate = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
 /**
@@ -48,7 +48,11 @@ export async function POST(req: Request) {
   const date = given.date ?? ocr?.date ?? null;
   const vendor = given.vendor ?? ocr?.vendor ?? null;
   const hints = [vendor, typeof body.sender === "string" ? body.sender : null, typeof body.subject === "string" ? body.subject : null];
-  const txId = await matchTransaction(amount, date, hints);
+  // A caller that already matched the charge (e.g. by RiseUp transactionId) keeps its link if that transaction exists.
+  const givenTx = typeof body.transactionId === "string" && body.transactionId.length <= 80
+    ? (await q1<{ id: string }>("SELECT id FROM transactions WHERE id = $1", [body.transactionId]))?.id ?? null
+    : null;
+  const txId = givenTx ?? (await matchTransaction(amount, date, hints));
 
   const saved = await insertDocument({
     filename,
