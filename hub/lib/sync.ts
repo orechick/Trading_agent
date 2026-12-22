@@ -179,7 +179,7 @@ async function doSync(monthsBack: number): Promise<SyncResult> {
 
 export async function lastSync() {
   return q1<{ started_at: Date; finished_at: Date | null; ok: boolean | null; tx_count: number | null; message: string | null }>(
-    "SELECT started_at, finished_at, ok, tx_count, message FROM sync_log ORDER BY id DESC LIMIT 1",
+    "SELECT started_at, finished_at, ok, tx_count, message FROM sync_log WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1",
   );
 }
 

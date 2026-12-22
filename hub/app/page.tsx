@@ -136,7 +136,7 @@ async function loadAlerts(now: string) {
     out.push({ text: `${l.name} — צפוי ${ils(l.amount)} סביב ${dateLabel(l.dueDate)} (לא בתכנון)`, href: "/budgets", badge: `${l.bucket} יום`, tone: l.bucket === 30 ? "neg" : "warn" });
   }
   for (const s of spikes.slice(0, 2)) out.push({ text: `עונתי: ${s.category} בחודש הבא — בערך ${ils(s.expected)}`, href: "/budgets", badge: "עונתי", tone: "muted" });
-  if (Number(biz[0].c)) out.push({ text: "עסקאות עסקיות בלי חשבונית", href: "/business", badge: biz[0].c, tone: "warn" });
+  if (Number(biz[0].c)) out.push({ text: "עסקאות עסקיות בלי חשבונית (3 חודשים אחרונים)", href: "/business", badge: biz[0].c, tone: "warn" });
   if (Number(docs[0].c)) out.push({ text: "מסמכים שלא קושרו לעסקה", href: "/documents?filter=unlinked", badge: docs[0].c, tone: "muted" });
   for (const d of expiring) {
     out.push({ text: `${d.vendor || d.filename} — תוקף עד ${dateLabel(d.expires_on)}`, href: "/documents?filter=expiring", badge: "פג בקרוב", tone: "neg" });

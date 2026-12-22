@@ -56,7 +56,8 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
   });
   const income = byMonth.reduce((s, m) => s + m.income, 0);
   const expense = byMonth.reduce((s, m) => s + m.expense, 0);
-  const missing = txs.filter((t) => !t.doc_id);
+  const needInvoice = txs.filter((t) => !taxKind(t.business_name));
+  const missing = needInvoice.filter((t) => !t.doc_id);
   const taxes = { vat: 0, income: 0, bl: 0 };
   for (const t of txs) {
     const k = taxKind(t.business_name);
@@ -81,7 +82,7 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
         <Stat label="הוצאות העסק" value={ils(expense)} />
         <Stat label="רווח לפני מס" value={ils(income - expense)} tone={income - expense >= 0 ? "pos" : "neg"} />
         <Stat label="מסים ששולמו" value={ils(taxTotal)} hint={`מע״מ ${ils(taxes.vat)} · מס הכנסה ${ils(taxes.income)} · ב״ל ${ils(taxes.bl)}`} />
-        <Stat label="עסקאות בלי חשבונית" value={String(missing.length)} tone={missing.length ? "warn" : "pos"} hint={`מתוך ${txs.length} עסקאות`} />
+        <Stat label="עסקאות בלי חשבונית" value={String(missing.length)} tone={missing.length ? "warn" : "pos"} hint={`מתוך ${needInvoice.length} עסקאות, בלי תשלומי מסים`} />
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
