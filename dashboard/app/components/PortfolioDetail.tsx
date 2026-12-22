@@ -1,0 +1,84 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { api, arr, dateStr, dateTime, errMsg, num, pct, usd } from "@/lib/engine";
+import { Badge, Empty, EquityChart, ErrorBox, inputStyle, muted, PALETTE, rowBorder, Section, signColor, Spinner, Stat, Table, Td, Th } from "./ui";
+import { big, Sym } from "./SymbolSheet";
+import { Periods } from "./PortfoliosView";
+import WeightEditor from "./WeightEditor";
+
+const TABS = ["Overview", "Analysis", "Accounts", "News"] as const;
+const Bars = ({ rows }: { rows: { name: string; weight: number }[] }) => <div className="space-y-1.5">{rows.slice(0, 9).map((r, i) => <div key={r.name} className="flex items-center gap-2 text-xs"><span className="w-28 truncate" title={r.name}>{r.name}</span><div className="flex-1 h-2 rounded-full" style={{ background: "rgba(255,255,255,0.05)" }}><div className="h-2 rounded-full" style={{ width: `${Math.max(0, (r.weight / Math.max(...rows.map((x) => x.weight), 1e-9)) * 100)}%`, background: PALETTE[i % PALETTE.length] }} /></div><span className="mono w-12 text-right">{pct(r.weight, 0)}</span></div>)}</div>;
+
+export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; onBack: () => void; onOpen: (id: number) => void }) {
+  const [t, setT] = useState<any>(null), [perf, setPerf] = useState<any>(null), [an, setAn] = useState<any>(null), [anErr, setAnErr] = useState<string | null>(null), [err, setErr] = useState<string | null>(null);
+  const [tab, setTab] = useState<(typeof TABS)[number]>("Overview"), [edit, setEdit] = useState(false), [rename, setRename] = useState<string | null>(null), [over, setOver] = useState<any>(null), [overBusy, setOverBusy] = useState(false);
+  const loadPerf = useCallback((y?: number) => { setPerf((p: any) => (p ? { ...p, years: y ?? p.years, busy: true } : null)); api(`portfolios/${id}/performance${y ? `?years=${y}` : ""}`).then(setPerf).catch((e) => setErr(errMsg(e))); }, [id]);
+  const loadAn = useCallback(() => { setAnErr(null); api(`portfolios/${id}/analysis`).then((a) => { setAn(a); setOver((o: any) => o ?? a.overview); }).catch((e) => setAnErr(errMsg(e))); }, [id]);
+  useEffect(() => { setT(null); setPerf(null); setAn(null); setOver(null); setErr(null); api(`portfolios/${id}`).then(setT).catch((e) => setErr(errMsg(e))); loadPerf(); loadAn(); }, [id, loadPerf, loadAn]);
+  const act = async (path: string, init?: any, back = false) => { setErr(null); try { await api(path, init); if (back) onBack(); else setT(await api(`portfolios/${id}`)); } catch (e) { setErr(errMsg(e)); } };
+  const overview = async (force: boolean) => { setOverBusy(true); try { setOver(await api(`portfolios/${id}/overview`, { body: { force } })); } catch (e) { setErr(errMsg(e)); } setOverBusy(false); };
+  if (!t) return <div className="space-y-4"><button onClick={onBack} className="text-xs" style={muted}>← Portfolios</button><ErrorBox error={err} />{!err && <div className="py-16 text-center"><Spinner size={20} /></div>}</div>;
+  const b = perf?.backtest, l = perf?.live, com = t.explain?.committee;
+  const drift = l?.days ? Math.max(0, ...Object.entries(l.drift ?? {}).map(([s, w]) => Math.abs((w as number) - (t.weights[s] ?? 0)))) : 0;
+  return (
+    <div className="space-y-4 fade-in" data-testid="portfolio-detail">
+      <button onClick={onBack} className="text-xs hover:underline" style={muted}>← Portfolios</button>
+      <div className="flex items-start gap-3 flex-wrap">
+        <div className="min-w-0">
+          {rename === null ? <h1 className="text-lg font-extrabold flex items-center gap-2 flex-wrap">{t.name}{t.status === "active" && <Badge tone="green">Mine</Badge>}{t.archivedAt && <Badge tone="yellow">Archived</Badge>}<button aria-label="Rename" className="text-xs font-normal" style={muted} onClick={() => setRename(t.name)}>✎</button></h1>
+            : <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); act(`portfolios/${id}`, { method: "PATCH", body: { name: rename } }); setRename(null); }}><input autoFocus aria-label="New name" value={rename} maxLength={60} onChange={(e) => setRename(e.target.value)} style={inputStyle} /><button className="btn-primary text-xs">Save</button></form>}
+          <p className="text-xs" style={muted}>{t.explain?.strategy?.name} · risk {t.riskLevel} · {dateStr(t.createdAt)}</p>
+          {t.archiveReason && <p className="text-xs mt-1" style={{ color: "var(--yellow)" }}>{t.archiveReason}</p>}
+        </div>
+        <div className="flex gap-2 flex-wrap sm:ml-auto text-xs">
+          {t.status !== "active" && <button className="btn-primary text-xs" data-testid="choose" onClick={() => act(`target/${id}/approve`, { method: "POST" })}>Choose this</button>}
+          <button className="btn-outline text-xs" data-testid="edit" onClick={() => setEdit(true)}>Edit</button>
+          <button className="btn-outline text-xs" onClick={() => act(`portfolios/${id}`, { method: "PATCH", body: { pinned: !t.pinned } })}>{t.pinned ? "Unpin" : "Pin"}</button>
+          {t.archivedAt ? <button className="btn-outline text-xs" onClick={() => act(`portfolios/${id}/restore`, { method: "POST" })}>Restore</button> : <button className="btn-outline text-xs" onClick={() => act(`portfolios/${id}/archive`, { method: "POST" }, true)}>Archive</button>}
+          <button className="btn-outline text-xs" onClick={() => window.confirm(`Delete "${t.name}"?`) && act(`portfolios/${id}`, { method: "DELETE" }, true)}>Delete</button>
+        </div>
+      </div>
+      <ErrorBox error={err} />
+      <div className="flex gap-1 border-b" style={{ borderColor: "var(--border)" }} role="tablist">{TABS.map((x) => <button key={x} role="tab" aria-selected={tab === x} onClick={() => setTab(x)} className="px-3 py-2 text-xs font-semibold" style={tab === x ? { borderBottom: "2px solid var(--accent)" } : muted}>{x}</button>)}</div>
+
+      {tab === "Overview" && <>
+        <Section title="Backtest" right={<Periods value={perf?.years ?? 3} onChange={loadPerf} />}>
+          {!perf ? <Spinner /> : !b ? <Empty>Not enough price history for this period.</Empty> : <div style={{ opacity: perf.busy ? 0.5 : 1 }}>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-3"><Stat label="Return / year" value={pct(b.metrics.cagr)} color={signColor(b.metrics.cagr)} hint={b.benchmark ? `plain SPY/BND ${pct(b.benchmark.cagr)}` : undefined} /><Stat label="Sharpe" value={num(b.metrics.sharpe)} /><Stat label="Volatility" value={pct(b.metrics.vol)} /><Stat label="Worst drop" value={pct(b.metrics.maxDrawdown)} color="var(--red)" /><Stat label="Since saved" value={l?.days ? pct(l.ret, 1, true) : "—"} color={signColor(l?.days ? l.ret : null)} hint={l?.days ? `SPY/BND ${pct(l.benchmark, 1, true)}, ${l.days} days` : "starts at the next close"} /></div>
+            <EquityChart series={[{ name: "Portfolio", color: PALETTE[0], points: arr(b.equity) }, { name: "SPY/BND, same risk mix", color: "#64748b", points: arr(b.benchmarkEquity) }]} />
+            <p className="text-[11px] mt-2" style={muted}>Today’s weights replayed on the past, so it flatters: they were chosen knowing it. “Since saved” is the honest figure.{b.missing.length > 0 && ` No history for ${b.missing.join(", ")}: ${pct(b.coverage, 0)} of the portfolio is tested.`}</p>
+          </div>}
+        </Section>
+        {drift > 0.05 && <div className="card !p-3 text-xs" style={{ borderColor: "var(--yellow)" }}>A holding has drifted {pct(drift, 0)} from its target. Consider rebalancing.</div>}
+        <Section title={`${t.holdings.length} holdings`} right={<span className="text-xs" style={muted}>on {usd(t.capitalUsd)}</span>}>
+          <Table><thead><tr style={rowBorder}><Th>Security</Th><Th>Sector</Th><Th right>Weight</Th><Th right>Amount</Th><Th right>Shares</Th></tr></thead><tbody>{t.holdings.map((x: any) => <tr key={x.symbol} style={rowBorder}><td className="px-2 py-2 text-xs"><Sym s={x.symbol} /><span className="block text-[10px] truncate max-w-[180px]" style={muted}>{x.name}</span></td><Td>{x.sector}</Td><Td right mono>{pct(x.weight)}</Td><Td right mono>{usd(x.weight * t.capitalUsd)}</Td><Td right mono>{num(x.shares, 1)}</Td></tr>)}</tbody></Table>
+        </Section>
+      </>}
+
+      {tab !== "Overview" && (anErr ? <ErrorBox error={anErr} onRetry={loadAn} /> : !an && <div className="py-16 text-center text-xs" style={muted}><Spinner size={20} /><p className="mt-2">Reading company reports…</p></div>)}
+
+      {tab === "Analysis" && an && <>
+        <div className="card !p-4 space-y-1 text-xs">{arr(an.flags).map((f: any) => <p key={f.text}><span style={{ color: f.level === "good" ? "var(--green)" : "var(--yellow)" }}>●</span> {f.text}</p>)}</div>
+        <Section title="Google overview" right={<button className="btn-outline text-xs" data-testid="overview-btn" disabled={overBusy} onClick={() => overview(!!over)}>{overBusy ? <Spinner /> : over ? "Refresh" : "Get opinion"}</button>}>
+          {over ? <div className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}><p className="whitespace-pre-wrap" style={{ overflowWrap: "anywhere" }}>{over.text}</p><p className="mt-2" style={muted}>{over.mode === "google" ? "Gemini with live Google Search" : over.note} · {dateTime(over.ts)}{arr(over.sources).map((s: any, i: number) => <a key={i} className="underline ml-2" href={s.uri} target="_blank" rel="noreferrer">{s.title}</a>)}</p></div> : <p className="text-xs" style={muted}>A written opinion on the whole portfolio from current Google results.</p>}
+          {com?.consensusScore != null && <p className="text-xs mt-2">Model committee: <b>{com.consensusScore}/10</b></p>}
+        </Section>
+        <div className="grid sm:grid-cols-2 gap-4"><Section title="Sectors"><Bars rows={an.spread.sectors} /></Section><Section title="Where the risk comes from">{an.risk ? <Bars rows={arr(an.risk.contributions).map((c: any) => ({ name: c.symbol, weight: c.share }))} /> : <Empty>Not enough history.</Empty>}</Section></div>
+        <div className="card grid grid-cols-2 sm:grid-cols-4 gap-4"><Stat label="Acts like" value={`${num(an.spread.effectiveHoldings, 1)}`} hint="equal holdings" /><Stat label="Correlation" value={num(an.risk?.averageCorrelation)} hint="average between holdings" /><Stat label="Beta to S&P 500" value={num(an.risk?.beta)} /><Stat label="A bad day" value={pct(an.risk?.badDay)} color="var(--red)" hint="average of the worst 5%" />{an.spread.markets.map((x: any) => <Stat key={x.name} label={x.name} value={pct(x.weight, 0)} />)}{an.spread.classes.slice(0, 2).map((x: any) => <Stat key={x.name} label={x.name.replace(/_/g, " ")} value={pct(x.weight, 0)} />)}</div>
+        {arr(an.risk?.similar).length > 0 && <Section title="Nearly the same bet">{an.risk.similar.map((p: any) => <p key={p.a + p.b} className="text-xs py-0.5"><Sym s={p.a} /> <span style={muted}>and</span> <Sym s={p.b} /> <span className="mono" style={muted}>{num(p.corr)}</span></p>)}</Section>}
+        {an.hedge && <Section title="Insurance with options"><div className="grid grid-cols-2 sm:grid-cols-4 gap-3"><Stat label="SPY put" value={num(an.hedge.strike, 0)} hint={`${an.hedge.months} months, 5% below`} /><Stat label="Per contract" value={usd(an.hedge.pricePerContract)} hint="model estimate" /><Stat label="Contracts needed" value={num(an.hedge.contractsNeeded)} /><Stat label="Cost / year" value={pct(an.hedge.yearlyCostPct)} hint="at that exact amount" /></div><p className="text-[11px] mt-2" style={muted}>{an.hedge.practical ? "One contract covers 100 shares; round to whole contracts." : `Not practical at this size: one contract covers ${usd(an.hedge.spot * 100)} of stock and rolling it costs about ${pct(an.hedge.oneContractCostPct)} a year. More bonds do the same job cheaper.`}</p></Section>}
+      </>}
+
+      {tab === "Accounts" && an && <Section title="Company accounts" subtitle="Last twelve months, from SEC filings. Empty means not reported.">
+        <Table><thead><tr style={rowBorder}><Th>Security</Th><Th right>Revenue</Th><Th right>Growth</Th><Th right>Net margin</Th><Th right>P/E</Th><Th right>ROE</Th><Th right>Debt/eq.</Th><Th right>Free cash</Th><Th>Reports</Th></tr></thead><tbody>{an.securities.map((s: any) => { const f = s.fundamentals; return <tr key={s.symbol} style={rowBorder}><td className="px-2 py-2 text-xs"><Sym s={s.symbol} /></td>{f.available ? <><Td right mono>{big(f.revenue)}</Td><Td right mono color={signColor(f.revenueGrowth)}>{pct(f.revenueGrowth, 0, true)}</Td><Td right mono>{pct(f.netMargin, 0)}</Td><Td right mono>{num(f.pe, 1)}</Td><Td right mono>{pct(f.roe, 0)}</Td><Td right mono>{num(f.debtToEquity)}</Td><Td right mono>{big(f.freeCashFlow)}</Td><td className="px-2 text-[11px] whitespace-nowrap">{arr(f.filings).slice(0, 2).map((x: any) => <a key={x.url} href={x.url} target="_blank" rel="noreferrer" className="underline mr-2" style={{ color: "var(--accent-light)" }}>{x.form}</a>)}</td></> : <td colSpan={8} className="px-2 text-[11px]" style={muted}>{f.note}</td>}</tr>; })}</tbody></Table>
+      </Section>}
+
+      {tab === "News" && an && <Section title="News on your holdings" right={an.sentiment != null && <Badge tone={an.sentiment > 0.1 ? "green" : an.sentiment < -0.1 ? "red" : "neutral"}>{an.sentiment > 0.1 ? "Positive" : an.sentiment < -0.1 ? "Negative" : "Neutral"}</Badge>}>
+        {arr(an.news).length === 0 ? <Empty>No stored news on these holdings in the last three weeks.</Empty> : <div className="space-y-2">{an.news.map((n: any, i: number) => <div key={i} className="flex gap-2 text-xs"><span style={{ color: signColor(n.score) }}>●</span><Sym s={n.symbol} className="w-16 shrink-0" /><a href={n.url || undefined} target="_blank" rel="noreferrer" className="hover:underline flex-1" style={{ color: "var(--text-secondary)" }}>{n.title} <span style={muted}>· {n.source} · {dateStr(n.published)}</span></a></div>)}</div>}
+      </Section>}
+
+      {edit && <WeightEditor title={t.origin === "custom" ? "Edit portfolio" : "Edit a copy"} name={t.origin === "custom" ? t.name : `${t.name}, edited`} weights={t.weights} parentId={id} onClose={() => setEdit(false)} onSaved={(n) => { setEdit(false); onOpen(n); }} />}
+    </div>
+  );
+}

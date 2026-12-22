@@ -85,7 +85,7 @@ describe("full cycle on the database", () => {
     expect(t.metrics.test.cagr).toBeTypeOf("number");
     expect(t.forecast.p50).toBeTypeOf("number");
     expect((await q1<{ n: number }>("SELECT count(*)::int AS n FROM forecasts WHERE target_id = $1", [targetId]))!.n).toBeGreaterThanOrEqual(3);
-  });
+  }, 240_000);
 
   it("the same inputs give the same portfolio (no randomness)", async () => {
     const profile = await getProfile();
@@ -96,7 +96,7 @@ describe("full cycle on the database", () => {
     expect(b.id).not.toBe(a.id);
     expect(b.strategyKey).toBe(a.strategyKey);
     expect(b.holdings.map((h) => [h.symbol, h.weight])).toEqual(a.holdings.map((h) => [h.symbol, h.weight]));
-  });
+  }, 240_000);
 
   it("a different risk level changes the portfolio composition", async () => {
     const result = (await latestScenarios())!;

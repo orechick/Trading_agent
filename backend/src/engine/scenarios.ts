@@ -164,6 +164,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
     opts.onProgress?.(i, tested.length, spec.name);
     const sched = await buildScheduleAsync(m, spec, evalStart, allPool);
     for (const level of riskLevels) {
+      await tick();
       const curve = simulate(m, sched, level, costBps);
       if (!curve) continue;
       const mt = sliceMetrics(curve, train.start, train.end), mv = sliceMetrics(curve, validation.start, validation.end);
@@ -198,6 +199,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
     const len = rets[0].length;
     const usable = rets.map((r, i) => (r.length === len ? i : -1)).filter((i) => i >= 0);
     const selCagr = (c: Curve) => sliceMetrics(c, selStart, selEnd)?.cagr ?? 0;
+    await tick();
     let robustness = assessRobustness(usable.map((i) => rets[i]), 0, selCagr(top.curve));
 
     // model averaging: an equal blend of the three best single strategies is less exposed to picking a lucky winner
@@ -206,7 +208,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
       const params = { components: parts.map((x) => ({ key: x.cand.key, weight: 0.333 })) };
       const spec: StrategySpec = { key: specKey("blend", params), name: `Ensemble: ${parts.map((x) => x.cand.name.split(" · ")[0]).join(" + ")}`, family: "blend", params, origin: "ensemble",
         rationale: `Equal blend of the three best-scoring strategies at risk level ${level}, used when a single winner looks over-fitted.` };
-      const sched = buildSchedule(m, spec, evalStart, pool);
+      const sched = await buildScheduleAsync(m, spec, evalStart, pool);
       const curve = simulate(m, sched, level, costBps);
       const mt = curve && sliceMetrics(curve, train.start, train.end), mv = curve && sliceMetrics(curve, validation.start, validation.end);
       const mf = curve && sliceMetrics(curve, full.start, full.end);
@@ -223,6 +225,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
         const fragile = robustness != null && (robustness.verdict === "fragile" || (robustness.pbo ?? 0) > 0.4);
         if (fragile || cand.score >= top.cand.score) {
           const er = returnsBetween(curve.dates, curve.equity, selStart, selEnd);
+          await tick();
           if (er.length === len) robustness = assessRobustness([er, ...usable.map((i) => rets[i])], 0, selCagr(curve)) ?? robustness;
           list.unshift({ cand, curve, sched });
           top = list[0]; method = "ensemble";
@@ -230,6 +233,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
       }
     }
     const fullPool: StrategySpec[] = [...allPool, ...ensembles];
+    await tick();
     levels.push({
       riskLevel: level,
       best: top.cand,

@@ -1,208 +1,54 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
-import { api, pct, num } from "@/lib/engine";
-import { Spinner, signColor, PALETTE, WeightsBars } from "./ui";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, arr, errMsg, HORIZONS, num, pct } from "@/lib/engine";
+import { Badge, ErrorBox, inputStyle, muted, signColor, Spinner, Stat } from "./ui";
+import { Sym } from "./SymbolSheet";
 
-function FlowTip({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="relative inline-block">
-      <button onClick={() => setOpen(!open)} className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold"
-        style={{ background: "var(--accent-glow)", color: "var(--accent-light)" }}>i</button>
-      {open && (
-        <div className="absolute left-0 top-7 z-30 px-3 py-2 rounded-lg text-[11px] leading-relaxed w-72 shadow-lg"
-          style={{ background: "var(--bg-card)", border: "1px solid var(--border)", color: "var(--text-secondary)" }}>{text}
-          <button onClick={() => setOpen(false)} className="block mt-1 text-[10px]" style={{ color: "var(--accent-light)" }}>Got it</button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-interface Candidate { id: number; rank: number; strategy: string; strategyKey: string; weights: Record<string, number>; metrics: any; explain?: any }
-
-export default function OptimizeView({ onSelectPortfolio }: { onSelectPortfolio?: (id: number) => void }) {
-  const [risk, setRisk] = useState(5);
-  const [loading, setLoading] = useState(false);
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [strategies, setStrategies] = useState<any[]>([]);
-  const [selectedStrat, setSelectedStrat] = useState("");
-  const [err, setErr] = useState("");
-  const [expanded, setExpanded] = useState<number | null>(null);
-
-  useEffect(() => {
-    api("strategies").then((d) => {
-      const list = Array.isArray(d) ? d : d?.strategies ?? [];
-      setStrategies(list);
-    }).catch(() => {});
-    // Load latest scenarios as candidates
-    loadLatest();
+export default function OptimizeView({ onOpen }: { onOpen: (id: number) => void }) {
+  const [risk, setRisk] = useState(5), [horizon, setHorizon] = useState(365), [usdCap, setUsd] = useState(""), [ils, setIls] = useState("");
+  const [methods, setMethods] = useState<any[]>([]), [family, setFamily] = useState(""), [job, setJob] = useState<any>(null), [err, setErr] = useState<string | null>(null), [saving, setSaving] = useState("");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const poll = useCallback(async () => {
+    try { const { job: j } = await api("optimize/status"); setJob(j); if (j?.state === "failed") setErr(j.error); if (j?.state !== "running") return; } catch (e) { setErr(errMsg(e)); }
+    timer.current = setTimeout(poll, 2000);
   }, []);
-
-  const loadLatest = async () => {
-    try {
-      const d = await api("target/history");
-      const targets = d?.targets ?? [];
-      if (targets.length) {
-        const top3 = targets.slice(0, 3).map((t: any, i: number) => ({
-          id: t.id, rank: i + 1, strategy: t.strategy_name ?? t.strategy_key ?? "—",
-          strategyKey: t.strategy_key, weights: {}, metrics: { cagr: t.test_cagr },
-          explain: { committeeScore: t.committee_score },
-        }));
-        setCandidates(top3);
-      }
-    } catch {}
+  useEffect(() => {
+    api("methods").then((d) => setMethods(arr(d?.methods))).catch((e) => setErr(errMsg(e)));
+    api("profile").then(({ profile: p }) => { setRisk(p.riskLevel); setHorizon(p.horizonDays); setUsd(String(p.capital.usd)); setIls(String(p.capital.ils)); }).catch(() => {});
+    poll();
+    return () => { if (timer.current) clearTimeout(timer.current); };
+  }, [poll]);
+  const run = async () => {
+    setErr(null);
+    try { const { job: j } = await api("optimize", { body: { riskLevel: risk, horizonDays: horizon, capital: { usd: Number(usdCap) || 0, ils: Number(ils) || 0 }, family: family || undefined } }); setJob(j); if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(poll, 1000); }
+    catch (e) { setErr(errMsg(e)); }
   };
-
-  const optimize = useCallback(async () => {
-    setLoading(true); setErr(""); setCandidates([]);
-    try {
-      const body: any = { riskLevel: risk, fresh: true };
-      if (selectedStrat) body.strategyKey = selectedStrat;
-      const d = await api("optimize", { method: "POST", body });
-      const t = d?.target;
-      if (t) {
-        // Build top-3 from the target + history
-        const main: Candidate = {
-          id: t.id, rank: 1, strategy: t.explain?.strategy?.name ?? t.strategyKey ?? "Best",
-          strategyKey: t.strategyKey ?? "", weights: t.weights ?? {}, metrics: t.metrics ?? {},
-          explain: t.explain,
-        };
-        // Fetch recent targets for 2nd/3rd place
-        const hist = await api("target/history");
-        const others = (hist?.targets ?? []).filter((h: any) => h.id !== t.id).slice(0, 2).map((h: any, i: number) => ({
-          id: h.id, rank: i + 2, strategy: h.strategy_name ?? h.strategy_key ?? "—",
-          strategyKey: h.strategy_key, weights: {}, metrics: { cagr: h.test_cagr },
-          explain: { committeeScore: h.committee_score },
-        }));
-        setCandidates([main, ...others]);
-      }
-    } catch (e: any) { setErr(e.message ?? "Optimization failed"); }
-    setLoading(false);
-  }, [risk, selectedStrat]);
-
-  const MEDALS = ["🥇", "🥈", "🥉"];
-
+  const track = async (a: any) => { setSaving(a.strategyKey); try { const d = await api("portfolios", { body: { name: a.name.slice(0, 60), weights: a.weights, strategyKey: a.strategyKey, riskLevel: a.riskLevel } }); onOpen(d.id); } catch (e) { setErr(errMsg(e)); } setSaving(""); };
+  const busy = job?.state === "running", r = job?.state === "done" ? job.result : null;
+  const cards = r ? [{ id: r.target.id, name: r.target.explain?.strategy?.name, metrics: r.target.metrics, weights: r.target.weights, score: r.target.explain?.committee?.consensusScore }, ...arr(r.alternatives)] : [];
   return (
     <div className="space-y-4 fade-in">
-      <div className="flex items-center gap-2">
-        <span className="text-lg font-extrabold">Optimize</span>
-        <FlowTip text="The optimizer tests all strategies against your risk profile and ranks the top 3 portfolios. Pick one to view in detail, backtest, or track." />
+      <h1 className="text-lg font-extrabold">Optimize</h1>
+      <div className="card space-y-4">
+        <label className="block text-xs font-semibold">Risk <span className="mono" style={{ color: "var(--accent-light)" }}>{risk}/10</span><input type="range" aria-label="Risk" min={1} max={10} value={risk} onChange={(e) => setRisk(+e.target.value)} className="w-full mt-2" style={{ accentColor: "var(--accent)" }} /></label>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <label>Horizon<select value={horizon} onChange={(e) => setHorizon(+e.target.value)} className="w-full mt-1" style={{ ...inputStyle, background: "var(--bg-subtle)" }}>{HORIZONS.map((h) => <option key={h.days} value={h.days}>{h.label}</option>)}{!HORIZONS.some((h) => h.days === horizon) && <option value={horizon}>{horizon}d</option>}</select></label>
+          <label>Method<select data-testid="method" value={family} onChange={(e) => setFamily(e.target.value)} className="w-full mt-1" style={{ ...inputStyle, background: "var(--bg-subtle)" }}><option value="">Best of all</option>{methods.map((m) => <option key={m.family} value={m.family}>{m.label}{m.isNew ? " · new" : ""}</option>)}</select></label>
+          <label>Dollars<input inputMode="decimal" value={usdCap} onChange={(e) => setUsd(e.target.value)} className="w-full mt-1 mono" style={inputStyle} /></label>
+          <label>Shekels<input inputMode="decimal" value={ils} onChange={(e) => setIls(e.target.value)} className="w-full mt-1 mono" style={inputStyle} /></label>
+        </div>
+        <button onClick={run} disabled={busy} data-testid="run-optimize" className="btn-primary w-full" style={busy ? { opacity: 0.6 } : undefined}>{busy ? <><Spinner /> {job.stage}</> : "Find my portfolio"}</button>
+        {busy && <div className="h-1 rounded-full" style={{ background: "rgba(255,255,255,0.06)" }}><div className="h-1 rounded-full transition-all" style={{ width: `${Math.round(job.progress * 100)}%`, background: "var(--accent)" }} /></div>}
       </div>
-
-      {/* Controls */}
-      <div className="card">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-          <div>
-            <label className="text-[9px] uppercase tracking-wider block mb-1" style={{ color: "var(--text-muted)" }}>Strategy (optional)</label>
-            <div className="relative">
-              <select value={selectedStrat} onChange={(e) => setSelectedStrat(e.target.value)}
-                className="w-full rounded-lg text-xs px-3 py-2 appearance-none"
-                style={{ background: "rgba(0,0,0,0.3)", border: "1px solid var(--border)", color: "var(--text)" }}>
-                <option value="">All strategies (auto-select best)</option>
-                {strategies.map((s, i) => {
-                  const cagr = s.lastCagr ?? s.best_cagr;
-                  const label = `${s.name ?? s.key ?? s.family}${cagr != null ? ` (${(cagr * 100).toFixed(1)}%)` : ""}`;
-                  return <option key={s.key ?? i} value={s.key ?? s.family}>{label}</option>;
-                })}
-              </select>
-              {selectedStrat && strategies.find(s => (s.key ?? s.family) === selectedStrat)?.lastCagr != null && (
-                <span className="absolute right-8 top-1/2 -translate-y-1/2 text-[9px] font-bold mono"
-                  style={{ color: signColor(strategies.find(s => (s.key ?? s.family) === selectedStrat)!.lastCagr) }}>
-                  {((strategies.find(s => (s.key ?? s.family) === selectedStrat)!.lastCagr as number) * 100).toFixed(1)}%
-                </span>
-              )}
-            </div>
-          </div>
-          <div>
-            <label className="text-[9px] uppercase tracking-wider block mb-1" style={{ color: "var(--text-muted)" }}>Risk Level</label>
-            <div className="flex items-center gap-2">
-              <input type="range" min={1} max={10} value={risk} onChange={(e) => setRisk(+e.target.value)}
-                className="flex-1 h-1 rounded-full appearance-none cursor-pointer"
-                style={{ background: `linear-gradient(to right, var(--green), var(--accent), var(--red))` }} />
-              <span className="text-sm font-bold mono w-6 text-center" style={{ color: "var(--accent-light)" }}>{risk}</span>
-            </div>
-          </div>
-          <div>
-            <button onClick={optimize} disabled={loading} className="btn-primary w-full py-2.5 text-xs font-bold">
-              {loading ? <><Spinner size={12} /> Running...</> : "Run Optimizer"}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {err && <div className="text-xs px-4 py-2 rounded-lg" style={{ background: "rgba(239,68,68,0.08)", color: "var(--red)" }}>{err}</div>}
-
-      {loading && (
-        <div className="text-center py-10">
-          <Spinner size={24} />
-          <p className="text-[11px] mt-3" style={{ color: "var(--text-muted)" }}>Testing strategies and building portfolios...</p>
-        </div>
-      )}
-
-      {/* Results — Top 3 candidates */}
-      {!loading && candidates.length > 0 && (
-        <div className="space-y-3">
-          <p className="text-sm font-bold">Top Portfolios</p>
-          {candidates.map((c) => {
-            const isExpanded = expanded === c.id;
-            const m = c.metrics ?? {};
-            const wEntries = Object.entries(c.weights ?? {}).filter(([, v]) => (v as number) > 0.005).sort((a, b) => (b[1] as number) - (a[1] as number));
-            const pie = wEntries.map(([name, value]) => ({ name, value: Math.round((value as number) * 1000) / 10 }));
-            return (
-              <div key={c.id} className="card cursor-pointer transition-all"
-                style={{ border: isExpanded ? "1px solid var(--accent)" : undefined }}
-                onClick={() => setExpanded(isExpanded ? null : c.id)}>
-                <div className="flex items-center gap-3">
-                  <span className="text-xl">{MEDALS[c.rank - 1] ?? `#${c.rank}`}</span>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-bold">{c.strategy}</p>
-                    <div className="flex gap-3 mt-0.5">
-                      {m.cagr != null && <span className="text-[10px] mono" style={{ color: signColor(m.cagr) }}>CAGR {pct(m.cagr)}</span>}
-                      {m.sharpe != null && <span className="text-[10px] mono" style={{ color: "var(--accent-light)" }}>Sharpe {num(m.sharpe)}</span>}
-                      {m.maxDrawdown != null && <span className="text-[10px] mono" style={{ color: "var(--red)" }}>DD {pct(m.maxDrawdown)}</span>}
-                      {c.explain?.committeeScore != null && <span className="text-[10px] mono" style={{ color: "var(--cyan)" }}>Score {c.explain.committeeScore}</span>}
-                    </div>
-                  </div>
-                  <button onClick={(e) => { e.stopPropagation(); onSelectPortfolio?.(c.id); }}
-                    className="btn-primary text-[10px] px-3 py-1.5 shrink-0">Select</button>
-                </div>
-
-                {/* Expanded detail */}
-                {isExpanded && pie.length > 0 && (
-                  <div className="mt-4 grid md:grid-cols-2 gap-3 border-t pt-4" style={{ borderColor: "var(--border)" }}>
-                    <div className="flex justify-center">
-                      <ResponsiveContainer width="100%" height={180}>
-                        <PieChart>
-                          <Pie data={pie} cx="50%" cy="50%" innerRadius={50} outerRadius={78} dataKey="value" paddingAngle={1} stroke="none">
-                            {pie.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}
-                          </Pie>
-                          <Tooltip contentStyle={{ background: "#14161f", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8, fontSize: 11, color: "#e5e7eb" }}
-                            formatter={(v: number) => `${v.toFixed(1)}%`} />
-                        </PieChart>
-                      </ResponsiveContainer>
-                    </div>
-                    <div className="overflow-y-auto" style={{ maxHeight: 180 }}>
-                      <WeightsBars weights={c.weights} />
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {!loading && candidates.length === 0 && !err && (
-        <div className="text-center py-16">
-          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" strokeWidth="1.2" strokeLinecap="round" opacity="0.3">
-            <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
-          </svg>
-          <p className="text-xs mt-3" style={{ color: "var(--text-muted)" }}>Set your risk level and run the optimizer</p>
-        </div>
-      )}
+      <ErrorBox error={err} />
+      {cards.map((c, i) => <div key={c.name} className="card" data-testid={`result-${i + 1}`}>
+        <div className="flex items-center gap-3 mb-3 flex-wrap"><Badge tone={i ? "neutral" : "accent"}>#{i + 1}</Badge><span className="text-sm font-bold min-w-0">{c.name}</span>{c.score != null && <span className="text-xs" style={muted}>models {c.score}/10</span>}
+          {i === 0 ? <button className="btn-primary text-xs ml-auto" onClick={() => onOpen(c.id)}>Open</button> : <button className="btn-outline text-xs ml-auto" disabled={saving === c.strategyKey} onClick={() => track(c)}>{saving === c.strategyKey ? <Spinner /> : "Track"}</button>}</div>
+        <div className="grid grid-cols-4 gap-2 mb-3"><Stat label="Return / year" value={pct(c.metrics?.test?.cagr)} color={signColor(c.metrics?.test?.cagr)} /><Stat label="Sharpe" value={num(c.metrics?.test?.sharpe)} /><Stat label="Volatility" value={pct(c.metrics?.test?.vol)} /><Stat label="Worst drop" value={pct(c.metrics?.test?.maxDrawdown)} color="var(--red)" /></div>
+        <div className="flex gap-x-3 gap-y-1 flex-wrap text-xs">{Object.entries(c.weights as Record<string, number>).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([s, w]) => <span key={s}><Sym s={s} /> <span style={muted}>{pct(w, 0)}</span></span>)}</div>
+      </div>)}
+      {cards.length > 0 && <p className="text-[11px]" style={muted}>Figures come from the test period, which played no part in choosing. #1 is saved already; Track saves the others.</p>}
     </div>
   );
 }

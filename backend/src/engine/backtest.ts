@@ -41,15 +41,27 @@ function windowAt(m: PriceMatrix, t: number, lookback: number, stocks: boolean):
   return { symbols, assets: symbols.map((s) => m.assets[s]), prices };
 }
 
+/** Weights of the slow rules, kept per price matrix: ensembles at ten risk levels reuse the same parts on the same windows. */
+interface Memo { window: string; store: Map<string, number[]> }
+const SLOW = new Set<string>(["pso", "cem", "schur_hrp", "ml_ensemble", "ml_ridge", "min_variance", "max_utility"]);
+const weightMemo = new WeakMap<PriceMatrix, Map<string, number[]>>();
+
 /** Resolve a spec (including blends of other specs) to raw weights on one window. */
-function weightsFor(spec: StrategySpec, w: Window, bySpecKey: Map<string, StrategySpec>, depth = 0): number[] {
-  if (spec.family !== "blend") return computeWeights(spec, w);
+function weightsFor(spec: StrategySpec, w: Window, bySpecKey: Map<string, StrategySpec>, memo: Memo, depth = 0): number[] {
+  if (spec.family !== "blend") {
+    if (!SLOW.has(spec.family)) return computeWeights(spec, w);
+    const id = `${spec.key}|${memo.window}`, known = memo.store.get(id);
+    if (known) return known.slice();
+    const fresh = computeWeights(spec, w);
+    memo.store.set(id, fresh);
+    return fresh.slice();
+  }
   const out = new Array<number>(w.symbols.length).fill(0);
   if (depth > 1) return out;
   for (const c of spec.params.components ?? []) {
     const child = bySpecKey.get(c.key);
     if (!child) continue;
-    weightsFor(child, w, bySpecKey, depth + 1).forEach((x, i) => (out[i] += x * c.weight));
+    weightsFor(child, w, bySpecKey, memo, depth + 1).forEach((x, i) => (out[i] += x * c.weight));
   }
   return out;
 }
@@ -67,10 +79,12 @@ function* scheduleSteps(m: PriceMatrix, spec: StrategySpec, startIndex: number, 
   const rebalances: Rebalance[] = [];
   const touchesStocks = (s: StrategySpec, depth = 0): boolean => (s.family === "blend" ? depth < 2 && (s.params.components ?? []).some((c: any) => { const k = byKey.get(c.key); return !!k && touchesStocks(k, depth + 1); }) : usesStocks(s));
   const stocks = touchesStocks(spec);
+  let store = weightMemo.get(m);
+  if (!store) weightMemo.set(m, (store = new Map()));
   for (const t of rebalanceIndices(m.dates, first, freq)) {
     const w = windowAt(m, t, lookback, stocks);
     if (!w) continue;
-    rebalances.push({ index: t, date: m.dates[t], symbols: w.symbols, assets: w.assets, base: weightsFor(spec, w, byKey), sleeve: bondSleeve(w) });
+    rebalances.push({ index: t, date: m.dates[t], symbols: w.symbols, assets: w.assets, base: weightsFor(spec, w, byKey, { window: `${t}|${lookback}|${stocks}`, store }), sleeve: bondSleeve(w) });
     yield;
   }
   const tactical = spec.family === "blend"

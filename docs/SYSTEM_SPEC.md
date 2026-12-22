@@ -265,3 +265,22 @@ prices (provider chain → Postgres)          signals (news / Reddit / StockTwit
 - **Survivorship bias**: the stock universe is today's large caps. It is only handled by the 4% return haircut in the fitness function; point-in-time index membership is not available.
 - **Tax model simplifications**: dividends and the Israeli inflation adjustment are not modelled; ILS figures are before tax.
 - **Learning loop**: forecasts are graded 7–30 days after they are made, so real-outcome learning starts only after the first evaluation date.
+
+## v5 — portfolio book, new optimisers, daily run that finishes (2026-12-22)
+
+User workflow: [USER_GUIDE_HE.md](USER_GUIDE_HE.md). Evidence: [research/LITERATURE_REVIEW.md](research/LITERATURE_REVIEW.md), [research/SUMMARY_HE.md](research/SUMMARY_HE.md).
+
+| Part | As built |
+|---|---|
+| Tabs | Portfolios, Optimize, Market, Backtest. A portfolio opens at `#portfolio/<id>` with Overview, Analysis, Accounts, News |
+| Methods | Added `pso`, `cem`, `schur_hrp`, `ml_ensemble`, selectable in Optimize, plus a plain-PSO control |
+| Optimize | Background job: `POST /api/optimize`, `GET /api/optimize/status`, `GET /api/methods` |
+| Daily run | Mon–Fri 22:30 UTC. One daily portfolio per day; a run interrupted or missed is caught up at boot |
+| Archive | A daily portfolio below the SPY/BND mix over the default period (3 years) is archived with its reason. Chosen, pinned and hand-made ones are exempt. Restoring pins |
+| Accounts | SEC EDGAR for US filers and dual-listed Israeli companies. Other TASE companies have no accounts |
+| Opinion | Gemini with Google Search. Google Finance has no public API for this |
+| Options | Black–Scholes estimate of a SPY put hedge. Information only |
+
+**Results are not comparable with v4.** `min_variance`, `max_utility`, `equal_weight` and `inverse_vol` now screen large universes first (at most 40 names for the last two), so a proposal can be held with a small account.
+
+**Limits:** backtests of today's weights use hindsight; browser notifications need the app to be open; TASE charts are drawn from stored prices because the TradingView embed does not serve them.

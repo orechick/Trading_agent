@@ -264,7 +264,7 @@ engine.get("/api/symbol/:symbol", h(async (req, res) => {
   let exchange: string | null = symbol.endsWith(".TA") ? "TLV" : null;
   if (!exchange) { try { exchange = (await companyDirectory()).get(symbol)?.exchange || null; } catch { /* the page falls back to search links */ } }
   const chg = (n: number) => (px[n] ? px[0].close / px[n].close - 1 : null);
-  res.json({ symbol, name: a?.name ?? symbol, kind: a?.kind ?? null, sector: a ? sectorOf(a) : null, currency: a?.currency ?? null, exchange, price: px[0]?.close ?? null, priceDate: px[0]?.date ?? null, change: { day: chg(1), month: chg(21), year: chg(252) },
+  res.json({ symbol, name: a?.name ?? symbol, kind: a?.kind ?? null, sector: a ? sectorOf(a) : null, currency: a?.currency ?? null, exchange, price: px[0]?.close ?? null, priceDate: px[0]?.date ?? null, history: symbol.endsWith(".TA") ? px.map((x) => ({ date: x.date, value: x.close })).reverse() : [], change: { day: chg(1), month: chg(21), year: chg(252) },
     news: await q(`SELECT title, url, source, score, published FROM signals WHERE symbol = $1 AND title IS NOT NULL ORDER BY published DESC LIMIT 5`, [symbol]), fundamentals: a ? await getFundamentals(symbol, a.kind) : null });
 }));
 

@@ -200,16 +200,19 @@ export function computeWeights(spec: StrategySpec, w: Window): number[] {
   const cap = caps(w.assets, p, mask);
   const lookback = p.lookback ?? 126;
 
+  const holdable = () => { const keep = new Set(screen(w, mask.map((m, i) => (m ? i : -1)).filter((i) => i >= 0), 40)); return mask.map((_, i) => keep.has(i)); };
   switch (spec.family) {
+    // rules that would hold everything stay at a number of positions a private account can actually buy
     case "equal_weight":
-      return capAndNormalize(mask.map((m) => (m ? 1 : 0)), cap);
+      return capAndNormalize(holdable().map((m) => (m ? 1 : 0)), cap);
 
     case "fixed_mix":
       return fixedMix(w, p.classWeights ?? { equity: 0.6, bond: 0.4 }, w.assets.map(() => true));
 
     case "inverse_vol": {
       const vol = volatilities(dailyReturns(w.prices, lookback));
-      return capAndNormalize(vol.map((v, i) => (mask[i] ? 1 / v : 0)), cap);
+      const ok = holdable();
+      return capAndNormalize(vol.map((v, i) => (ok[i] ? 1 / v : 0)), cap);
     }
 
     case "risk_parity": {
