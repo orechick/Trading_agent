@@ -4,6 +4,7 @@ import { q } from "@/lib/db";
 import { addMonths, agoLabel, currentMonth, dateLabel, ils, monthLabel } from "@/lib/format";
 import { capacity, monthSummaries, netWorth, projection } from "@/lib/queries";
 import { budgetRows, largeExpenses, seasonalSpikes } from "@/lib/insights";
+import { taxKind } from "@/lib/tax";
 import { lastSync, riseupConfigured, syncIfStale } from "@/lib/sync";
 import { CashflowBars } from "@/components/Charts";
 import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
@@ -113,8 +114,8 @@ export default async function Overview() {
 
 async function loadAlerts(now: string) {
   const [biz, docs, expiring, budgets, large, spikes] = await Promise.all([
-    q<{ c: string }>(
-      `SELECT count(*) AS c FROM transactions t JOIN tx_meta m USING (transaction_id)
+    q<{ business_name: string }>(
+      `SELECT t.business_name FROM transactions t JOIN tx_meta m USING (transaction_id)
        WHERE m.is_business AND NOT t.is_excluded AND t.cashflow_month >= $1
          AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.transaction_id = t.transaction_id)`,
       [addMonths(now, -2)],
@@ -136,7 +137,8 @@ async function loadAlerts(now: string) {
     out.push({ text: `${l.name} — צפוי ${ils(l.amount)} סביב ${dateLabel(l.dueDate)} (לא בתכנון)`, href: "/budgets", badge: `${l.bucket} יום`, tone: l.bucket === 30 ? "neg" : "warn" });
   }
   for (const s of spikes.slice(0, 2)) out.push({ text: `עונתי: ${s.category} בחודש הבא — בערך ${ils(s.expected)}`, href: "/budgets", badge: "עונתי", tone: "muted" });
-  if (Number(biz[0].c)) out.push({ text: "עסקאות עסקיות בלי חשבונית (3 חודשים אחרונים)", href: "/business", badge: biz[0].c, tone: "warn" });
+  const noInvoice = biz.filter((t) => !taxKind(t.business_name)).length;
+  if (noInvoice) out.push({ text: "עסקאות עסקיות בלי חשבונית (3 חודשים אחרונים)", href: "/business", badge: String(noInvoice), tone: "warn" });
   if (Number(docs[0].c)) out.push({ text: "מסמכים שלא קושרו לעסקה", href: "/documents?filter=unlinked", badge: docs[0].c, tone: "muted" });
   for (const d of expiring) {
     out.push({ text: `${d.vendor || d.filename} — תוקף עד ${dateLabel(d.expires_on)}`, href: "/documents?filter=expiring", badge: "פג בקרוב", tone: "neg" });
