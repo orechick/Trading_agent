@@ -50,7 +50,7 @@ export async function POST(req: Request) {
   const hints = [vendor, typeof body.sender === "string" ? body.sender : null, typeof body.subject === "string" ? body.subject : null];
   // A caller that already matched the charge (e.g. by RiseUp transactionId) keeps its link if that transaction exists.
   const givenTx = typeof body.transactionId === "string" && body.transactionId.length <= 80
-    ? (await q1<{ id: string }>("SELECT id FROM transactions WHERE id = $1", [body.transactionId]))?.id ?? null
+    ? (await q1<{ transaction_id: string }>("SELECT transaction_id FROM transactions WHERE transaction_id = $1", [body.transactionId]))?.transaction_id ?? null
     : null;
   const txId = givenTx ?? (await matchTransaction(amount, date, hints));
 
