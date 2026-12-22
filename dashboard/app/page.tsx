@@ -100,7 +100,7 @@ export default function Dashboard() {
       </header>
 
       <main className="flex-1 max-w-5xl mx-auto w-full px-4 py-4 pb-20 md:pb-4">
-        {tab === "market"    && <MarketView />}
+        {tab === "market"    && <MarketView onBacktestSymbol={(sym: string) => { setBtStrategy(""); setBtRisk(5); setTab("backtest"); }} />}
         {tab === "optimize"  && <OptimizeView onSelectPortfolio={handleSelectPortfolio} />}
         {tab === "portfolio" && <PortfolioView selectedTargetId={selectedTargetId} onBacktest={handleBacktest} onTrack={handleTrack} />}
         {tab === "backtest"  && <BacktestView initialStrategy={btStrategy} initialRisk={btRisk} />}

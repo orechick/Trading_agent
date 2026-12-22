@@ -97,14 +97,24 @@ export default function OptimizeView({ onSelectPortfolio }: { onSelectPortfolio?
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
           <div>
             <label className="text-[9px] uppercase tracking-wider block mb-1" style={{ color: "var(--text-muted)" }}>Strategy (optional)</label>
-            <select value={selectedStrat} onChange={(e) => setSelectedStrat(e.target.value)}
-              className="w-full rounded-lg text-xs px-3 py-2"
-              style={{ background: "rgba(0,0,0,0.3)", border: "1px solid var(--border)", color: "var(--text)" }}>
-              <option value="">All strategies (auto-select best)</option>
-              {strategies.map((s, i) => (
-                <option key={s.key ?? i} value={s.key ?? s.family}>{s.name ?? s.key ?? s.family}</option>
-              ))}
-            </select>
+            <div className="relative">
+              <select value={selectedStrat} onChange={(e) => setSelectedStrat(e.target.value)}
+                className="w-full rounded-lg text-xs px-3 py-2 appearance-none"
+                style={{ background: "rgba(0,0,0,0.3)", border: "1px solid var(--border)", color: "var(--text)" }}>
+                <option value="">All strategies (auto-select best)</option>
+                {strategies.map((s, i) => {
+                  const cagr = s.lastCagr ?? s.best_cagr;
+                  const label = `${s.name ?? s.key ?? s.family}${cagr != null ? ` (${(cagr * 100).toFixed(1)}%)` : ""}`;
+                  return <option key={s.key ?? i} value={s.key ?? s.family}>{label}</option>;
+                })}
+              </select>
+              {selectedStrat && strategies.find(s => (s.key ?? s.family) === selectedStrat)?.lastCagr != null && (
+                <span className="absolute right-8 top-1/2 -translate-y-1/2 text-[9px] font-bold mono"
+                  style={{ color: signColor(strategies.find(s => (s.key ?? s.family) === selectedStrat)!.lastCagr) }}>
+                  {((strategies.find(s => (s.key ?? s.family) === selectedStrat)!.lastCagr as number) * 100).toFixed(1)}%
+                </span>
+              )}
+            </div>
           </div>
           <div>
             <label className="text-[9px] uppercase tracking-wider block mb-1" style={{ color: "var(--text-muted)" }}>Risk Level</label>

@@ -34,6 +34,8 @@ export default function PortfolioView({ selectedTargetId, onBacktest, onTrack }:
   const [loading, setLoading] = useState(true);
   const [approving, setApproving] = useState(false);
   const [showCustom, setShowCustom] = useState(false);
+  const [showDiff, setShowDiff] = useState(false);
+  const [tracked, setTracked] = useState<any>(null);
   const [customWeights, setCustomWeights] = useState<Record<string, string>>({});
   const [customTicker, setCustomTicker] = useState("");
   const [customErr, setCustomErr] = useState("");
@@ -49,6 +51,7 @@ export default function PortfolioView({ selectedTargetId, onBacktest, onTrack }:
       let d = await api("target/active");
       if (!d?.weights) d = await api("target/latest");
       if (d) setTarget(d);
+      try { const p = await api("paper"); if (p?.weights) setTracked(p); } catch {}
     } catch {}
     setLoading(false);
   }, [selectedTargetId]);
@@ -108,7 +111,12 @@ export default function PortfolioView({ selectedTargetId, onBacktest, onTrack }:
         <FlowTip text="Review the selected portfolio from the optimizer. Approve it to start paper tracking, or build your own custom allocation." />
         {stratName !== "—" && <span className="text-[10px] px-2 py-0.5 rounded-full" style={{ background: "var(--accent-glow)", color: "var(--accent-light)" }}>{stratName}</span>}
         <div className="ml-auto flex gap-2">
-          <button onClick={() => setShowCustom(!showCustom)} className="btn-outline text-[11px] px-3 py-1">
+          {tracked?.weights && (
+            <button onClick={() => { setShowDiff(!showDiff); setShowCustom(false); }} className="btn-outline text-[11px] px-3 py-1">
+              {showDiff ? "Hide Diff" : "Diff"}
+            </button>
+          )}
+          <button onClick={() => { setShowCustom(!showCustom); setShowDiff(false); }} className="btn-outline text-[11px] px-3 py-1">
             {showCustom ? "Cancel" : "Custom"}
           </button>
         </div>
@@ -181,6 +189,36 @@ export default function PortfolioView({ selectedTargetId, onBacktest, onTrack }:
           {customErr && <p className="text-[10px]" style={{ color: "var(--red)" }}>{customErr}</p>}
           <button onClick={submitCustom} disabled={Object.keys(customWeights).length === 0}
             className="btn-primary w-full py-2 text-xs disabled:opacity-40">Evaluate Custom Portfolio</button>
+        </div>
+      )}
+
+      {/* Diff view */}
+      {showDiff && tracked?.weights && (
+        <div className="card space-y-2">
+          <p className="text-sm font-bold">Portfolio Diff <span className="text-[10px] font-normal" style={{ color: "var(--text-muted)" }}>tracked vs proposed</span></p>
+          <div className="space-y-1 max-h-[260px] overflow-y-auto">
+            {(() => {
+              const tW = tracked.weights as Record<string, number>;
+              const pW = w as Record<string, number>;
+              const allT = new Set([...Object.keys(tW), ...Object.keys(pW)]);
+              return [...allT].sort().map(ticker => {
+                const old = (tW[ticker] ?? 0) * 100;
+                const nw = (pW[ticker] ?? 0) * 100;
+                const delta = nw - old;
+                if (Math.abs(delta) < 0.1 && old < 0.5) return null;
+                return (
+                  <div key={ticker} className="flex items-center gap-2 text-[11px]">
+                    <span className="mono font-semibold w-16">{ticker}</span>
+                    <span className="mono w-14 text-right" style={{ color: "var(--text-muted)" }}>{old.toFixed(1)}%</span>
+                    <span style={{ color: delta > 0 ? "var(--green)" : delta < 0 ? "var(--red)" : "var(--text-muted)" }}>
+                      {delta > 0 ? "\u2192 +" : delta < 0 ? "\u2192 " : "\u2192 "}{delta.toFixed(1)}%
+                    </span>
+                    <span className="mono font-bold">{nw.toFixed(1)}%</span>
+                  </div>
+                );
+              }).filter(Boolean);
+            })()}
+          </div>
         </div>
       )}
 

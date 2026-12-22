@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/engine";
 import { Spinner, Badge, signColor } from "./ui";
 
-const SECTORS = ["All", "Technology", "Healthcare", "Finance", "Energy", "Consumer", "Industrial", "Real Estate", "Utilities", "Materials", "Telecom"];
+const SECTORS = ["All", "Watchlist", "Technology", "Healthcare", "Finance", "Energy", "Consumer", "Industrial", "Real Estate", "Utilities", "Materials", "Telecom"];
 
 function FlowTip({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
@@ -29,7 +29,29 @@ function TimeAgo({ date }: { date: string }) {
   return <span>{Math.floor(h / 24)}d ago</span>;
 }
 
-export default function MarketView() {
+function useWatchlist() {
+  const [list, setList] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem("watchlist") ?? "[]")); } catch { return new Set(); }
+  });
+  const toggle = (s: string) => setList(prev => {
+    const next = new Set(prev);
+    next.has(s) ? next.delete(s) : next.add(s);
+    try { localStorage.setItem("watchlist", JSON.stringify([...next])); } catch {}
+    return next;
+  });
+  return { list, toggle, has: (s: string) => list.has(s) };
+}
+
+function SentimentDot({ changePct }: { changePct?: number }) {
+  if (changePct == null) return null;
+  const c = changePct > 2 ? "var(--green)" : changePct < -2 ? "var(--red)" : "var(--yellow)";
+  const t = changePct > 2 ? "Bullish" : changePct < -2 ? "Bearish" : "Neutral";
+  return <span title={t} className="inline-block w-2 h-2 rounded-full shrink-0" style={{ background: c }} />;
+}
+
+interface MVProps { onBacktestSymbol?: (symbol: string) => void }
+
+export default function MarketView({ onBacktestSymbol }: MVProps) {
   const [query, setQuery] = useState("");
   const [sector, setSector] = useState("All");
   const [stocks, setStocks] = useState<any[]>([]);
@@ -42,6 +64,7 @@ export default function MarketView() {
   const [briefing, setBriefing] = useState<any>(null);
   const [briefLoading, setBriefLoading] = useState(false);
   const [briefError, setBriefError] = useState<string | null>(null);
+  const wl = useWatchlist();
 
   const loadStocks = useCallback(async (p = 1, append = false) => {
     setLoading(true);
@@ -50,12 +73,13 @@ export default function MarketView() {
       if (query) params.set("q", query);
       if (sector !== "All") params.set("sector", sector);
       const d = await api(`market/browse?${params}`);
-      const list = d?.stocks ?? d?.items ?? (Array.isArray(d) ? d : []);
+      let list = d?.stocks ?? d?.items ?? (Array.isArray(d) ? d : []);
+      if (sector === "Watchlist") list = list.filter((s: any) => wl.list.has(s.symbol));
       setStocks(append ? (prev) => [...prev, ...list] : list);
       setHasMore(list.length >= 50);
     } catch { if (!append) setStocks([]); }
     setLoading(false);
-  }, [query, sector]);
+  }, [query, sector, wl.list]);
 
   const loadNews = useCallback(async () => {
     setNewsLoading(true);
@@ -129,9 +153,15 @@ export default function MarketView() {
                     onClick={() => openBriefing(s.symbol)}
                     onMouseEnter={(e) => { if (selectedSymbol !== s.symbol) e.currentTarget.style.background = "var(--bg-card-hover)"; }}
                     onMouseLeave={(e) => { if (selectedSymbol !== s.symbol) e.currentTarget.style.background = "transparent"; }}>
+                    <button onClick={(e) => { e.stopPropagation(); wl.toggle(s.symbol); }}
+                      className="text-sm shrink-0" style={{ color: wl.has(s.symbol) ? "var(--yellow)" : "var(--text-muted)", opacity: wl.has(s.symbol) ? 1 : 0.4 }}
+                      title={wl.has(s.symbol) ? "Remove from watchlist" : "Add to watchlist"}>
+                      {wl.has(s.symbol) ? "\u2605" : "\u2606"}
+                    </button>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="text-xs font-bold mono">{s.symbol}</span>
+                        <SentimentDot changePct={s.changePct} />
                         {s.sector && <span className="text-[9px] px-1.5 py-0.5 rounded-full" style={{ background: "rgba(255,255,255,0.05)", color: "var(--text-muted)" }}>{s.sector}</span>}
                       </div>
                       {s.name && <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{s.name}</p>}
@@ -161,7 +191,13 @@ export default function MarketView() {
                               ))}
                             </div>
                           )}
-                          <p className="text-[9px]" style={{ color: "var(--text-muted)" }}>{briefing.mode === "search" ? "Live Google Search" : briefing.mode === "stored" ? "Stored data" : ""}</p>
+                          <div className="flex items-center gap-2 mt-1">
+                            <p className="text-[9px]" style={{ color: "var(--text-muted)" }}>{briefing.mode === "search" ? "Live Google Search" : briefing.mode === "stored" ? "Stored data" : ""}</p>
+                            {onBacktestSymbol && (
+                              <button onClick={(e) => { e.stopPropagation(); onBacktestSymbol(selectedSymbol!); }}
+                                className="btn-outline text-[9px] px-2 py-0.5 ml-auto">Backtest</button>
+                            )}
+                          </div>
                         </div>
                       ) : null}
                     </div>
