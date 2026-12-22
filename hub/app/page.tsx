@@ -26,6 +26,9 @@ export default async function Overview() {
   ]);
   const cur = history[history.length - 1];
   const hasData = history.some((m) => m.count > 0);
+  // The mortgage counts as debt, so without the home's own value net worth looks far worse than it is.
+  const homeMissing = nw.mortgage > 0 && !nw.accounts.some((a) => a.kind === "real_estate");
+  const cushion = cap.baseline.expense > 0 ? cap.liquidNow / cap.baseline.expense : 0;
   const upcoming = proj.flatMap((m) => m.items.filter((i) => !i.done).map((i) => ({ ...i, at: m.month }))).slice(0, 6);
 
   return (
@@ -48,14 +51,10 @@ export default async function Overview() {
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Stat label={`הכנסות ${monthLabel(now, true)}`} value={ils(cur.income)} hint={`חודש טיפוסי: ${ils(cap.baseline.income)}`} />
-            <Stat label={`הוצאות ${monthLabel(now, true)}`} value={ils(cur.expense)} hint={`חודש טיפוסי: ${ils(cap.baseline.expense)}`} />
-            <Stat label="נטו החודש עד כה" value={ils(cur.net)} tone={cur.net >= 0 ? "pos" : "neg"} hint={`הופקד להשקעות: ${ils(cur.investOut)}`} />
             <Stat label="יתרת עו״ש" value={ils(nw.bank)} hint={`צפי לסוף החודש: ${ils(proj[0].balance ?? nw.bank)}`} />
-            <Stat label="שווי נקי" value={ils(nw.net)} hint={`נכסים ${ils(nw.assets)} · התחייבויות ${ils(nw.liabilities)}`} />
-            <Stat label="תיק השקעות וחיסכון" value={ils(nw.investments + nw.bankSavings + nw.bankSecurities)} hint={`${nw.accounts.length} חשבונות במעקב`} />
-            <Stat label="פנוי להשקעה נוספת בחודש" value={ils(cap.additionalMonthly)} tone={cap.additionalMonthly > 0 ? "pos" : "warn"} hint="אחרי הפקדות קבועות ורזרבה לתכנון" />
-            <Stat label="כרית ביטחון" value={`${(cap.baseline.expense > 0 ? cap.liquidNow / cap.baseline.expense : 0).toFixed(1)} חודשים`} tone={cap.emergencyGap > 0 ? "warn" : "pos"} hint={`יעד: ${cap.emergencyMonths} חודשי הוצאות`} />
+            <Stat label="נטו החודש" value={ils(cur.net)} tone={cur.net >= 0 ? "pos" : "neg"} hint={`הכנסות ${ils(cur.income)} · הוצאות ${ils(cur.expense)}`} />
+            <Stat label="פנוי להשקעה בחודש" value={ils(cap.additionalMonthly)} tone={cap.additionalMonthly > 0 ? "pos" : "warn"} hint="אחרי הפקדות קבועות ורזרבה" />
+            <Stat label="שווי נקי" value={ils(nw.net)} hint={homeMissing ? "כולל משכנתא, בלי שווי הדירה" : `נכסים ${ils(nw.assets)} · חובות ${ils(nw.liabilities)}`} />
           </div>
 
           <div className="mt-4 grid gap-4 lg:grid-cols-3">
@@ -66,11 +65,11 @@ export default async function Overview() {
             <div className="card">
               <div className="card-title">דורש טיפול</div>
               {alerts.length ? (
-                <ul className="space-y-2 text-sm">
+                <ul className="divide-y divide-line/70 text-sm [&>li]:py-2 [&>li:first-child]:pt-0">
                   {alerts.map((a) => (
                     <li key={a.text} className="flex items-start justify-between gap-2">
                       <Link href={a.href} className="hover:text-brand">{a.text}</Link>
-                      <Chip tone={a.tone}>{a.badge}</Chip>
+                      <span className="shrink-0"><Chip tone={a.tone}>{a.badge}</Chip></span>
                     </li>
                   ))}
                 </ul>
@@ -92,6 +91,20 @@ export default async function Overview() {
               )}
             </div>
           </div>
+
+          <dl className="card mt-4 grid gap-x-8 gap-y-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              ["חודש טיפוסי", `${ils(cap.baseline.income)} נכנס · ${ils(cap.baseline.expense)} יוצא`, "/cashflow"],
+              ["כרית ביטחון", `${cushion.toFixed(1)} מתוך ${cap.emergencyMonths} חודשי הוצאות`, "/advisor"],
+              ["השקעות וחיסכון", ils(nw.investments + nw.bankSavings + nw.bankSecurities), "/investments"],
+              ["הופקד להשקעות החודש", ils(cur.investOut), "/investments"],
+            ].map(([label, value, href]) => (
+              <div key={label}>
+                <dt className="text-xs text-muted">{label}</dt>
+                <dd className="mt-0.5 font-semibold"><Link href={href} className="hover:text-brand">{value}</Link></dd>
+              </div>
+            ))}
+          </dl>
         </>
       )}
     </>

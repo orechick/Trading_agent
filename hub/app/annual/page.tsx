@@ -3,7 +3,7 @@ import { q } from "@/lib/db";
 import { currentMonth, ils, monthLabel, monthRange } from "@/lib/format";
 import { capacity, planItems, projection, scenarios, spreads } from "@/lib/queries";
 import { BalanceArea, CashflowBars } from "@/components/Charts";
-import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
+import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { PlanBoard } from "@/components/PlanBoard";
 import { addPlanItem, addScenario, addSpread, deletePlanItem, deleteScenario, deleteSpread, togglePlanItem } from "@/lib/actions";
@@ -219,6 +219,7 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
             <div className="flex items-end"><Submit>הוסף</Submit></div>
           </form>
           {visibleItems.length ? (
+            <div className="overflow-x-auto">
             <table className="tbl mt-3">
               <tbody>
                 {visibleItems.map((i) => (
@@ -234,12 +235,12 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
                 ))}
               </tbody>
             </table>
+            </div>
           ) : <p className="mt-3 text-sm text-muted">אין פריטים מתוכננים לשנה זו.</p>}
         </div>
       </div>
 
-      <div className="card mt-4">
-        <div className="card-title">השוואת תרחישים — {year}</div>
+      <Fold title={<>השוואת תרחישים — {year}</>} className="mt-4">
         <div className="overflow-x-auto">
           <table className="tbl min-w-[640px]">
             <thead><tr><th>תרחיש</th><th className="!text-end">הכנסות</th><th className="!text-end">הוצאות</th><th className="!text-end">נטו</th><th className="!text-end">הפקדות להשקעות</th><th className="!text-end">יתרה בסוף השנה</th><th className="!text-end">יתרה נמוכה ביותר</th></tr></thead>
@@ -259,10 +260,9 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
           </table>
         </div>
         {compare.length > 1 ? <p className="mt-2 text-xs text-muted">ההפרש בנטו מול הבסיס: {compare.slice(1).map((c) => `${c.name} ${ils(c.net - compare[0].net)}`).join(" · ")}</p> : <p className="mt-2 text-xs text-muted">צרו תרחיש למטה כדי להשוות.</p>}
-      </div>
+      </Fold>
 
-      <div className="card mt-4">
-        <div className="card-title">תרחישים (״מה אם״)</div>
+      <Fold title="תרחישים (״מה אם״)" className="mt-4">
         <p className="mb-3 text-xs text-muted">תרחיש משנה את החודש הטיפוסי באחוזים ומוסיף פריטים מתוכננים משלו, מעל תכנון הבסיס.</p>
         <div className="flex flex-wrap gap-2">
           {scen.map((s) => (
@@ -279,7 +279,7 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
           <div><label className="label">שינוי בהוצאות %</label><input name="expense_pct" type="number" step="any" defaultValue={0} className="input" /></div>
           <div className="flex items-end"><Submit>צור תרחיש</Submit></div>
         </form>
-      </div>
+      </Fold>
     </>
   );
 }

@@ -43,7 +43,7 @@ export default async function AdvisorPage() {
 
   return (
     <>
-      <PageHeader title="יועץ השקעות" subtitle="האם אפשר להגדיל את ההשקעות, בכמה, ולאילו אפיקים. בחירת הנכסים עצמה נעשית ב-Trading Agent.">
+      <PageHeader title="יועץ השקעות" subtitle="כמה אפשר להשקיע, ולאן">
         {dashboardUrl ? <a className="btn" href={dashboardUrl} target="_blank">פתח את ה-Trading Agent</a> : null}
       </PageHeader>
 
@@ -57,12 +57,14 @@ export default async function AdvisorPage() {
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <div className="card">
           <div className="card-title">איך הגענו למספר</div>
+          <div className="overflow-x-auto">
           <table className="tbl">
             <tbody>
               {WATERFALL.map(([label, v]) => <tr key={label}><td>{label}</td><td className="text-end"><Money value={v} signed /></td></tr>)}
               <tr className="bg-paper font-semibold"><td>פנוי להשקעה נוספת בחודש</td><td className="text-end"><Money value={cap.additionalMonthly} signed /></td></tr>
             </tbody>
           </table>
+          </div>
           <form action={saveSettings} className="mt-3 flex items-end gap-2 border-t border-line pt-3">
             <div><label className="label">כרית ביטחון (חודשי הוצאות)</label><input name="emergency_months" type="number" min="0" max="36" step="0.5" defaultValue={cap.emergencyMonths} className="input !w-28" /></div>
             <Submit className="btn-ghost !py-2">עדכן</Submit>

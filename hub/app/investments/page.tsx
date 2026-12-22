@@ -3,7 +3,7 @@ import { addMonths, currentMonth, dateLabel, ils, monthLabel, monthsDiff, today 
 import { INVEST_SQL, baseline, netWorth, type Loan, type Mortgage } from "@/lib/queries";
 import { tradingConfigured } from "@/lib/backend";
 import { Donut, SimpleBars, ValueLine } from "@/components/Charts";
-import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
+import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { ActionForm } from "@/components/ActionForm";
 import { AutoSelect } from "@/components/AutoSubmit";
@@ -87,7 +87,7 @@ export default async function InvestmentsPage() {
 
   return (
     <>
-      <PageHeader title="השקעות ושווי נקי" subtitle="IBKR, IBI, פנסיה, גמל והשתלמות במקום אחד. ניתוח המניות עצמו נשאר ב-Trading Agent." />
+      <PageHeader title="השקעות ושווי נקי" subtitle="כל החשבונות, החיסכון והחובות במקום אחד" />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Stat label="שווי נקי" value={ils(nw.net)} hint={`נכסים ${ils(nw.assets)}`} />
         <Stat label="השקעות, חיסכון ונכסים" value={ils(nw.investments)} hint={`כולל נדל״ן אם הוזן · נזיל: ${ils(nw.liquidInvestments)}`} />
@@ -104,7 +104,7 @@ export default async function InvestmentsPage() {
         {accounts.length ? (
           <div className="overflow-x-auto">
             <table className="tbl">
-              <thead><tr><th>חשבון</th><th>סוג</th><th className="!text-end">שווי</th><th>עודכן</th><th className="!text-end">הופקד (משויך)</th><th className="!text-end">רווח</th><th>הפקדה חודשית / תקרה שנתית</th><th>עדכון שווי</th><th /></tr></thead>
+              <thead><tr><th>חשבון</th><th>סוג</th><th className="!text-end">שווי</th><th>עודכן</th><th className="!text-end">הופקד (משויך)</th><th className="!text-end">רווח</th><th>עדכון</th></tr></thead>
               <tbody>
                 {accounts.map((a) => {
                   const dep = flowBy.get(a.id);
@@ -118,6 +118,9 @@ export default async function InvestmentsPage() {
                       <td className="text-end">{dep ? <Money value={dep} /> : <span className="text-slate-300">—</span>}</td>
                       <td className="text-end">{dep && a.value_ils ? <Money value={a.value_ils - dep} signed /> : <span className="text-slate-300">—</span>}</td>
                       <td>
+                        <details className="text-xs">
+                          <summary className="cursor-pointer whitespace-nowrap text-brand">עדכון שווי ופרטים</summary>
+                          <div className="mt-2 space-y-2">
                         <form action={updateAccount} className="flex items-center gap-1">
                           <input type="hidden" name="id" value={a.id} />
                           <input name="monthly_deposit" type="number" min="0" step="any" defaultValue={a.monthly_deposit || ""} placeholder="חודשי" className="input !w-20 !px-2 !py-1 text-xs" />
@@ -125,8 +128,6 @@ export default async function InvestmentsPage() {
                           {a.kind === "hishtalmut" || a.kind === "gemel" || a.kind === "gemel_invest" ? <input name="opened_on" type="date" defaultValue={a.opened_on ?? ""} title="תאריך פתיחה" className="input !w-32 !px-2 !py-1 text-xs" /> : null}
                           <button className="btn-ghost">שמור</button>
                         </form>
-                      </td>
-                      <td>
                         <form action={addSnapshot} className="flex items-center gap-1">
                           <input type="hidden" name="account_id" value={a.id} />
                           <input name="value" type="number" min="0" step="any" placeholder={a.currency} className="input !w-24 !px-2 !py-1 text-xs" required />
@@ -139,8 +140,10 @@ export default async function InvestmentsPage() {
                             <Submit className="btn-ghost" pendingText="מושך…">משוך מ-IBKR</Submit>
                           </ActionForm>
                         ) : null}
+                        <form action={archiveAccount}><input type="hidden" name="id" value={a.id} /><button className="btn-danger">הסר</button></form>
+                          </div>
+                        </details>
                       </td>
-                      <td><form action={archiveAccount}><input type="hidden" name="id" value={a.id} /><button className="btn-danger">הסר</button></form></td>
                     </tr>
                   );
                 })}
@@ -149,7 +152,9 @@ export default async function InvestmentsPage() {
           </div>
         ) : <Empty>עדיין לא הוגדרו חשבונות. הוסיפו את IBKR, IBI, קרנות הפנסיה, הגמל וההשתלמות כדי לראות תמונה מלאה.</Empty>}
 
-        <form action={addAccount} className="mt-4 grid grid-cols-2 gap-2 border-t border-line pt-4 sm:grid-cols-4 lg:grid-cols-8">
+        <details className="mt-4 border-t border-line pt-4">
+          <summary className="cursor-pointer text-sm font-medium text-brand">הוספת חשבון</summary>
+        <form action={addAccount} className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
           <div className="col-span-2"><label className="label">שם החשבון</label><input name="name" className="input" placeholder="קרן השתלמות אור" required /></div>
           <div><label className="label">גוף</label><input name="provider" className="input" list="providers" placeholder="IBI" /><datalist id="providers">{["IBKR", "IBI", "מיטב", "הראל", "מור", "אלטשולר שחם", "מגדל", "כלל", "הפניקס", "מנורה"].map((p) => <option key={p} value={p} />)}</datalist></div>
           <div><label className="label">סוג</label><select name="kind" className="input">{Object.entries(KIND).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
@@ -159,6 +164,7 @@ export default async function InvestmentsPage() {
           <div><label className="label">נפתח בתאריך</label><input name="opened_on" type="date" className="input" /></div>
           <div className="flex items-end"><Submit>הוסף חשבון</Submit></div>
         </form>
+        </details>
         <p className="mt-2 text-xs text-muted">
           ל-IBI, לפנסיה, לגמל ולהשתלמות אין API פתוח — השווי מתעדכן ידנית (מומלץ פעם בחודש/רבעון מהדוח). חשבון דולרי מומר לפי שער {usd ? usd.toFixed(3) : "שלא הוגדר עדיין (הגדרות)"}.
         </p>
@@ -167,6 +173,7 @@ export default async function InvestmentsPage() {
       {hishtalmut.length ? (
         <div className="card mt-4">
           <div className="card-title">קרנות השתלמות — מועד נזילות</div>
+          <div className="overflow-x-auto">
           <table className="tbl"><thead><tr><th>קרן</th><th>נפתחה</th><th>נזילה מ-</th><th className="!text-end">שווי</th><th /></tr></thead><tbody>
             {hishtalmut.map(({ a, liquidOn, monthsLeft }) => (
               <tr key={a.id}>
@@ -178,6 +185,7 @@ export default async function InvestmentsPage() {
               </tr>
             ))}
           </tbody></table>
+          </div>
           <p className="mt-2 text-xs text-muted">קרן השתלמות נזילה 6 שנים מההפקדה הראשונה (או 3 שנים למטרת לימודים / בגיל פרישה). כספים נזילים אפשר להשאיר לצבירה פטורה ממס — או לשקול אותם כחלק מכרית הביטחון.</p>
         </div>
       ) : null}
@@ -197,8 +205,7 @@ export default async function InvestmentsPage() {
         </div>
       </div>
 
-      <div className="card mt-4">
-        <div className="card-title">העברות להשקעות — שיוך לחשבון</div>
+      <Fold title="העברות להשקעות — שיוך לחשבון" className="mt-4">
         <p className="mb-3 text-xs text-muted">העברות גדולות מהעו״ש (ש-RiseUp מוציא מהתזרים) והפקדות לחיסכון. שיוך לחשבון מאפשר לראות כמה הופקד מול השווי הנוכחי.</p>
         {transfers.length ? (
           <div className="max-h-96 overflow-y-auto">
@@ -225,11 +232,10 @@ export default async function InvestmentsPage() {
             </table>
           </div>
         ) : <Empty>לא נמצאו העברות</Empty>}
-      </div>
+      </Fold>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <div className="card">
-          <div className="card-title">משכנתא (מ-RiseUp)</div>
+        <Fold title="משכנתא (מ-RiseUp)">
           {m?.hasMortgageData ? (
             <>
               <div className="grid grid-cols-3 gap-2 text-sm">
@@ -237,6 +243,7 @@ export default async function InvestmentsPage() {
                 <div><div className="text-xs text-muted">ריבית עתידית</div><Money value={m.remainingInterestAmount ?? 0} className="font-semibold" /></div>
                 <div><div className="text-xs text-muted">החזר חודשי</div><Money value={m.monthlyPayment ?? 0} className="font-semibold" /></div>
               </div>
+              <div className="overflow-x-auto">
               <table className="tbl mt-3">
                 <thead><tr><th>מסלול</th><th className="!text-end">יתרה</th><th>חודשים שנותרו</th><th>ריבית</th></tr></thead>
                 <tbody>
@@ -250,12 +257,13 @@ export default async function InvestmentsPage() {
                   ))}
                 </tbody>
               </table>
+              </div>
             </>
           ) : <Empty>אין נתוני משכנתא ב-RiseUp</Empty>}
-        </div>
-        <div className="card">
-          <div className="card-title">הלוואות (מ-RiseUp)</div>
+        </Fold>
+        <Fold title="הלוואות (מ-RiseUp)">
           {realLoans.length ? (
+            <div className="overflow-x-auto">
             <table className="tbl">
               <thead><tr><th>הלוואה</th><th className="!text-end">יתרה</th><th>ריבית</th><th>סיום</th></tr></thead>
               <tbody>
@@ -264,8 +272,9 @@ export default async function InvestmentsPage() {
                 ))}
               </tbody>
             </table>
+            </div>
           ) : <p className="text-sm text-muted">RiseUp לא מדווח על הלוואות בבנקים המחוברים. הלוואות ממקורות אחרים (למשל הלוואת רכב) מופיעות כהוצאה קבועה בתזרים.</p>}
-        </div>
+        </Fold>
       </div>
     </>
   );

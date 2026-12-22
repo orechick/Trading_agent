@@ -158,15 +158,14 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
         {docs.length ? (
           <div className="overflow-x-auto">
             <table className="tbl">
-              <thead><tr><th>מסמך</th><th>סוג</th><th>ספק</th><th>תאריך</th><th className="!text-end">סכום</th><th>עסקה מקושרת</th><th>תוקף</th><th /></tr></thead>
+              <thead><tr><th>מסמך</th><th className="max-sm:hidden">סוג</th><th>תאריך</th><th className="!text-end">סכום</th><th>עסקה מקושרת</th><th>תוקף</th><th /></tr></thead>
               <tbody>
                 {docs.map((d) => {
                   const soon = d.expires_on && new Date(d.expires_on).getTime() - Date.now() < 45 * 86_400_000;
                   return (
                     <tr key={d.id} className={d.id === editId ? "bg-brand-soft/50" : ""}>
-                      <td><a href={`/api/documents/${d.id}`} target="_blank" className="font-medium hover:text-brand">{d.filename}</a>{d.doc_number ? <div className="text-xs text-muted">מס׳ {d.doc_number}</div> : null}</td>
-                      <td><Chip>{TYPES[d.doc_type] ?? d.doc_type}</Chip> {d.is_business ? <Chip tone="brand">עסק</Chip> : null}</td>
-                      <td>{d.vendor ?? <span className="text-slate-300">—</span>}</td>
+                      <td><a href={`/api/documents/${d.id}`} target="_blank" className="font-medium hover:text-brand">{d.vendor || d.filename}</a><div className="max-w-72 truncate text-xs text-muted">{[d.doc_number ? `מס׳ ${d.doc_number}` : "", d.vendor ? d.filename : ""].filter(Boolean).join(" · ")}</div></td>
+                      <td className="max-sm:hidden"><Chip>{TYPES[d.doc_type] ?? d.doc_type}</Chip> {d.is_business ? <Chip tone="brand">עסק</Chip> : null}</td>
                       <td className="num">{dateLabel(d.doc_date)}</td>
                       <td className="text-end">{d.amount ? <Money value={Number(d.amount)} /> : <span className="text-slate-300">—</span>}</td>
                       <td>{d.transaction_id ? <span className="text-xs">{d.tx_name} · {dateLabel(d.tx_date)}</span> : ["receipt", "invoice"].includes(d.doc_type) ? <Chip tone="warn">לא מקושר</Chip> : <span className="text-slate-300">—</span>}</td>

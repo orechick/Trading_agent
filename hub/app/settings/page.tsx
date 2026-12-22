@@ -56,6 +56,7 @@ export default async function SettingsPage() {
             </div>
           </div>
           <p className="mb-2 text-xs text-muted">סנכרון אוטומטי רץ ברקע כל כמה שעות. RiseUp הוא מקור לקריאה בלבד — תיוגים, קישורי מסמכים ותכנון נשמרים כאן לפי מזהה העסקה.</p>
+          <div className="overflow-x-auto">
           <table className="tbl">
             <thead><tr><th>מתי</th><th>סטטוס</th><th>עסקאות</th><th>פרטים</th></tr></thead>
             <tbody>
@@ -64,6 +65,7 @@ export default async function SettingsPage() {
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       </div>
     </>

@@ -27,7 +27,7 @@ export default async function BudgetsPage({ searchParams }: { searchParams: Prom
 
   return (
     <>
-      <PageHeader title="תקציב והתראות" subtitle={`${monthLabel(month)} · תקציב לכל קטגוריה, מגמה מול החודש הקודם, עונתיות והוצאות שנתיות גדולות`}>
+      <PageHeader title="תקציב והתראות" subtitle={monthLabel(month)}>
         <Link className="btn-ghost" href={`/budgets?month=${addMonths(month, -1)}`}>→ {monthLabel(addMonths(month, -1), true)}</Link>
         {month < now ? <Link className="btn-ghost" href={`/budgets?month=${addMonths(month, 1)}`}>{monthLabel(addMonths(month, 1), true)} ←</Link> : null}
       </PageHeader>

@@ -2,10 +2,9 @@
 
 import { useOptimistic, useTransition } from "react";
 import { movePlanItem } from "@/lib/actions";
+import { ils } from "@/lib/format";
 
 interface Item { id: number; title: string; kind: "income" | "expense"; amount: number; month: string; repeat_months: number; done: boolean }
-
-const ILS = new Intl.NumberFormat("he-IL", { style: "currency", currency: "ILS", maximumFractionDigits: 0 });
 
 /** Twelve month columns; drag a planned item to another month (or use the arrows on touch screens). */
 export function PlanBoard({ months, labels, items }: { months: string[]; labels: string[]; items: Item[] }) {
@@ -43,7 +42,7 @@ export function PlanBoard({ months, labels, items }: { months: string[]; labels:
             >
               <div className="mb-1 flex items-baseline justify-between text-[11px] text-muted">
                 <span className="font-semibold text-ink">{labels[idx]}</span>
-                {col.length ? <span className={net >= 0 ? "text-pos" : "text-neg"}>{ILS.format(net)}</span> : null}
+                {col.length ? <span className={net >= 0 ? "text-pos" : "text-neg"}>{ils(net)}</span> : null}
               </div>
               <div className="space-y-1">
                 {col.map((i) => (
@@ -56,7 +55,7 @@ export function PlanBoard({ months, labels, items }: { months: string[]; labels:
                   >
                     <div className="truncate font-medium">{i.title}</div>
                     <div className="flex items-center justify-between">
-                      <span className={i.kind === "income" ? "text-pos" : "text-neg"}>{ILS.format(i.amount)}{i.repeat_months > 1 ? ` ×${i.repeat_months}` : ""}</span>
+                      <span className={i.kind === "income" ? "text-pos" : "text-neg"}>{ils(i.amount)}{i.repeat_months > 1 ? ` ×${i.repeat_months}` : ""}</span>
                       <span className="flex gap-0.5">
                         <button type="button" aria-label="חודש קודם" className="px-0.5 text-muted hover:text-ink" onClick={() => shift(i, -1)}>›</button>
                         <button type="button" aria-label="חודש הבא" className="px-0.5 text-muted hover:text-ink" onClick={() => shift(i, 1)}>‹</button>

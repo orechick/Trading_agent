@@ -17,9 +17,22 @@ export function Stat({ label, value, hint, tone }: { label: string; value: strin
   return (
     <div className="card">
       <div className="text-xs font-medium text-muted">{label}</div>
-      <div className={`num mt-1 text-2xl font-bold ${color}`} style={{ textAlign: "start" }}>{value}</div>
+      <div className={`mt-1 text-xl font-bold tabular-nums sm:text-2xl ${color}`}>{value}</div>
       {hint ? <div className="mt-1 text-xs text-muted">{hint}</div> : null}
     </div>
+  );
+}
+
+/** A card that starts closed, for detail most visits don't need. */
+export function Fold({ title, children, className = "", open = false }: { title: React.ReactNode; children: React.ReactNode; className?: string; open?: boolean }) {
+  return (
+    <details open={open} className={`card group ${className}`}>
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-base font-semibold [&::-webkit-details-marker]:hidden">
+        <span>{title}</span>
+        <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0 text-muted transition group-open:rotate-180" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 9 6 6 6-6" /></svg>
+      </summary>
+      <div className="mt-4">{children}</div>
+    </details>
   );
 }
 

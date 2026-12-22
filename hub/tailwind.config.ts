@@ -6,6 +6,7 @@ export default {
     extend: {
       colors: {
         ink: "#16202e",
+        navy: "#14233a",
         muted: "#64748b",
         line: "#e3e8ef",
         paper: "#f6f7f9",

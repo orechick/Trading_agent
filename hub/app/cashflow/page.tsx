@@ -142,7 +142,7 @@ export default async function CashflowPage({ searchParams }: { searchParams: Pro
           <div className="overflow-x-auto">
             <table className="tbl">
               <thead>
-                <tr><th>תאריך</th><th>בית עסק</th><th>קטגוריה</th><th>מקור</th><th className="!text-end">סכום</th><th>עסק</th><th>מסמך</th><th>פרויקט</th></tr>
+                <tr><th>תאריך</th><th>בית עסק</th><th className="max-sm:hidden">קטגוריה</th><th className="max-sm:hidden">מקור</th><th className="!text-end">סכום</th><th>עסק</th><th>מסמך</th><th className="max-sm:hidden">פרויקט</th></tr>
               </thead>
               <tbody>
                 {txs.map((t) => (
@@ -150,11 +150,12 @@ export default async function CashflowPage({ searchParams }: { searchParams: Pro
                     <td className="num">{dateLabel(t.tx_date)}</td>
                     <td>
                       {t.business_name || "—"}
+                      <div className="text-xs text-muted sm:hidden">{t.category}</div>
                       {t.actual_type === "fixed" ? <span className="ms-1 text-xs text-muted">קבוע</span> : null}
                       {t.is_installment ? <span className="ms-1 text-xs text-muted">תשלומים</span> : null}
                     </td>
-                    <td>{t.category}</td>
-                    <td className="text-xs text-muted">{SOURCES[t.source ?? ""] ?? t.source}</td>
+                    <td className="max-sm:hidden">{t.category}</td>
+                    <td className="text-xs text-muted max-sm:hidden">{SOURCES[t.source ?? ""] ?? t.source}</td>
                     <td className="text-end"><Money value={t.is_income ? Number(t.amount) : -Number(t.amount)} signed /></td>
                     <td>
                       <form action={setBusiness}>
@@ -168,7 +169,7 @@ export default async function CashflowPage({ searchParams }: { searchParams: Pro
                         {Number(t.docs) ? `${t.docs} מצורף` : "צרף"}
                       </Link>
                     </td>
-                    <td>
+                    <td className="max-sm:hidden">
                       {projects.length ? (
                         <form action={setTxProject}>
                           <input type="hidden" name="transaction_id" value={t.transaction_id} />

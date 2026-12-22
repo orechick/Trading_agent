@@ -1,6 +1,6 @@
 import { q } from "@/lib/db";
 import { currentMonth, dateLabel, monthLabel } from "@/lib/format";
-import { Bar, Chip, Empty, Money, PageHeader } from "@/components/ui";
+import { Bar, Chip, Empty, Fold, Money, PageHeader } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { AutoSelect } from "@/components/AutoSubmit";
 import { addPlanItem, addProject, deletePlanItem, deleteProject, setProjectStatus } from "@/lib/actions";
@@ -40,9 +40,8 @@ export default async function ProjectsPage() {
 
   return (
     <>
-      <PageHeader title="פרויקטים והוצאות גדולות" subtitle="תקציב מול תכנון מול ביצוע בפועל. עסקאות משויכות לפרויקט מתוך מסך התזרים החודשי." />
-      <div className="card mb-4">
-        <div className="card-title">פרויקט חדש</div>
+      <PageHeader title="פרויקטים והוצאות גדולות" subtitle="תקציב מול תכנון וביצוע בפועל" />
+      <Fold title="פרויקט חדש" className="mb-4">
         <form action={addProject} className="grid grid-cols-2 gap-2 sm:grid-cols-6">
           <div className="col-span-2"><label className="label">שם</label><input name="name" className="input" placeholder="שיפוץ מטבח" required /></div>
           <div><label className="label">תקציב</label><input name="budget" type="number" min="0" step="any" className="input" /></div>
@@ -50,7 +49,7 @@ export default async function ProjectsPage() {
           <div><label className="label">סיום</label><input name="end_month" type="month" className="input" /></div>
           <div className="flex items-end"><Submit>צור</Submit></div>
         </form>
-      </div>
+      </Fold>
 
       {projects.length ? (
         <div className="grid gap-4 lg:grid-cols-2">
@@ -91,6 +90,7 @@ export default async function ProjectsPage() {
                     <div className="mt-1 text-xs">{over ? <Chip tone="neg">חריגה של <Money value={committed - budget} /></Chip> : <span className="text-muted">נותרו <Money value={budget - committed} /> מהתקציב</span>}</div>
                   </div>
                 ) : null}
+                <div className="overflow-x-auto">
                 <table className="tbl mt-3">
                   <tbody>
                     {items.filter((i) => i.project_id === p.id).map((i) => (
@@ -111,6 +111,7 @@ export default async function ProjectsPage() {
                     ))}
                   </tbody>
                 </table>
+                </div>
                 <form action={addPlanItem} className="mt-3 flex flex-wrap items-end gap-2">
                   <input type="hidden" name="project_id" value={p.id} />
                   <input type="hidden" name="kind" value="expense" />

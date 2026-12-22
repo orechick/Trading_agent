@@ -2,7 +2,7 @@ import Link from "next/link";
 import { q } from "@/lib/db";
 import { currentMonth, dateLabel, ils, monthLabel } from "@/lib/format";
 import { CashflowBars } from "@/components/Charts";
-import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
+import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { addRule, deleteRule, saveTaxSettings, setBusiness } from "@/lib/actions";
 import { TAX_LABEL, businessTransactions, taxKind, taxProjection, taxRates, vatReport } from "@/lib/tax";
@@ -69,7 +69,7 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
 
   return (
     <>
-      <PageHeader title="העסק של איילת" subtitle={`שנת ${year} · עסקאות מתויגות אוטומטית לפי כללים, מקושרות לחשבוניות לפי מזהה העסקה ב-RiseUp`}>
+      <PageHeader title="העסק של איילת" subtitle={`שנת ${year}`}>
         <Link className="btn-ghost" href={`/business?year=${year - 1}`}>→ {year - 1}</Link>
         {year < thisYear ? <Link className="btn-ghost" href={`/business?year=${year + 1}`}>{year + 1} ←</Link> : null}
         <a className="btn-ghost" href={`/api/business/export?year=${year}`}>CSV</a>
@@ -92,17 +92,21 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
         <div className="card">
           <div className="card-title">הוצאות לפי קטגוריה (הכנה לדוח שנתי)</div>
           {byCategory.size ? (
+            <div className="overflow-x-auto">
             <table className="tbl"><tbody>
               {[...byCategory].sort((a, b) => b[1] - a[1]).map(([c, v]) => <tr key={c}><td>{c}</td><td className="text-end"><Money value={v} /></td></tr>)}
               <tr className="font-semibold"><td>סה״כ</td><td className="text-end"><Money value={expense} /></td></tr>
             </tbody></table>
+            </div>
           ) : <Empty>אין הוצאות מתויגות</Empty>}
           {taxTotal ? (
             <>
               <div className="card-title mt-4">תשלומי מסים (לא נכללים ברווח)</div>
+              <div className="overflow-x-auto">
               <table className="tbl"><tbody>
                 {(Object.keys(taxes) as (keyof typeof taxes)[]).filter((k) => taxes[k]).map((k) => <tr key={k}><td>{TAX_LABEL[k]}</td><td className="text-end"><Money value={taxes[k]} /></td></tr>)}
               </tbody></table>
+              </div>
             </>
           ) : null}
         </div>
@@ -110,8 +114,7 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
 
 
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
-        <div className="card lg:col-span-2">
-          <div className="card-title">דוח מע״מ דו-חודשי (עסקאות מול תשומות) · שיעור {rates.vat}%</div>
+        <Fold title={<>דוח מע״מ דו-חודשי (עסקאות מול תשומות) · שיעור {rates.vat}%</>} open className="lg:col-span-2">
           <div className="overflow-x-auto">
             <table className="tbl min-w-[720px]">
               <thead><tr><th>תקופה</th><th className="!text-end">מחזור (כולל מע״מ)</th><th className="!text-end">מע״מ עסקאות</th><th className="!text-end">תשומות (כל ההוצאות)</th><th className="!text-end">מע״מ תשומות עם חשבונית</th><th className="!text-end">לתשלום (משוער)</th><th className="!text-end">שולם בפועל</th></tr></thead>
@@ -131,9 +134,10 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
             </table>
           </div>
           <p className="mt-2 text-xs text-muted">מע״מ מחושב מתוך הסכומים בבנק (כוללי מע״מ). רק הוצאות עם חשבונית מצורפת מקוזזות. התשלום לתקופה נבדק בחודשיים שאחריה. זהו כלי בקרה, לא דיווח רשמי.</p>
-        </div>
+        </Fold>
         <div className="card">
           <div className="card-title">תחזית מסים לשנה</div>
+          <div className="overflow-x-auto">
           <table className="tbl"><tbody>
             <tr><td>מחזור לפני מע״מ עד היום</td><td className="text-end"><Money value={proj.turnoverYtd} /></td></tr>
             <tr><td>מחזור צפוי לשנה</td><td className="text-end"><Money value={proj.turnoverForecast} /></td></tr>
@@ -146,6 +150,7 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
             <tr><td>שולם בפועל</td><td className="text-end"><Money value={proj.blPaid} /></td></tr>
             <tr><td>פער</td><td className={`text-end ${proj.blGap > 100 ? "text-warn" : ""}`}><Money value={proj.blGap} /></td></tr>
           </tbody></table>
+          </div>
           {rates.advance ? <p className="mt-2 text-xs text-muted">מקדמה חודשית משוערת: {ils(proj.monthlyAdvance)} · התשלום הבא עד 15 ב{monthLabel(proj.nextAdvanceMonth)}.</p> : null}
           <form action={saveTaxSettings} className="mt-3 grid grid-cols-3 gap-2 border-t border-line pt-3">
             <div><label className="label">מע״מ %</label><input name="vat_rate" type="number" step="0.1" defaultValue={rates.vat} className="input" /></div>
@@ -170,7 +175,7 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
           </ul>
         </div>
       ) : null}
-      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+      <div className="mt-4 grid items-start gap-4 lg:grid-cols-3">
         <div className="card lg:col-span-2">
           <div className="mb-3 flex items-center justify-between">
             <div className="card-title !mb-0">עסקאות העסק</div>
@@ -182,20 +187,20 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
           {shown.length ? (
             <div className="max-h-[32rem] overflow-y-auto">
               <table className="tbl">
-                <thead><tr><th>תאריך</th><th>בית עסק</th><th>קטגוריה</th><th className="!text-end">סכום</th><th>חשבונית</th><th>תיוג</th></tr></thead>
+                <thead><tr><th>תאריך</th><th>בית עסק</th><th className="max-sm:hidden">קטגוריה</th><th className="!text-end">סכום</th><th>חשבונית</th><th className="max-sm:hidden">תיוג</th></tr></thead>
                 <tbody>
                   {shown.map((t) => (
                     <tr key={t.transaction_id}>
                       <td className="num">{dateLabel(t.tx_date)}</td>
                       <td>{t.business_name}</td>
-                      <td>{t.category}</td>
+                      <td className="max-sm:hidden">{t.category}</td>
                       <td className="text-end"><Money value={(t.is_income ? 1 : -1) * Number(t.amount)} signed /></td>
                       <td>
                         {t.doc_id
                           ? <a href={`/api/documents/${t.doc_id}`} target="_blank" className="chip bg-green-50 text-pos">{t.doc_number ? `מס׳ ${t.doc_number}` : "מצורף"}</a>
                           : <Link href={`/documents?tx=${t.transaction_id}`} className="chip bg-amber-50 text-warn">צרף חשבונית</Link>}
                       </td>
-                      <td>
+                      <td className="max-sm:hidden">
                         <form action={setBusiness} className="flex items-center gap-1">
                           <input type="hidden" name="transaction_id" value={t.transaction_id} />
                           <input type="hidden" name="value" value="0" />
@@ -211,8 +216,7 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
           ) : <Empty>{onlyMissing ? "לכל העסקאות יש חשבונית" : "אין עסקאות מתויגות בשנה זו. הוסיפו כלל תיוג או סמנו עסקאות במסך התזרים החודשי."}</Empty>}
         </div>
 
-        <div className="card">
-          <div className="card-title">כללי תיוג אוטומטי</div>
+        <Fold title="כללי תיוג אוטומטי">
           <ul className="space-y-1.5 text-sm">
             {rules.map((r) => (
               <li key={r.id} className="flex items-center justify-between gap-2">
@@ -243,7 +247,7 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
             </>
           ) : null}
           <p className="mt-3 text-xs text-muted">תיוג ידני (במסך התזרים החודשי) גובר תמיד על כלל.</p>
-        </div>
+        </Fold>
       </div>
     </>
   );

@@ -1,7 +1,10 @@
-const ILS = new Intl.NumberFormat("he-IL", { style: "currency", currency: "ILS", maximumFractionDigits: 0 });
 const NUM = new Intl.NumberFormat("he-IL", { maximumFractionDigits: 0 });
 
-export const ils = (n: number | string | null | undefined) => ILS.format(Number(n ?? 0));
+/** Shekel amount, always "-₪1,234". Wrapped in a left-to-right isolate so the sign and ₪ stay put inside Hebrew text. */
+export const ils = (n: number | string | null | undefined) => {
+  const v = Math.round(Number(n ?? 0));
+  return `\u2066${v < 0 ? "-" : ""}₪${NUM.format(Math.abs(v))}\u2069`;
+};
 export const num = (n: number | string | null | undefined) => NUM.format(Number(n ?? 0));
 export const pct = (n: number) => `${n.toFixed(1)}%`;
 

@@ -72,7 +72,7 @@ export default async function SavingsPage() {
 
   return (
     <>
-      <PageHeader title="אופטימיזציית חיסכון" subtitle={`איפה אפשר לחסוך — לפי בתי עסק, חיובים קבועים והשוואה למשפחות דומות · ${monthLabel(from, true)}–${monthLabel(last, true)}`} />
+      <PageHeader title="חיסכון" subtitle={`${monthLabel(from, true)}–${monthLabel(last, true)}`} />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="חיובים חוזרים בחודש" value={ils(recurringTotal)} hint={`${recurring.length} חיובים · ${ils(recurringTotal * 12)} בשנה`} />
         <Stat label="פוטנציאל מול משפחות דומות" value={ils(benchPotential)} tone={benchPotential > 0 ? "warn" : "pos"} hint="לחודש, בקטגוריות שמעל הממוצע" />
@@ -84,6 +84,7 @@ export default async function SavingsPage() {
         <div className="card">
           <div className="card-title">השוואה למשפחות דומות (RiseUp)</div>
           {benchmarks.length ? (
+            <div className="overflow-x-auto">
             <table className="tbl">
               <thead><tr><th>תחום</th><th className="!text-end">אתם</th><th className="!text-end">ממוצע דומים</th><th className="!text-end">פער חודשי</th><th>אחוזון</th><th /></tr></thead>
               <tbody>
@@ -106,6 +107,7 @@ export default async function SavingsPage() {
                 })}
               </tbody>
             </table>
+            </div>
           ) : <Empty>אין נתוני השוואה מ-RiseUp</Empty>}
           <p className="mt-2 text-xs text-muted">אחוזון גבוה = מוציאים יותר ממשפחות דומות (אותו גודל משפחה ורמת הכנסה).</p>
         </div>
