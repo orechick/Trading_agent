@@ -212,11 +212,27 @@ DO $$ BEGIN
 END $$;
 `;
 
+/**
+ * Postgres keeps up to 1 GB of write-ahead log by default, more than the shared 500 MB volume holds; that filled the
+ * disk and stopped the database once. Same cap as the trading backend sets. Needs superuser; elsewhere it is skipped.
+ */
+async function limitWal(): Promise<void> {
+  try {
+    const { rows } = await pool().query<{ mb: number }>("SELECT setting::int AS mb FROM pg_settings WHERE name = 'max_wal_size'");
+    if (!rows[0] || rows[0].mb <= 128) return;
+    await pool().query("ALTER SYSTEM SET max_wal_size = '128MB'");
+    await pool().query("ALTER SYSTEM SET min_wal_size = '32MB'");
+    await pool().query("SELECT pg_reload_conf()");
+  } catch (e) {
+    console.warn("[hub] WAL limit not set:", e instanceof Error ? e.message : e);
+  }
+}
+
 async function ensureSchema(): Promise<void> {
   if (!globalThis.__hubSchema) {
     globalThis.__hubSchema = pool()
       .query(SCHEMA)
-      .then(() => undefined)
+      .then(limitWal)
       .catch((e) => {
         globalThis.__hubSchema = undefined;
         throw e;
