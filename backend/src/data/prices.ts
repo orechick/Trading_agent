@@ -21,13 +21,15 @@ async function logFetch(symbol: string, provider: string, ok: boolean, rows: num
 }
 
 async function storeBars(symbol: string, bars: Bar[], source: string, replace: boolean) {
-  if (replace) await q("DELETE FROM prices WHERE symbol=$1", [symbol]);
+  // Rewrite only what differs, so a reload does not leave a dead copy of the whole history on disk.
+  if (replace && bars.length) await q("DELETE FROM prices WHERE symbol=$1 AND NOT (date = ANY($2::date[]))", [symbol, bars.map((b) => b.date)]);
   for (let i = 0; i < bars.length; i += 1000) {
     const chunk = bars.slice(i, i + 1000);
     await q(
       `INSERT INTO prices(symbol,date,close,source)
        SELECT $1, d::date, c, $2 FROM unnest($3::text[], $4::numeric[]) AS t(d,c)
-       ON CONFLICT(symbol,date) DO UPDATE SET close=EXCLUDED.close, source=EXCLUDED.source`,
+       ON CONFLICT(symbol,date) DO UPDATE SET close=EXCLUDED.close, source=EXCLUDED.source
+       WHERE prices.close IS DISTINCT FROM EXCLUDED.close OR prices.source IS DISTINCT FROM EXCLUDED.source`,
       [symbol, source, chunk.map((b) => b.date), chunk.map((b) => b.close)],
     );
   }

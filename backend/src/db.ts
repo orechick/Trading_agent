@@ -250,12 +250,27 @@ CREATE TABLE IF NOT EXISTS fundamentals (
 );
 `;
 
+/**
+ * Postgres keeps up to 1 GB of write-ahead log by default, more than a small hosted volume holds, so one bulk price
+ * load can fill the disk and stop the database. Cap it. Needs superuser; anywhere else the default stays.
+ */
+async function limitWal(): Promise<void> {
+  try {
+    const { rows } = await getPool().query("SELECT setting::int AS mb FROM pg_settings WHERE name = 'max_wal_size'");
+    if (rows[0]?.mb <= 128) return;
+    await getPool().query("ALTER SYSTEM SET max_wal_size = '128MB'");
+    await getPool().query("ALTER SYSTEM SET min_wal_size = '32MB'");
+    await getPool().query("SELECT pg_reload_conf()");
+  } catch (e) { console.warn("[db] WAL limit not set:", e instanceof Error ? e.message : e); }
+}
+
 export async function migrate(): Promise<boolean> {
   if (!dbConfigured()) {
     lastError = "DATABASE_URL is not set";
     return false;
   }
   try {
+    await limitWal();
     await getPool().query(SCHEMA);
     ready = true;
     lastError = null;
