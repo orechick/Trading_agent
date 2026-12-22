@@ -3,10 +3,13 @@ import { buildDefaultPool, computeWeights, covariance, sanitizeSpec, type Window
 import { cemWeights, clusterOrder, ensembleScores, psoWeights, schurAllocate, screen } from "../src/engine/optimizers.js";
 import { buildSchedule } from "../src/engine/backtest.js";
 import { backtestFixed, fixedCurve, sinceSaved } from "../src/engine/portfolios.js";
-import { hedgeQuote, putPrice, spreadOf } from "../src/engine/analysis.js";
+import { hedgeQuote, marketCapOf, putPrice, spreadOf } from "../src/engine/analysis.js";
 import { parseFacts, trailing } from "../src/services/fundamentals.js";
 import { lastScheduledRun } from "../src/cron.js";
 import { DEFAULT_UNIVERSE, sectorOf } from "../src/data/universe.js";
+import { dropDust } from "../src/engine/cycle.js";
+import { decodeEntities } from "../src/engine/signals.js";
+import { cleanKey } from "../src/data/providers.js";
 import { syntheticMatrix } from "./fixtures.js";
 
 const m = syntheticMatrix(4), sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
@@ -116,5 +119,22 @@ describe("company accounts", () => {
     const r = parseFacts("ACME", facts, { filings: { recent: { form: ["4", "10-Q"], filingDate: ["2026-08-02", "2026-08-01"], accessionNumber: ["0-0-0", "0001-26-000123"], primaryDocument: ["x.xml", "q2.htm"] } } }, { cik: 77, name: "Acme", exchange: "NYSE" });
     expect(r.netMargin).toBeCloseTo(0.1); expect(r.roe).toBeCloseTo(0.25); expect(r.eps).toBeNull(); expect(r.debtToEquity).toBeNull();
     expect(r.filings).toEqual([{ form: "10-Q", date: "2026-08-01", url: "https://www.sec.gov/Archives/edgar/data/77/000126000123/q2.htm" }]);
+  });
+});
+
+describe("tidy output", () => {
+  it("drops positions too small to buy and keeps the total", () => {
+    const w = dropDust({ A: 0.6, B: 0.297, C: 0.003 });
+    expect(Object.keys(w)).toEqual(["A", "B"]); expect(w.A + w.B).toBeCloseTo(0.9, 9);
+    expect(dropDust({ A: 0.001 })).toEqual({ A: 0.001 });
+  });
+  it("does not trust a share count that covers one class only", () => {
+    expect(marketCapOf(100, { shares: 100, netIncome: 1000, eps: 1 })).toBe(100_000);
+    expect(marketCapOf(100, { shares: 980, netIncome: 1000, eps: 1 })).toBe(98_000);
+    expect(marketCapOf(100, { shares: 100, netIncome: null, eps: null })).toBeNull();
+  });
+  it("cleans titles once and pasted keys", () => {
+    expect(decodeEntities("&quot;S&amp;P&#39;s&quot; &amp;lt;")).toBe("\"S&P's\" &lt;");
+    expect(cleanKey(' "abc"\n')).toBe("abc");
   });
 });

@@ -17,6 +17,8 @@ const parser = new Parser({ timeout: 12000, headers: { "User-Agent": UA, Accept:
 export interface RawItem { symbol: string; source: string; title: string; url: string; published: Date; score?: number; confidence?: number; model?: string }
 export const DEFAULT_SOURCE_WEIGHTS: Record<string, number> = { news: 1, alphavantage: 1, stocktwits: 0.5, reddit: 0.4 };
 
+const ENTITY: Record<string, string> = { quot: '"', apos: "'", lt: "<", gt: ">", nbsp: " ", amp: "&" };
+export const decodeEntities = (s: string) => s.replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Math.min(Number(n), 0x10ffff))).replace(/&(quot|apos|lt|gt|nbsp|amp);/g, (_, n) => ENTITY[n]);
 const hash = (i: RawItem) => createHash("sha1").update(`${i.source}|${i.symbol}|${i.url || i.title}`).digest("hex");
 const baseTicker = (s: string) => s.replace(/\.TA$/, "");
 
@@ -173,7 +175,7 @@ export async function collectSignals(): Promise<{ fetched: number; stored: numbe
   const gather = async (name: string, targets: Asset[], fn: (a: Asset) => Promise<RawItem[]>, conc: number) => {
     let okCount = 0, lastErr = "";
     const res = await pool(targets, conc, async (a) => { try { const r = await fn(a); okCount++; return r; } catch (e) { lastErr = e instanceof Error ? e.message : String(e); return []; } });
-    const items = res.flat().filter((i) => i.title);
+    const items = res.flat().filter((i) => i.title).map((i) => ({ ...i, title: decodeEntities(i.title) }));
     all.push(...items);
     sources[name] = { ok: okCount > 0, items: items.length, ...(okCount < targets.length && lastErr ? { error: `${targets.length - okCount}/${targets.length} requests failed: ${lastErr.slice(0, 140)}` } : {}) };
   };

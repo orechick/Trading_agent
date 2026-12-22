@@ -21,6 +21,12 @@ const PRICE_BUDGET_MS = 25 * 60_000;
 let running: Promise<any> | null = null;
 export const cycleRunning = () => running != null;
 
+/** Positions too small to be worth an order (under 0.5%) go to the rest, pro rata. */
+export function dropDust(w: Record<string, number>, min = 0.005): Record<string, number> {
+  const total = Object.values(w).reduce((a, b) => a + b, 0), keep = Object.entries(w).filter(([, x]) => x >= min), kept = keep.reduce((a, [, x]) => a + x, 0);
+  return kept > 0 ? Object.fromEntries(keep.map(([s, x]) => [s, (x * total) / kept])) : w;
+}
+
 export async function buildProposal(result: ScenarioResult, profile: Profile, opts: { committee?: boolean; origin?: "daily" | "optimizer"; name?: string } = {}) {
   const level = result.levels.find((l) => l.riskLevel === profile.riskLevel) ?? result.levels[Math.min(result.levels.length - 1, Math.max(0, profile.riskLevel - 1))];
   const m = await loadMatrix({ start: addDays(today(), -900) });
@@ -45,6 +51,7 @@ export async function buildProposal(result: ScenarioResult, profile: Profile, op
         combinationsTested: result.combinationsTested, robustness: level.robustness,
       });
 
+  committee.weights = dropDust(committee.weights);
   const cap = await capitalUsd(profile);
   const explain = {
     strategy: { key: level.best.key, name: level.best.name, family: level.best.family, origin: level.best.origin, rationale: spec?.rationale ?? null, score: level.best.score, fitness: level.best.fitness, trust: level.best.metaWeight },

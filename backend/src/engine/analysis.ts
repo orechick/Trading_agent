@@ -32,6 +32,13 @@ export function hedgeQuote(spy: number, beta: number, capital: number, realizedV
     practical: contracts >= 0.8, oneContractCostPct: capital > 0 ? (price * 100 * 4) / capital : null };
 }
 
+/** Filings of companies with several share classes report only the first class, so the count must agree with profit / EPS. */
+export function marketCapOf(price: number, f: { shares?: number | null; netIncome?: number | null; eps?: number | null }): number | null {
+  const implied = f.eps && f.netIncome && f.netIncome / f.eps > 0 ? f.netIncome / f.eps : null;
+  if (!implied) return null;
+  return price * (f.shares && Math.abs(f.shares / implied - 1) < 0.25 ? f.shares : implied);
+}
+
 export async function analyzePortfolio(id: number) {
   const row = await portfolioRow(id);
   if (!row) return null;
@@ -66,7 +73,7 @@ export async function analyzePortfolio(id: number) {
   const byF = new Map(funds.map((f) => [f.symbol, f]));
   const securities = symbols.sort((a, b) => weights[b] - weights[a]).map((s) => {
     const f = byF.get(s)!, a = m.assets[s], local = s.endsWith(".TA") ? null : px[s]?.price ?? null, usdAccounts = f.currency === "USD" || !f.available;
-    return { symbol: s, name: a?.name ?? s, kind: a?.kind, sector: a ? sectorOf(a) : "Unknown", weight: weights[s], fundamentals: { ...f, pe: usdAccounts && local && f.eps && f.eps > 0 ? local / f.eps : null, marketCap: usdAccounts && local && f.shares ? local * f.shares : null } };
+    return { symbol: s, name: a?.name ?? s, kind: a?.kind, sector: a ? sectorOf(a) : "Unknown", weight: weights[s], fundamentals: { ...f, pe: usdAccounts && local && f.eps && f.eps > 0 ? local / f.eps : null, marketCap: usdAccounts && local ? marketCapOf(local, f) : null } };
   });
   const scored = news.filter((n) => n.confidence > 0), sw = sum(scored.map((n) => n.confidence * (weights[n.symbol] ?? 0)));
   const flags: { level: "good" | "watch"; text: string }[] = [];

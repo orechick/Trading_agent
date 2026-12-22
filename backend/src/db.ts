@@ -242,6 +242,7 @@ ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
 ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS archive_reason TEXT;
 ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS overview JSONB;
+UPDATE signals SET title = replace(replace(replace(replace(replace(title, '&quot;', '"'), '&#39;', ''''), '&lt;', '<'), '&gt;', '>'), '&amp;', '&') WHERE title ~ '&(quot|#39|lt|gt|amp);';
 CREATE TABLE IF NOT EXISTS fundamentals (
   symbol      TEXT PRIMARY KEY,
   data        JSONB NOT NULL,

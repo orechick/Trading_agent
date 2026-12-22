@@ -60,7 +60,7 @@ export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; on
 
       {tab === "Analysis" && an && <>
         <div className="card !p-4 space-y-1 text-xs">{arr(an.flags).map((f: any) => <p key={f.text}><span style={{ color: f.level === "good" ? "var(--green)" : "var(--yellow)" }}>●</span> {f.text}</p>)}</div>
-        <Section title="Google overview" right={<button className="btn-outline text-xs" data-testid="overview-btn" disabled={overBusy} onClick={() => overview(!!over)}>{overBusy ? <Spinner /> : over ? "Refresh" : "Get opinion"}</button>}>
+        <Section title={over?.mode === "stored" ? "Overview" : "Google overview"} right={<button className="btn-outline text-xs" data-testid="overview-btn" disabled={overBusy} onClick={() => overview(!!over)}>{overBusy ? <Spinner /> : over ? "Refresh" : "Get opinion"}</button>}>
           {over ? <div className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}><p className="whitespace-pre-wrap" style={{ overflowWrap: "anywhere" }}>{over.text}</p><p className="mt-2" style={muted}>{over.mode === "google" ? "Gemini with live Google Search" : over.note} · {dateTime(over.ts)}{arr(over.sources).map((s: any, i: number) => <a key={i} className="underline ml-2" href={s.uri} target="_blank" rel="noreferrer">{s.title}</a>)}</p></div> : <p className="text-xs" style={muted}>A written opinion on the whole portfolio from current Google results.</p>}
           {com?.consensusScore != null && <p className="text-xs mt-2">Model committee: <b>{com.consensusScore}/10</b></p>}
         </Section>

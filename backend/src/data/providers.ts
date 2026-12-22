@@ -18,6 +18,10 @@ export interface PriceProvider {
 const UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 const TIMEOUT = 20000;
 
+/** Keys are often pasted with quotes or a stray space or line break around them. */
+export const cleanKey = (v?: string) => (v ?? "").trim().replace(/^["']|["']$/g, "").trim();
+const tdKey = () => cleanKey(process.env.TWELVEDATA_API_KEY), avKey = () => cleanKey(process.env.ALPHAVANTAGE_API_KEY);
+
 async function getJson(url: string, headers: Record<string, string> = {}): Promise<any> {
   const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json", ...headers }, signal: AbortSignal.timeout(TIMEOUT) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -111,31 +115,37 @@ function tdThrottled<T>(fn: () => Promise<T>): Promise<T> {
   tdQueue = run.catch(() => {}).then(() => new Promise((r) => setTimeout(r, gap)));
   return run;
 }
-let tdPausedUntil = 0;
+const DAY_USED = "daily allowance used up, resumes at midnight UTC";
+let tdPausedUntil = 0, tdPauseReason = DAY_USED;
 /** One Twelve Data call. The daily allowance running out pauses the provider until midnight UTC; a per-minute refusal waits and retries once. */
 async function tdGet(url: string, retry = true): Promise<any> {
-  if (Date.now() < tdPausedUntil) throw new Error("daily allowance used up, resumes at midnight UTC");
+  if (Date.now() < tdPausedUntil) throw new Error(tdPauseReason);
   let json: any;
   try { json = await tdThrottled(() => getJson(url)); }
-  catch (e) { if (!/HTTP 429/.test(String(e))) throw e; json = { status: "error", code: 429, message: "rate limited" }; }
+  catch (e) {
+    if (/HTTP 401/.test(String(e))) {
+      tdPausedUntil = Date.now() + 3600_000; tdPauseReason = `key refused (HTTP 401, ${tdKey().length} characters${/^[0-9a-f]{32}$/.test(tdKey()) ? "" : "; a Twelve Data key is 32 letters a-f and digits"}). Copy it again from twelvedata.com/account/api-keys`;
+      throw new Error(tdPauseReason);
+    }
+    if (!/HTTP 429/.test(String(e))) throw e; json = { status: "error", code: 429, message: "rate limited" }; }
   if (json?.code === 429) {
-    if (/for the day|daily/i.test(json.message ?? "")) { tdPausedUntil = Math.ceil((Date.now() + 1000) / 86400000) * 86400000; throw new Error("daily allowance used up, resumes at midnight UTC"); }
+    if (/for the day|daily/i.test(json.message ?? "")) { tdPausedUntil = Math.ceil((Date.now() + 1000) / 86400000) * 86400000; tdPauseReason = DAY_USED; throw new Error(DAY_USED); }
     if (retry) { await new Promise((r) => setTimeout(r, 61_000)); return tdGet(url, false); }
   }
   return json;
 }
 export const twelveData: PriceProvider = {
   name: "twelvedata",
-  configured: () => !!process.env.TWELVEDATA_API_KEY,
+  configured: () => !!tdKey(),
   async history(symbol, from) {
-    const json = await tdGet(`https://api.twelvedata.com/time_series?${tdSymbol(symbol)}&interval=1day&start_date=${from}&outputsize=5000&adjust=all&order=ASC&apikey=${process.env.TWELVEDATA_API_KEY}`);
+    const json = await tdGet(`https://api.twelvedata.com/time_series?${tdSymbol(symbol)}&interval=1day&start_date=${from}&outputsize=5000&adjust=all&order=ASC&apikey=${encodeURIComponent(tdKey())}`);
     if (json?.status === "error" || !Array.isArray(json?.values)) throw new Error(json?.message || "No data");
     const bars = (json.values as any[]).map((v) => ({ date: String(v.datetime).slice(0, 10), close: parseFloat(v.close) })).filter((b) => b.close > 0);
     if (bars.length === 0) throw new Error("No bars");
     return bars;
   },
   async quote(symbol) {
-    const json = await tdGet(`https://api.twelvedata.com/quote?${tdSymbol(symbol)}&apikey=${process.env.TWELVEDATA_API_KEY}`);
+    const json = await tdGet(`https://api.twelvedata.com/quote?${tdSymbol(symbol)}&apikey=${encodeURIComponent(tdKey())}`);
     const price = parseFloat(json?.close);
     if (!(price > 0)) throw new Error(json?.message || "No price");
     return { price, prevClose: parseFloat(json.previous_close) || price, currency: json.currency };
@@ -145,10 +155,10 @@ export const twelveData: PriceProvider = {
 // ---------- Alpha Vantage (ALPHAVANTAGE_API_KEY; 25 calls/day on the free tier) ----------
 export const alphaVantage: PriceProvider = {
   name: "alphavantage",
-  configured: () => !!process.env.ALPHAVANTAGE_API_KEY,
+  configured: () => !!avKey(),
   async history(symbol, from) {
     if (symbol.includes("=") || symbol.endsWith(".TA")) throw new Error("Symbol not supported");
-    const json = await getJson(`https://www.alphavantage.co/query?function=TIME_SERIES_DAILY&symbol=${encodeURIComponent(symbol)}&outputsize=full&apikey=${process.env.ALPHAVANTAGE_API_KEY}`);
+    const json = await getJson(`https://www.alphavantage.co/query?function=TIME_SERIES_DAILY&symbol=${encodeURIComponent(symbol)}&outputsize=full&apikey=${encodeURIComponent(avKey())}`);
     const series = json?.["Time Series (Daily)"];
     if (!series) throw new Error(json?.Note || json?.Information || json?.["Error Message"] || "No data");
     const bars = Object.entries(series as Record<string, any>)
