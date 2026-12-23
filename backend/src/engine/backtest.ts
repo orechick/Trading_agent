@@ -9,9 +9,12 @@ import {
   applyRiskOverlay, bondSleeve, computeWeights, requiredHistory, TACTICAL, usesStocks,
   type StrategySpec, type Window,
 } from "./strategies.js";
+import { capStocks, fillRegion, REGIONS, regionOf, type Region, type RegionMix } from "./regions.js";
 
-export interface Rebalance { index: number; date: string; symbols: string[]; assets: Asset[]; base: number[]; sleeve: number[] }
-export interface Schedule { spec: StrategySpec; rebalances: Rebalance[]; tactical: boolean }
+export interface Rebalance { index: number; date: string; symbols: string[]; assets: Asset[]; base: number[]; sleeve: number[];
+  /** With a chosen country split: what the rule would hold inside each region. */
+  regional?: Partial<Record<Region, Record<string, number>>> }
+export interface Schedule { spec: StrategySpec; rebalances: Rebalance[]; tactical: boolean; mix?: RegionMix | null; maxStock?: number; assets?: Record<string, Asset>; hasPrice?: (s: string, t: number) => boolean }
 export interface Curve { dates: string[]; equity: number[]; turnover: number; avgStock: number; avgRisky: number; lastWeights: Record<string, number>; taxPaid?: number; deferredTax?: number }
 export interface Segment { name: string; start: string; end: string }
 
@@ -26,12 +29,13 @@ export function rebalanceIndices(dates: string[], fromIndex: number, freq: "mont
   return out;
 }
 
-function windowAt(m: PriceMatrix, t: number, lookback: number, stocks: boolean): Window | null {
+function windowAt(m: PriceMatrix, t: number, lookback: number, stocks: boolean, region?: Region): Window | null {
   const from = t - lookback;
   if (from < 0) return null;
   const symbols: string[] = [];
   for (const s of Object.keys(m.prices)) {
     if (!stocks && m.assets[s].kind === "stock") continue;
+    if (region && regionOf(m.assets[s]) !== region) continue;
     const col = m.prices[s];
     if (col[from] != null && col[t] != null) symbols.push(s);   // listed for the whole lookback
   }
@@ -71,8 +75,27 @@ export function historyNeeded(spec: StrategySpec, bySpecKey: Map<string, Strateg
   return Math.max(60, ...(spec.params.components ?? []).map((c: any) => { const s = bySpecKey.get(c.key); return s ? requiredHistory(s) : 0; }));
 }
 
+/**
+ * The rule's own picks inside each region. The US part is read from the rule's normal choice; Israel and
+ * the rest of the world are a small extra run on their own securities. An empty answer means "use the fund".
+ */
+function regionalPicks(m: PriceMatrix, t: number, lookback: number, stocks: boolean, mix: RegionMix, spec: StrategySpec, w: Window, base: number[], byKey: Map<string, StrategySpec>, store: Map<string, number[]>): Partial<Record<Region, Record<string, number>>> {
+  const out: Partial<Record<Region, Record<string, number>>> = {};
+  for (const r of REGIONS) {
+    if (mix[r] <= 0) continue;
+    const parts: Record<string, number> = {};
+    if (r === "us") w.symbols.forEach((s, i) => { if (base[i] > 1e-9 && regionOf(w.assets[i]) === "us") parts[s] = base[i]; });
+    if (!Object.keys(parts).length) {
+      const rw = windowAt(m, t, lookback, stocks, r);
+      if (rw) try { weightsFor(spec, rw, byKey, { window: `${t}|${lookback}|${stocks}|${r}`, store }).forEach((x, i) => { if (x > 1e-9) parts[rw.symbols[i]] = x; }); } catch { /* too few securities for this rule: the region's fund is used */ }
+    }
+    out[r] = parts;
+  }
+  return out;
+}
+
 /** The expensive step: run the strategy rule on every rebalance date. Done once per strategy and reused across risk levels. */
-function* scheduleSteps(m: PriceMatrix, spec: StrategySpec, startIndex: number, pool: StrategySpec[] = [], freq: "monthly" | "quarterly" = "monthly"): Generator<void, Schedule> {
+function* scheduleSteps(m: PriceMatrix, spec: StrategySpec, startIndex: number, pool: StrategySpec[] = [], freq: "monthly" | "quarterly" = "monthly", mix: RegionMix | null = null): Generator<void, Schedule> {
   const byKey = new Map(pool.map((s) => [s.key, s]));
   const lookback = historyNeeded(spec, byKey);
   const first = Math.max(startIndex, lookback);
@@ -84,13 +107,14 @@ function* scheduleSteps(m: PriceMatrix, spec: StrategySpec, startIndex: number, 
   for (const t of rebalanceIndices(m.dates, first, freq)) {
     const w = windowAt(m, t, lookback, stocks);
     if (!w) continue;
-    rebalances.push({ index: t, date: m.dates[t], symbols: w.symbols, assets: w.assets, base: weightsFor(spec, w, byKey, { window: `${t}|${lookback}|${stocks}`, store }), sleeve: bondSleeve(w) });
+    const base = weightsFor(spec, w, byKey, { window: `${t}|${lookback}|${stocks}`, store });
+    rebalances.push({ index: t, date: m.dates[t], symbols: w.symbols, assets: w.assets, base, sleeve: bondSleeve(w), regional: mix ? regionalPicks(m, t, lookback, stocks, mix, spec, w, base, byKey, store) : undefined });
     yield;
   }
   const tactical = spec.family === "blend"
     ? (spec.params.components ?? []).every((c: any) => TACTICAL.includes(byKey.get(c.key)?.family as any))
     : TACTICAL.includes(spec.family);
-  return { spec, rebalances, tactical };
+  return { spec, rebalances, tactical, mix, assets: m.assets, hasPrice: (s, t) => m.prices[s]?.[t] != null };
 }
 
 export function buildSchedule(...args: Parameters<typeof scheduleSteps>): Schedule {
@@ -110,6 +134,20 @@ export function targetWeights(r: Rebalance, riskLevel: number, tactical: boolean
   const w = applyRiskOverlay(r.base, r.assets, r.sleeve, riskLevel, tactical);
   const out: Record<string, number> = {};
   w.forEach((x, i) => { if (x > 1e-6) out[r.symbols[i]] = x; });
+  return out;
+}
+
+/** The same, with the share part re-divided between the US, Israel and the world when a split was chosen. */
+export function scheduleWeights(sched: Schedule, r: Rebalance, riskLevel: number): Record<string, number> {
+  const w = targetWeights(r, riskLevel, sched.tactical), assets = sched.assets;
+  if (!assets) return w;
+  const priced = (s: string) => !!sched.hasPrice?.(s, r.index);
+  if (!sched.mix || !r.regional) return capStocks(w, assets, priced, sched.maxStock);
+  const out: Record<string, number> = {}; let shares = 0;
+  for (const [s, x] of Object.entries(w)) if (regionOf(assets[s])) shares += x; else out[s] = x;
+  if (shares <= 1e-9) return w;
+  for (const g of REGIONS) if (sched.mix[g] > 0)
+    for (const [s, x] of Object.entries(fillRegion(g, r.regional[g] ?? {}, shares * sched.mix[g], assets, priced, sched.maxStock))) if (x > 1e-6) out[s] = (out[s] ?? 0) + x;
   return out;
 }
 
@@ -155,7 +193,7 @@ export function simulate(m: PriceMatrix, sched: Schedule, riskLevel: number, cos
         }
         taxYear = y;
       }
-      const target = targetWeights(rb[next], riskLevel, sched.tactical);
+      const target = scheduleWeights(sched, rb[next], riskLevel);
       let traded = 0;
       for (const s of new Set([...Object.keys(holdings), ...Object.keys(target)]))
         traded += Math.abs((target[s] ?? 0) * nav - (holdings[s] ?? 0));
@@ -176,12 +214,10 @@ export function simulate(m: PriceMatrix, sched: Schedule, riskLevel: number, cos
       let invested = 0;
       for (const [s, w] of Object.entries(target)) { holdings[s] = w * nav; invested += w; }
       cash = nav * (1 - invested);
-      const a = rb[next];
-      a.symbols.forEach((s, i) => {
-        const w = target[s] ?? 0;
-        if (a.assets[i].kind === "stock") stockSum += w;
-        if (a.assets[i].asset_class !== "bond") riskySum += w;
-      });
+      for (const [s, w] of Object.entries(target)) {
+        if (m.assets[s].kind === "stock") stockSum += w;
+        if (m.assets[s].asset_class !== "bond") riskySum += w;
+      }
       last = target;
       next++;
     }
@@ -218,6 +254,17 @@ export function splitSegments(dates: string[], train = 0.5, validation = 0.25): 
     { name: "train", start: dates[0], end: dates[Math.max(0, a - 1)] },
     { name: "validation", start: dates[a], end: dates[Math.max(a, b - 1)] },
     { name: "test", start: dates[b], end: dates[n - 1] },
+  ];
+}
+
+/** Same split with a cut-off the investor chose: two thirds and one third of the time up to it for learning, everything after it unseen. */
+export function splitAt(dates: string[], cutoff: string): Segment[] {
+  let c = -1; for (let i = 0; i < dates.length && dates[i] <= cutoff; i++) c = i;
+  const a = Math.floor(((c + 1) * 2) / 3);
+  return [
+    { name: "train", start: dates[0], end: dates[Math.max(0, a - 1)] },
+    { name: "validation", start: dates[Math.max(a, 0)], end: dates[Math.max(c, 0)] },
+    { name: "test", start: dates[Math.min(c + 1, dates.length - 1)], end: dates[dates.length - 1] },
   ];
 }
 

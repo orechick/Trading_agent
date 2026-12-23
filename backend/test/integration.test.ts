@@ -7,10 +7,10 @@ import { setProviders } from "../src/data/providers.js";
 import { seedUniverse, listAssets } from "../src/data/universe.js";
 import { dataHealth, liveQuote, loadMatrix, refreshPrices, addDays, today } from "../src/data/prices.js";
 import { runScenarios, latestScenarios, runSingleBacktest } from "../src/engine/scenarios.js";
-import { buildProposal, describeTarget } from "../src/engine/cycle.js";
+import { buildProposal, describeTarget, reviewPortfolio } from "../src/engine/cycle.js";
 import { archiveWeak, createPortfolio, listBook, setArchived } from "../src/engine/portfolios.js";
 import { analyzePortfolio } from "../src/engine/analysis.js";
-import { evaluateDueForecasts, getProfile, paperState, rebalancePaper, recordForecasts, updateMetaWeights } from "../src/engine/learning.js";
+import { evaluateDueForecasts, getProfile, paperState, sweepOptions, rebalancePaper, recordForecasts, updateMetaWeights } from "../src/engine/learning.js";
 import { aggregate, applyTilt, lexiconScore, matchSymbols } from "../src/engine/signals.js";
 import { applyAdjustments, type Review } from "../src/engine/committee.js";
 import { riskyCap } from "../src/engine/strategies.js";
@@ -148,6 +148,29 @@ describe("full cycle on the database", () => {
   });
 });
 
+describe("daily review on the database", () => {
+  it("saves the changed version beside the strategy portfolio, with its reasons", async () => {
+    const real = globalThis.fetch, id = await createPortfolio({ weights: { SPY: 40, NVDA: 8, BND: 52 }, name: "Base" });
+    await q(`INSERT INTO signals (symbol, source, score, confidence, title, url, model, item_hash, published) VALUES ('NVDA', 'news', -0.9, 0.9, 'Nvidia cuts guidance', 'https://example.com/a', 'test', 'review-test', now())`);
+    process.env.GOOGLE_AI_API_KEY = "test"; let prompt = "", answer = { summary: "Guidance was cut.", changes: [{ symbol: "NVDA", delta: -0.05, reason: "Guidance cut", evidence: ["E1"] }] as any[] };
+    globalThis.fetch = (async (u: any, o: any) => {
+      if (!String(u).includes("generativelanguage")) throw new Error("offline");
+      prompt = JSON.parse(o.body).contents[0].parts[0].text;
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] }), { status: 200 });
+    }) as any;
+    try {
+      const r = (await reviewPortfolio(id))!;
+      expect(prompt).toContain("Nvidia cuts guidance"); expect(r.view.status).toBe("changed");
+      const t = (await describeTarget(`WHERE id = $1`, [r.targetId]))!;
+      expect(t).toMatchObject({ origin: "reviewed", parentId: id }); expect(t.name).toMatch(/^Gemini /);
+      expect(t.weights.NVDA).toBeLessThan(0.04); expect(sum(t.weights)).toBeCloseTo(1, 6); expect(t.explain.analyst.changes[0].evidence[0].url).toBe("https://example.com/a");
+      expect((await describeTarget(`WHERE id = $1`, [id]))!.weights.NVDA).toBeCloseTo(0.08);
+      answer = { summary: "Nothing new.", changes: [] };
+      expect(await reviewPortfolio(id)).toMatchObject({ targetId: null, view: { status: "unchanged" } });
+    } finally { globalThis.fetch = real; delete process.env.GOOGLE_AI_API_KEY; }
+  });
+});
+
 describe("signals maths", () => {
   it("aggregates by confidence, source weight and recency, shrinking thin evidence", async () => {
     const now = Date.parse("2026-01-10T00:00:00Z");
@@ -231,7 +254,7 @@ describe("portfolio book on the database", () => {
     const stocks = Object.keys(m.prices).filter((s) => m.assets[s].asset_class !== "bond" && m.prices[s][f] != null).sort((a, b) => (m.prices[a][T]! / m.prices[a][f]!) - (m.prices[b][T]! / m.prices[b][f]!));
     const worst = { [stocks[0]]: 1 }, best = { [stocks.at(-1)!]: 1 };
     const weak = await add(worst), good = await add(best), pinned = await add(worst, "pinned"), active = await add(worst, "active"), newest = await add(worst);
-    const out = await archiveWeak(newest), ids = out.map((o) => o.id);
+    const out = await archiveWeak([newest]), ids = out.map((o) => o.id);
     expect(ids).toContain(weak); for (const k of [good, pinned, active, newest]) expect(ids).not.toContain(k);
     expect(out.find((o) => o.id === weak)!.reason).toMatch(/below the/);
     await q(`UPDATE portfolio_targets SET deleted_at = now() WHERE id = ANY($1)`, [[weak, good, pinned, active, newest]]);

@@ -6,12 +6,16 @@
 import { q, q1 } from "../db.js";
 import { loadMatrix, type PriceMatrix } from "../data/prices.js";
 import { computeMetrics, DEFAULT_FITNESS, fitness, horizonDistribution, type FitnessWeights, type HorizonStats, type Metrics } from "./metrics.js";
-import { buildDefaultPool, specKey, type StrategySpec } from "./strategies.js";
+import { buildDefaultPool, MAX_STOCK, specKey, type StrategySpec } from "./strategies.js";
 import { assessRobustness, returnsBetween, type Robustness } from "./robustness.js";
 import {
-  buildSchedule, buildScheduleAsync, downsample, historyNeeded, indexOnOrAfter, simulate, sliceMetrics, splitSegments, targetWeights,
+  buildSchedule, buildScheduleAsync, downsample, historyNeeded, indexOnOrAfter, scheduleWeights, simulate, sliceMetrics, splitAt, splitSegments,
   type Curve, type Schedule, type Segment,
 } from "./backtest.js";
+
+import { forwardWindows, type ForwardRow } from "./forward.js";
+import { fixedCurve } from "./portfolios.js";
+import { mixKey, type RegionMix } from "./regions.js";
 
 export interface PoolEntry extends StrategySpec { status: string; meta_weight: number }
 
@@ -55,12 +59,21 @@ export interface RiskLevelResult {
   weights: Record<string, number>;
   runnersUp: Candidate[];
   equity: { date: string; value: number }[];
+  /** Average results from every start day after the learning cut-off, against SPY/BND with the same share of stocks. */
+  forward?: ForwardRow[];
+  unseen?: { start: string; end: string; equity: { date: string; value: number }[] };
+  matched?: { metrics: Metrics | null; equity: { date: string; value: number }[] } | null;
+  /** Where the pick landed among all strategies on the unseen days, by Sharpe ratio: 1 is best. */
+  unseenRank?: { rank: number; of: number } | null;
 }
 export interface ScenarioResult {
   runId: number | null;
   period: { requestedStart: string; start: string; end: string; sessions: number };
   segments: Segment[];
   horizonDays: number;
+  learnUntil?: string | null;
+  mix?: RegionMix | null;
+  maxStock?: number;
   costBps: number;
   strategiesTested: number;
   combinationsTested: number;
@@ -76,6 +89,10 @@ export interface ScenarioOptions {
   matrix?: PriceMatrix; pool?: PoolEntry[];
   /** Test only these strategies (the investor picked a method); the rest of the pool stays available to blends. */
   only?: (s: PoolEntry) => boolean;
+  /** Last day the choice may learn from; the rest of the history is only used to check it. */
+  learnUntil?: string | null;
+  mix?: RegionMix | null;
+  maxStock?: number;
   onProgress?: (done: number, total: number, name: string) => void;
 }
 
@@ -87,11 +104,27 @@ export function selectionScore(fTrain: number, fVal: number, metaWeight: number)
 const tick = () => new Promise<void>((r) => setImmediate(r));
 const MIN_SESSIONS = 500;
 
+/** Daily curves of finished backtests. Moving the cut-off only re-reads them, so it does not need a new sweep. */
+let curveCache: { id: string; curves: Map<string, (Curve | null)[]> } | null = null;
+const ALL_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+/** SPY and BND in the proportions of the strategy's own average share of stocks. */
+function matchedCurve(m: PriceMatrix, curve: Curve) {
+  const from = m.dates.indexOf(curve.dates[0]);
+  return from >= 0 && m.prices.SPY && m.prices.BND ? fixedCurve(m, { SPY: curve.avgRisky, BND: 1 - curve.avgRisky }, from) : null;
+}
+function matchedView(m: PriceMatrix, curve: Curve, start: string, end: string) {
+  const c = matchedCurve(m, curve);
+  if (!c) return { line: null, view: null };
+  const i = c.dates.findIndex((d) => d >= start), e = c.equity.slice(i).map((x) => x / c.equity[i]);
+  return { line: c, view: { metrics: sliceMetrics({ ...curve, dates: c.dates, equity: c.equity }, start, end), equity: downsample(c.dates.slice(i), e) } };
+}
+
 /** Weights the strategy would hold if rebalanced on the latest available session. */
-export function currentWeights(m: PriceMatrix, spec: StrategySpec, pool: StrategySpec[], riskLevel: number): Record<string, number> {
-  const sched = buildSchedule(m, spec, m.dates.length - 1, pool);
+export function currentWeights(m: PriceMatrix, spec: StrategySpec, pool: StrategySpec[], riskLevel: number, mix: RegionMix | null = null, maxStock = MAX_STOCK): Record<string, number> {
+  const sched = { ...buildSchedule(m, spec, m.dates.length - 1, pool, "monthly", mix), maxStock };
   const last = sched.rebalances[sched.rebalances.length - 1];
-  return last ? targetWeights(last, riskLevel, sched.tactical) : {};
+  return last ? scheduleWeights(sched, last, riskLevel) : {};
 }
 
 function benchmarkCurve(m: PriceMatrix, symbol: string, from: number): Curve | null {
@@ -127,8 +160,9 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
   const riskLevels = opts.riskLevels ?? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
   const fw = opts.fitnessWeights ?? DEFAULT_FITNESS;
   const m = opts.matrix ?? (await loadMatrix({ end: opts.end }));
-  const taxRate = opts.taxRate ?? 0.25;
-  const allPool = opts.pool ?? (await loadPool());
+  const taxRate = opts.taxRate ?? 0.25, mix = opts.mix ?? null, maxStock = opts.maxStock ?? MAX_STOCK, learnUntil = opts.learnUntil ?? null;
+  // with a cut-off in the past, nothing learned later may take part: no trust earned since, no rules a model proposed knowing the outcome
+  const stored = opts.pool ?? (await loadPool()), allPool = learnUntil ? stored.filter((s) => s.origin !== "llm" || opts.only?.(s)).map((s) => ({ ...s, meta_weight: 1 })) : stored;
   const pool = allPool.filter((s) => s.origin !== "ensemble");   // ensembles are rebuilt from each run's ranking
   const warnings: string[] = [];
   if (m.missing.length) warnings.push(`No price history for: ${m.missing.join(", ")}`);
@@ -138,7 +172,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
   const tested = opts.only ? allPool.filter(opts.only) : pool;
   if (!tested.length) throw new Error("No strategy in the pool matches this choice.");
   for (const s of tested) byKey.set(s.key, s);
-  const maxLookback = Math.max(...tested.map((s) => historyNeeded(s, byKey)));
+  const maxLookback = Math.max(...[...pool, ...tested].map((s) => historyNeeded(s, byKey)));
   const requestedStart = opts.start ?? m.dates[0];
   const evalStart = Math.max(indexOnOrAfter(m.dates, requestedStart), maxLookback);
   const sessions = m.dates.length - evalStart;
@@ -148,24 +182,37 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
     warnings.push(`Evaluation starts ${m.dates[evalStart]} (strategies need ${maxLookback} sessions of history before the first decision).`);
 
   const evalDates = m.dates.slice(evalStart);
-  const segments = splitSegments(evalDates);
+  const segments = learnUntil ? splitAt(evalDates, learnUntil) : splitSegments(evalDates);
+  if (learnUntil) {
+    const seen = evalDates.filter((d) => d <= learnUntil).length;
+    if (seen < 400) throw new Error(`Only ${seen} trading days to learn from before ${learnUntil}. Choose a later year.`);
+    if (evalDates.length - seen < 40) throw new Error(`Too little time after ${learnUntil} to check the choice. Choose an earlier year.`);
+  }
   const [train, validation, test] = segments;
   const full: Segment = { name: "full", start: evalDates[0], end: evalDates[evalDates.length - 1] };
 
   const run = opts.persist === false ? null : await q1<{ id: number }>(
     `INSERT INTO runs (kind, params) VALUES ('scenarios', $1) RETURNING id`,
-    [JSON.stringify({ start: full.start, end: full.end, horizonDays, costBps, riskLevels, trigger: opts.trigger ?? "manual" })],
+    [JSON.stringify({ start: full.start, end: full.end, horizonDays, costBps, riskLevels, learnUntil, mix, maxStock, trigger: opts.trigger ?? "manual" })],
   );
 
-  const perLevel = new Map<number, { cand: Candidate; curve: Curve; sched: Schedule }[]>(riskLevels.map((l) => [l, []]));
+  const perLevel = new Map<number, { cand: Candidate; curve: Curve }[]>(riskLevels.map((l) => [l, []]));
   const rows: any[] = [];
   let combos = 0;
+  const cacheId = opts.matrix || opts.pool ? null : [m.dates[m.dates.length - 1], m.dates.length, Object.keys(m.prices).length, evalDates[0], costBps, mixKey(mix), maxStock].join("|");
+  if (cacheId && curveCache?.id !== cacheId) curveCache = { id: cacheId, curves: new Map() };
+  const cache = cacheId ? curveCache!.curves : null;
   for (const [i, spec] of tested.entries()) {
     opts.onProgress?.(i, tested.length, spec.name);
-    const sched = await buildScheduleAsync(m, spec, evalStart, allPool);
+    let curves = cache?.get(spec.key);
+    if (!curves) {
+      const sched = { ...(await buildScheduleAsync(m, spec, evalStart, allPool, "monthly", mix)), maxStock };
+      curves = [];
+      for (const l of cache ? ALL_LEVELS : riskLevels) { await tick(); curves[l] = simulate(m, sched, l, costBps); }
+      cache?.set(spec.key, curves);
+    }
     for (const level of riskLevels) {
-      await tick();
-      const curve = simulate(m, sched, level, costBps);
+      const curve = curves[level];
       if (!curve) continue;
       const mt = sliceMetrics(curve, train.start, train.end), mv = sliceMetrics(curve, validation.start, validation.end);
       const mtest = sliceMetrics(curve, test.start, test.end), mf = sliceMetrics(curve, full.start, full.end);
@@ -178,7 +225,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
         fitness: { train: ft, validation: fv, test: mtest ? fitness(mtest, level, fw) : null },
         metrics: { train: mt, validation: mv, test: mtest, full: mf },
       };
-      perLevel.get(level)!.push({ cand, curve, sched });
+      perLevel.get(level)!.push({ cand, curve });
       for (const [seg, met, fit] of [["train", mt, ft], ["validation", mv, fv], ["test", mtest, cand.fitness.test], ["full", mf, fitness(mf, level, fw)]] as const)
         if (met) rows.push({ strategy_key: spec.key, risk_level: level, period_start: met.start, period_end: met.end, segment: seg, metrics: met, fitness: fit });
     }
@@ -208,7 +255,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
       const params = { components: parts.map((x) => ({ key: x.cand.key, weight: 0.333 })) };
       const spec: StrategySpec = { key: specKey("blend", params), name: `Ensemble: ${parts.map((x) => x.cand.name.split(" · ")[0]).join(" + ")}`, family: "blend", params, origin: "ensemble",
         rationale: `Equal blend of the three best-scoring strategies at risk level ${level}, used when a single winner looks over-fitted.` };
-      const sched = await buildScheduleAsync(m, spec, evalStart, pool);
+      const sched = { ...(await buildScheduleAsync(m, spec, evalStart, pool, "monthly", mix)), maxStock };
       const curve = simulate(m, sched, level, costBps);
       const mt = curve && sliceMetrics(curve, train.start, train.end), mv = curve && sliceMetrics(curve, validation.start, validation.end);
       const mf = curve && sliceMetrics(curve, full.start, full.end);
@@ -227,22 +274,29 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
           const er = returnsBetween(curve.dates, curve.equity, selStart, selEnd);
           await tick();
           if (er.length === len) robustness = assessRobustness([er, ...usable.map((i) => rets[i])], 0, selCagr(curve)) ?? robustness;
-          list.unshift({ cand, curve, sched });
+          list.unshift({ cand, curve });
           top = list[0]; method = "ensemble";
         }
       }
     }
     const fullPool: StrategySpec[] = [...allPool, ...ensembles];
     await tick();
+    const topSpec = byKey.get(top.cand.key)!, topSched = { ...(await buildScheduleAsync(m, topSpec, evalStart, fullPool, "monthly", mix)), maxStock };
+    const matched = matchedView(m, top.curve, test.start, test.end);
+    const unseen = list.map((x) => ({ key: x.cand.key, s: x.cand.metrics.test?.sharpe })).filter((x): x is { key: string; s: number } => x.s != null).sort((a, b) => b.s - a.s);
+    const place = unseen.findIndex((x) => x.key === top.cand.key);
     levels.push({
       riskLevel: level,
       best: top.cand,
       method, robustness,
-      investor: investorView(m, top.sched, level, costBps, top.curve, taxRate),
+      investor: investorView(m, topSched, level, costBps, top.curve, taxRate),
       forecast: horizonDistribution(top.curve.dates, top.curve.equity, horizonDays),
-      weights: currentWeights(m, byKey.get(top.cand.key)!, fullPool, level),
+      weights: currentWeights(m, topSpec, fullPool, level, mix, maxStock),
       runnersUp: list.slice(1, 6).map((x) => x.cand),
       equity: downsample(top.curve.dates, top.curve.equity),
+      unseen: { start: test.start, end: test.end, equity: ((i) => downsample(top.curve.dates.slice(i), top.curve.equity.slice(i)))(top.curve.dates.indexOf(test.start)) },
+      forward: forwardWindows(top.curve, matched.line, validation.end), matched: matched.view,
+      unseenRank: unseen.length > 2 && place >= 0 ? { rank: place + 1, of: unseen.length } : null,
     });
   }
   if (!levels.length) throw new Error("No strategy produced a valid backtest for this period.");
@@ -251,7 +305,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
   const result: ScenarioResult = {
     runId: run?.id ?? null,
     period: { requestedStart, start: full.start, end: full.end, sessions },
-    segments, horizonDays, costBps,
+    segments, horizonDays, learnUntil, mix, maxStock, costBps,
     strategiesTested: tested.length, combinationsTested: combos,
     universe: { symbols: Object.keys(m.prices).length, missing: m.missing },
     levels,
@@ -285,8 +339,16 @@ export async function latestScenarios(): Promise<(ScenarioResult & { finishedAt:
   return r ? { ...r.summary, finishedAt: r.finished_at } : null;
 }
 
+/** What happened after a cut-off date: results per holding period, the test metrics and the plain alternative. */
+function unseenView(m: PriceMatrix, curve: Curve, learnUntil: string) {
+  const end = curve.dates[curve.dates.length - 1], start = curve.dates.find((d) => d > learnUntil);
+  if (!start) throw new Error(`There are no prices after ${learnUntil}. Choose an earlier year.`);
+  const matched = matchedView(m, curve, start, end), i = curve.dates.indexOf(start);
+  return { learnUntil, forward: forwardWindows(curve, matched.line, learnUntil), matched: matched.view, unseen: { start, end, metrics: sliceMetrics(curve, start, end), equity: downsample(curve.dates.slice(i), curve.equity.slice(i)) } };
+}
+
 /** One strategy, one risk level, one period — the ad-hoc sandbox behind the Strategy Lab. */
-export async function runSingleBacktest(opts: { strategyKey: string; riskLevel: number; start?: string; end?: string; horizonDays?: number; costBps?: number; taxRate?: number; matrix?: PriceMatrix; pool?: PoolEntry[] }) {
+export async function runSingleBacktest(opts: { strategyKey: string; riskLevel: number; start?: string; end?: string; horizonDays?: number; costBps?: number; taxRate?: number; matrix?: PriceMatrix; pool?: PoolEntry[]; mix?: RegionMix | null; maxStock?: number; learnUntil?: string | null }) {
   const m = opts.matrix ?? (await loadMatrix({ end: opts.end }));
   const pool = opts.pool ?? (await loadPool());
   const spec = pool.find((s) => s.key === opts.strategyKey);
@@ -295,7 +357,7 @@ export async function runSingleBacktest(opts: { strategyKey: string; riskLevel: 
   const byKey = new Map(pool.map((s) => [s.key, s as StrategySpec]));
   const from = Math.max(indexOnOrAfter(m.dates, opts.start ?? m.dates[0]), historyNeeded(spec, byKey));
   if (m.dates.length - from < 60) throw new Error("Not enough history for this period. Choose an earlier start date or a later end date.");
-  const sched = buildSchedule(m, spec, from, pool);
+  const mix = opts.mix ?? null, maxStock = opts.maxStock ?? MAX_STOCK, sched = { ...(await buildScheduleAsync(m, spec, from, pool, "monthly", mix)), maxStock };
   const curve = simulate(m, sched, opts.riskLevel, opts.costBps ?? 10);
   if (!curve) throw new Error("The strategy could not be simulated on this period.");
   const metrics = sliceMetrics(curve, curve.dates[0], curve.dates[curve.dates.length - 1]);
@@ -309,7 +371,8 @@ export async function runSingleBacktest(opts: { strategyKey: string; riskLevel: 
     forecast: horizonDistribution(curve.dates, curve.equity, opts.horizonDays ?? 365),
     equity: downsample(curve.dates, curve.equity),
     benchmark: bench ? { symbol: "SPY", metrics: sliceMetrics(bench, bench.dates[0], bench.dates[bench.dates.length - 1]), equity: downsample(bench.dates, bench.equity) } : null,
-    currentWeights: currentWeights(m, spec, pool, opts.riskLevel),
+    currentWeights: currentWeights(m, spec, pool, opts.riskLevel, mix, maxStock),
+    ...(opts.learnUntil ? unseenView(m, curve, opts.learnUntil) : {}),
     rebalances: sched.rebalances.length,
   };
 }

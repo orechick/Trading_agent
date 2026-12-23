@@ -81,7 +81,7 @@ export function sinceSaved(m: PriceMatrix, weights: Record<string, number>, save
 const matrixFor = async (years: number, symbols: Iterable<string>) => loadMatrix({ start: addDays(today(), -Math.round(years * 365.25) - 20), symbols: [...new Set([...symbols, "SPY", "BND"])], includeInactive: true });
 
 export interface BookRow {
-  id: number; name: string; origin: string; status: string; pinned: boolean; note: string | null; strategy: string; riskLevel: number; createdAt: string;
+  id: number; name: string; origin: string; status: string; pinned: boolean; reviewer: string | null; note: string | null; strategy: string; riskLevel: number; createdAt: string;
   archivedAt: string | null; archiveReason: string | null; parentId: number | null; top: { symbol: string; weight: number }[]; holdings: number;
   score: { cagr: number; sharpe: number; vol: number; maxDrawdown: number; benchmarkCagr: number | null; coverage: number; spark: number[] } | null;
   live: { ret: number; benchmark: number | null; days: number } | null;
@@ -96,7 +96,7 @@ export async function listBook(view: "active" | "archive" = "active", years?: nu
     const s = m && backtestFixed(m, r.weights, y), l = m && sinceSaved(m, r.weights, new Date(r.created_at).toISOString().slice(0, 10));
     const w = Object.entries(r.weights as Record<string, number>).sort((a, b) => b[1] - a[1]);
     return {
-      id: r.id, name: r.name ?? defaultName(r), origin: r.origin, status: r.status, pinned: r.pinned, note: r.note, strategy: r.explain?.strategy?.name ?? r.strategy_key, riskLevel: r.risk_level,
+      id: r.id, name: r.name ?? defaultName(r), origin: r.origin, status: r.status, pinned: r.pinned, reviewer: r.explain?.analyst?.provider ?? null, note: r.note, strategy: r.explain?.strategy?.name ?? r.strategy_key, riskLevel: r.risk_level,
       createdAt: r.created_at, archivedAt: r.archived_at, archiveReason: r.archive_reason, parentId: r.parent_id, top: w.slice(0, 5).map(([symbol, weight]) => ({ symbol, weight })), holdings: w.length,
       score: s ? { cagr: s.metrics.cagr, sharpe: s.metrics.sharpe, vol: s.metrics.vol, maxDrawdown: s.metrics.maxDrawdown, benchmarkCagr: s.benchmark?.cagr ?? null, coverage: s.coverage, spark: thin(s.equity.map((e) => e.value), 40) } : null,
       live: l ? { ret: l.ret, benchmark: l.benchmark, days: l.days } : null,
@@ -151,10 +151,10 @@ export async function setArchived(id: number, archived: boolean, reason = "Archi
  * After each daily run: portfolios the system made that trail the plain benchmark over the default period go to
  * the archive, then the weakest beyond the list limit. Pinned, active and today's portfolios are never touched.
  */
-export async function archiveWeak(newestId?: number): Promise<{ id: number; name: string; reason: string }[]> {
+export async function archiveWeak(newest: number[] = []): Promise<{ id: number; name: string; reason: string }[]> {
   const { settings, portfolios } = await listBook("active");
   if (!settings.autoArchive) return [];
-  const eligible = portfolios.filter((p) => p.origin === "daily" && !p.pinned && p.status !== "active" && p.id !== newestId && p.score);
+  const eligible = portfolios.filter((p) => ["daily", "reviewed"].includes(p.origin) && !p.pinned && p.status !== "active" && !newest.includes(p.id) && p.score);
   const pc = (x: number) => `${(x * 100).toFixed(1)}%`, out: { id: number; name: string; reason: string }[] = [];
   for (const p of eligible) if (p.score!.benchmarkCagr != null && p.score!.cagr < p.score!.benchmarkCagr)
     out.push({ id: p.id, name: p.name, reason: `${pc(p.score!.cagr)} a year over ${settings.periodYears}y, below the ${pc(p.score!.benchmarkCagr)} of a plain SPY/BND mix` });
@@ -166,14 +166,14 @@ export async function archiveWeak(newestId?: number): Promise<{ id: number; name
 }
 
 /** What today's portfolio changed against the previous daily one, kept for the feed. */
-export async function recordDaily(id: number, archived: { id: number; name: string; reason: string }[]) {
+export async function recordDaily(id: number, archived: { id: number; name: string; reason: string }[], review: object | null = null) {
   const [cur, prev] = await q<any>(`SELECT id, weights, name, origin, created_at, explain FROM portfolio_targets WHERE origin = 'daily' AND id <= $1 ORDER BY id DESC LIMIT 2`, [id]);
   if (!cur) return;
   const a = cur.weights as Record<string, number>, b = (prev?.weights ?? {}) as Record<string, number>;
   const detail = {
     targetId: id, name: cur.name ?? defaultName(cur), strategy: cur.explain?.strategy?.name ?? null, previousId: prev?.id ?? null,
     added: Object.keys(a).filter((s) => !b[s]).sort((x, y) => a[y] - a[x]).slice(0, 12), removed: prev ? Object.keys(b).filter((s) => !a[s]).slice(0, 12) : [],
-    changed: prev ? Object.keys(a).filter((s) => b[s] && Math.abs(a[s] - b[s]) >= 0.01).map((s) => ({ symbol: s, from: b[s], to: a[s] })).slice(0, 12) : [], archived,
+    changed: prev ? Object.keys(a).filter((s) => b[s] && Math.abs(a[s] - b[s]) >= 0.01).map((s) => ({ symbol: s, from: b[s], to: a[s] })).slice(0, 12) : [], archived, review,
   };
   await q(`INSERT INTO learning_log (kind, detail) VALUES ('daily_portfolio', $1)`, [JSON.stringify(detail)]);
 }

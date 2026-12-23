@@ -8,8 +8,9 @@ import { deactivateAsset, listAssets, normalizeSymbol, sectorOf, upsertAsset } f
 import { currentWeights, latestScenarios, loadPool, runScenarios, runSingleBacktest } from "../engine/scenarios.js";
 import { collectSignals, currentViews, DEFAULT_SOURCE_WEIGHTS } from "../engine/signals.js";
 import { llmStatus } from "../engine/llmRouter.js";
-import { DEFAULT_PROFILE, evalDays, getProfile, paperState, proposeStrategies, type Profile } from "../engine/learning.js";
-import { buildProposal, cycleRunning, describeTarget, runCycle } from "../engine/cycle.js";
+import { DEFAULT_PROFILE, evalDays, getProfile, paperState, proposeStrategies, sweepOptions, type Profile } from "../engine/learning.js";
+import { buildProposal, cycleRunning, describeTarget, reviewPortfolio, runCycle } from "../engine/cycle.js";
+import { cleanMaxStock, cleanMix, mixKey } from "../engine/regions.js";
 import { comparePortfolios, createPortfolio, getBook, listBook, PERIODS, portfolioPerformance, portfolioRow, saveBook, setArchived } from "../engine/portfolios.js";
 import { analyzePortfolio, writeOverview } from "../engine/analysis.js";
 import { companyDirectory, getFundamentals } from "../services/fundamentals.js";
@@ -88,7 +89,19 @@ engine.post("/api/universe", h(async (req, res) => {
 engine.delete("/api/universe/:symbol", h(async (req, res) => { await deactivateAsset(req.params.symbol); res.json({ ok: true }); }));
 
 // ---------- investor profile ----------
-engine.get("/api/profile", h(async (_req, res) => res.json({ profile: await getProfile(), evalDays: evalDays((await getProfile()).horizonDays) })));
+/** Settings shared by the profile, the search and the backtest. A field that is not sent keeps its value; null means automatic. */
+function searchSettings(b: any, cur: Profile): Pick<Profile, "learnUntilYear" | "mix" | "maxStock"> {
+  return {
+    learnUntilYear: b.learnUntilYear === null ? null : clampInt(b.learnUntilYear, 2010, new Date().getUTCFullYear() - 1, cur.learnUntilYear ?? 0) || null,
+    mix: b.mix === undefined ? cur.mix : cleanMix(b.mix), maxStock: b.maxStock === undefined ? cur.maxStock : cleanMaxStock(b.maxStock),
+  };
+}
+/** Years the cut-off can take: enough history before it to learn from, and some time after it to check. */
+async function learnYears() {
+  const r = await q1<{ d: string }>(`SELECT min(date)::text AS d FROM prices WHERE symbol = 'SPY'`), first = Number(r?.d?.slice(0, 4)) || 2014;
+  return { min: first + 4, max: new Date().getUTCFullYear() - 1 };
+}
+engine.get("/api/profile", h(async (_req, res) => { const p = await getProfile(); res.json({ profile: p, evalDays: evalDays(p.horizonDays), learnYears: await learnYears() }); }));
 engine.put("/api/profile", h(async (req, res) => {
   const cur = await getProfile(), b = req.body ?? {};
   const profile: Profile = {
@@ -97,6 +110,7 @@ engine.put("/api/profile", h(async (req, res) => {
     backtestYears: clampInt(b.backtestYears, 3, 15, cur.backtestYears),
     capital: { usd: Math.max(0, Number(b.capital?.usd ?? cur.capital.usd)) || 0, ils: Math.max(0, Number(b.capital?.ils ?? cur.capital.ils)) || 0 },
     taxRate: Number.isFinite(Number(b.taxRate)) ? Math.max(0, Math.min(0.6, Number(b.taxRate))) : cur.taxRate,
+    ...searchSettings(b, cur),
   };
   await setSetting("profile", profile);
   res.json({ profile, evalDays: evalDays(profile.horizonDays) });
@@ -120,8 +134,8 @@ engine.post("/api/strategies/propose", h(async (_req, res) => res.json(await pro
 
 engine.post("/api/scenarios/run", h(async (req, res) => {
   const b = req.body ?? {}, p = await getProfile();
-  const result = await runScenarios({
-    start: isDate(b.start) ? b.start : addDays(today(), -Math.round(365.25 * p.backtestYears)),
+  const result = await runScenarios({ ...sweepOptions(p),
+    ...(isDate(b.start) ? { start: b.start } : {}),
     end: isDate(b.end) ? b.end : undefined,
     horizonDays: clampInt(b.horizonDays, 7, 3650, p.horizonDays),
     costBps: clampInt(b.costBps, 0, 100, 10),
@@ -184,23 +198,34 @@ engine.post("/api/target/:id/plan", h(async (req, res) => {
 }));
 
 /** Building a portfolio can take minutes, so it runs as one background job that the page polls. */
-interface OptimizeJob { id: number; state: "running" | "done" | "failed"; stage: string; progress: number; startedAt: string; result?: any; error?: string }
-let job: OptimizeJob | null = null;
+interface OptimizeJob { id: number; kind: "optimize" | "forward" | "review"; state: "running" | "done" | "failed"; stage: string; progress: number; startedAt: string; result?: any; error?: string }
+const jobs: Partial<Record<OptimizeJob["kind"], OptimizeJob>> = {};
+let jobSeq = 0;
+/** One heavy job at a time: the server has little memory. */
+async function startJob(kind: OptimizeJob["kind"], wait: boolean, res: Response, fn: (j: OptimizeJob) => Promise<any>) {
+  const busy = Object.values(jobs).find((x) => x?.state === "running");
+  if (busy) return res.status(409).json({ error: "Another calculation is still running. Try again when it finishes.", job: busy.kind === kind ? busy : undefined });
+  if (kind !== "review" && cycleRunning()) return res.status(409).json({ error: "The daily run is working now. Try again in a few minutes." });
+  const j: OptimizeJob = (jobs[kind] = { id: ++jobSeq, kind, state: "running", stage: "Loading prices", progress: 0, startedAt: new Date().toISOString() });
+  const run = fn(j).then((r) => { j.result = r; j.state = "done"; j.progress = 1; }, (e) => { console.error(`[${kind}] failed:`, e); j.error = e instanceof Error ? e.message : String(e); j.state = "failed"; });
+  if (wait) await run;
+  res.status(j.state === "running" ? 202 : 200).json({ job: j });
+}
 
 async function optimize(b: any, j: OptimizeJob) {
   const cur = await getProfile();
   const profile: Profile = { ...cur, riskLevel: clampInt(b.riskLevel, 1, 10, cur.riskLevel), horizonDays: clampInt(b.horizonDays, 7, 3650, cur.horizonDays),
-    capital: { usd: Math.max(0, Number(b.capital?.usd ?? cur.capital.usd)) || 0, ils: Math.max(0, Number(b.capital?.ils ?? cur.capital.ils)) || 0 } };
+    capital: { usd: Math.max(0, Number(b.capital?.usd ?? cur.capital.usd)) || 0, ils: Math.max(0, Number(b.capital?.ils ?? cur.capital.ils)) || 0 }, ...searchSettings(b, cur) };
   if (profile.capital.usd + profile.capital.ils <= 0) throw new Error("Enter an amount to invest, in dollars or shekels.");
   await setSetting("profile", profile);
   const family = typeof b.family === "string" && b.family in FAMILY_LABELS ? (b.family as Family) : null, key = typeof b.strategyKey === "string" && b.strategyKey ? b.strategyKey : null;
-  const sweep = { start: addDays(today(), -Math.round(365.25 * profile.backtestYears)), horizonDays: profile.horizonDays, taxRate: profile.taxRate,
+  const sweep = { ...sweepOptions(profile),
     onProgress: (d: number, n: number, name: string) => { j.progress = d / n; j.stage = `Testing ${name}`; } };
   let result = null, reused = false;
   if (family || key) result = await runScenarios({ ...sweep, only: key ? (s) => s.key === key : (s) => s.family === family, riskLevels: [profile.riskLevel], persist: false });
   else {
     const last = await latestScenarios();
-    reused = !!last && last.horizonDays === profile.horizonDays && Date.now() - Date.parse(last.finishedAt) < 20 * 3600 * 1000 && !b.fresh;
+    reused = !!last && last.horizonDays === profile.horizonDays && (last.learnUntil ?? null) === sweep.learnUntil && mixKey(last.mix) === mixKey(profile.mix) && last.maxStock === profile.maxStock && Date.now() - Date.parse(last.finishedAt) < 20 * 3600 * 1000 && !b.fresh;
     result = reused ? last! : await runScenarios({ ...sweep, trigger: "optimize" });
   }
   j.stage = "Models are reviewing the portfolio"; j.progress = 0.95;
@@ -212,25 +237,44 @@ async function optimize(b: any, j: OptimizeJob) {
     if (seen.has(r.family) && !(family || key)) continue;
     const spec = pool.find((s) => s.key === r.key); if (!spec) continue;
     seen.add(r.family);
-    alternatives.push({ strategyKey: r.key, name: r.name, riskLevel: p.level.riskLevel, metrics: r.metrics, weights: currentWeights(full, spec, pool, p.level.riskLevel) });
+    alternatives.push({ strategyKey: r.key, name: r.name, riskLevel: p.level.riskLevel, metrics: r.metrics, weights: currentWeights(full, spec, pool, p.level.riskLevel, profile.mix, profile.maxStock) });
   }
-  return { target: await describeTarget(`WHERE id = $1`, [p.targetId]), alternatives, scenariosReused: reused };
+  return { target: await describeTarget(`WHERE id = $1`, [p.targetId]), alternatives, unseen: p.level.unseen ?? null, matched: p.level.matched ?? null, scenariosReused: reused };
 }
 
-engine.post("/api/optimize", h(async (req, res) => {
-  if (job?.state === "running") return res.status(409).json({ error: "An optimisation is already running.", job });
-  const j: OptimizeJob = (job = { id: (job?.id ?? 0) + 1, state: "running", stage: "Loading prices", progress: 0, startedAt: new Date().toISOString() });
-  const run = optimize(req.body ?? {}, j).then((r) => { j.result = r; j.state = "done"; j.progress = 1; }, (e) => { console.error("[optimize] failed:", e); j.error = e instanceof Error ? e.message : String(e); j.state = "failed"; });
-  if (req.body?.wait) await run;
-  res.status(j.state === "running" ? 202 : 200).json({ job: j });
-}));
-engine.get("/api/optimize/status", h(async (_req, res) => res.json({ job })));
+engine.post("/api/optimize", h(async (req, res) => startJob("optimize", !!req.body?.wait, res, (j) => optimize(req.body ?? {}, j))));
+engine.get("/api/optimize/status", h(async (_req, res) => res.json({ job: jobs.optimize ?? null })));
+
+/** Choose a strategy on prices up to a year, or take the one given, and report how it did afterwards. Nothing is saved. */
+async function forwardTest(b: any, j: OptimizeJob) {
+  const cur = await getProfile(), risk = clampInt(b.riskLevel, 1, 10, cur.riskLevel), p: Profile = { ...cur, riskLevel: risk, ...searchSettings(b, cur) };
+  if (!p.learnUntilYear) throw new Error("Choose the year to learn until.");
+  const o = sweepOptions(p), auto = typeof b.strategyKey !== "string" || !b.strategyKey;
+  if (!auto) {
+    j.stage = "Trading by the rules, month by month";
+    const r = await runSingleBacktest({ strategyKey: b.strategyKey, riskLevel: risk, horizonDays: p.horizonDays, taxRate: p.taxRate, learnUntil: o.learnUntil, mix: p.mix, maxStock: p.maxStock });
+    return { auto, strategy: r.strategy, learnUntil: o.learnUntil, riskLevel: risk, forward: r.forward, unseen: r.unseen, matched: r.matched, rank: null, tested: 1 };
+  }
+  const r = await runScenarios({ ...o, riskLevels: [risk], persist: false, onProgress: (d, n, name) => { j.progress = d / n; j.stage = `Testing ${name}`; } }), l = r.levels[0];
+  return { auto, strategy: { key: l.best.key, name: l.best.name, family: l.best.family, origin: l.best.origin }, learnUntil: o.learnUntil, riskLevel: risk, forward: l.forward, unseen: { ...l.unseen, metrics: l.best.metrics.test }, matched: l.matched, rank: l.unseenRank, tested: r.strategiesTested };
+}
+engine.post("/api/backtest/forward", h(async (req, res) => startJob("forward", !!req.body?.wait, res, (j) => forwardTest(req.body ?? {}, j))));
+engine.get("/api/backtest/forward/status", h(async (_req, res) => res.json({ job: jobs.forward ?? null })));
+
 engine.get("/api/methods", h(async (_req, res) => {
   const pool = await loadPool(), n: Record<string, number> = {}; for (const s of pool) if (s.origin !== "ensemble") n[s.family] = (n[s.family] ?? 0) + 1;
   res.json({ methods: Object.entries(n).map(([family, count]) => ({ family, label: FAMILY_LABELS[family as Family] ?? family, count, isNew: ["pso", "cem", "schur_hrp", "ml_ensemble"].includes(family) })) });
 }));
 
 // ---------- portfolio book ----------
+/** Read today's news and filings for one saved portfolio and keep the changed version beside it. */
+engine.post("/api/portfolios/:id/review", h(async (req, res) => startJob("review", !!req.body?.wait, res, async (j) => {
+  j.stage = "Reading news and reports";
+  const r = await reviewPortfolio(clampInt(req.params.id, 0, 1e9, 0));
+  if (!r) throw new Error("Portfolio not found");
+  return { ...r, sourceId: Number(req.params.id) };
+})));
+engine.get("/api/reviews/status", h(async (_req, res) => res.json({ job: jobs.review ?? null })));
 const idOf = (req: Request) => clampInt(req.params.id, 0, 1e9, 0);
 const yearsOf = (v: unknown, d: number) => (PERIODS.includes(Number(v)) ? Number(v) : d);
 engine.get("/api/portfolios", h(async (req, res) => res.json(await listBook(req.query.view === "archive" ? "archive" : "active", req.query.years ? yearsOf(req.query.years, 3) : undefined))));

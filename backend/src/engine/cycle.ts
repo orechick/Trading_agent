@@ -8,10 +8,12 @@
 import { q, q1, getSetting, setSetting, prune } from "../db.js";
 import { addDays, lastExpectedSession, latestUsdPrices, loadMatrix, refreshPrices, refreshQueue, today } from "../data/prices.js";
 import { sectorOf } from "../data/universe.js";
+import { dailyReview, type AnalystView } from "./analyst.js";
+import { capStocks, enforceMix } from "./regions.js";
 import { applyTilt, collectSignals, currentViews } from "./signals.js";
 import { reviewProposal } from "./committee.js";
 import { generateReport } from "./report.js";
-import { capitalUsd, evalDays, evaluateDueForecasts, getProfile, markPaper, proposeStrategies, rebalancePaper, recordForecasts, reviewCandidates, TILT_KEY, type ForecastInput, type Profile } from "./learning.js";
+import { capitalUsd, evalDays, evaluateDueForecasts, getProfile, markPaper, proposeStrategies, rebalancePaper, recordForecasts, reviewCandidates, sweepOptions, TILT_KEY, type ForecastInput, type Profile } from "./learning.js";
 import { archiveWeak, defaultName, recordDaily, setArchived } from "./portfolios.js";
 import { currentWeights, loadPool, runScenarios, type ScenarioResult } from "./scenarios.js";
 
@@ -51,13 +53,18 @@ export async function buildProposal(result: ScenarioResult, profile: Profile, op
         combinationsTested: result.combinationsTested, robustness: level.robustness,
       });
 
-  committee.weights = dropDust(committee.weights);
+  const T = m.dates.length - 1, priced = (s: string) => m.prices[s]?.[T] != null, mix = result.mix ?? null, maxStock = result.maxStock;
+  const settle = (w: Record<string, number>) => capStocks(enforceMix(dropDust(w), m.assets, mix, priced, maxStock), m.assets, priced, maxStock);
+  committee.weights = settle(committee.weights);
+  // the daily pair: the strategy exactly as tested, and the same portfolio after the news review
+  const daily = (opts.origin ?? "daily") === "daily", saved = daily ? settle(base) : committee.weights;
   const cap = await capitalUsd(profile);
   const explain = {
     strategy: { key: level.best.key, name: level.best.name, family: level.best.family, origin: level.best.origin, rationale: spec?.rationale ?? null, score: level.best.score, fitness: level.best.fitness, trust: level.best.metaWeight },
     runnersUp: level.runnersUp.map((r) => ({ key: r.key, name: r.name, score: r.score, testCagr: r.metrics.test?.cagr ?? null })),
     robustness: level.robustness, investor: level.investor,
-    selection: { method: level.method, combinationsTested: result.combinationsTested, strategiesTested: result.strategiesTested, period: result.period, segments: result.segments, costBps: result.costBps },
+    selection: { method: level.method, combinationsTested: result.combinationsTested, strategiesTested: result.strategiesTested, period: result.period, segments: result.segments, costBps: result.costBps, learnUntil: result.learnUntil ?? null, mix, maxStock: maxStock ?? null },
+    forward: level.forward ?? null, matched: level.matched?.metrics ?? null, unseenRank: level.unseenRank ?? null,
     tilt: { strength, shifts: tilt.shifts, views: held.slice(0, 12).map((v) => ({ symbol: v.symbol, view: v.view, items: v.items, bySource: v.bySource, headline: v.top[0]?.title ?? null, url: v.top[0]?.url ?? null })) },
     committee: { status: committee.status, consensusScore: committee.consensusScore, applied: committee.applied, members: committee.reviews.map((r) => ({ provider: r.provider, model: r.model, verdict: r.verdict, score: r.score, error: r.error ?? null })) },
     capital: cap, warnings: [...(m.dates.length && m.dates[m.dates.length - 1] < addDays(lastExpectedSession(), -5) ? [`Prices end on ${m.dates[m.dates.length - 1]}: no provider has delivered newer ones.`] : []), ...result.warnings],
@@ -65,7 +72,7 @@ export async function buildProposal(result: ScenarioResult, profile: Profile, op
   const row = await q1<{ id: number }>(
     `INSERT INTO portfolio_targets (risk_level, horizon_days, capital_usd, strategy_key, weights, base_weights, metrics, forecast, explain, run_id, origin, name)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-    [level.riskLevel, profile.horizonDays, cap.usd, level.best.key, JSON.stringify(committee.weights), JSON.stringify(base),
+    [level.riskLevel, profile.horizonDays, cap.usd, level.best.key, JSON.stringify(saved), JSON.stringify(base),
      JSON.stringify(level.best.metrics), JSON.stringify(level.forecast ?? {}), JSON.stringify(explain), result.runId, opts.origin ?? "daily", opts.name ?? null]);
   const targetId = row!.id;
   for (const r of committee.reviews)
@@ -79,12 +86,43 @@ export async function buildProposal(result: ScenarioResult, profile: Profile, op
   const forecasts: ForecastInput[] = [{ strategyKey: level.best.key, weights: base, predicted: scale(level.best.metrics.full.cagr) }];
   for (const r of level.runnersUp) {
     const s = pool.find((p) => p.key === r.key);
-    if (s) forecasts.push({ strategyKey: r.key, weights: currentWeights(full, s, pool, level.riskLevel), predicted: scale(r.metrics.full.cagr) });
+    if (s) forecasts.push({ strategyKey: r.key, weights: currentWeights(full, s, pool, level.riskLevel, mix, maxStock), predicted: scale(r.metrics.full.cagr) });
   }
   forecasts.push({ strategyKey: level.best.key + TILT_KEY, weights: committee.weights, predicted: scale(level.best.metrics.full.cagr) });
   const madeOn = full.dates[full.dates.length - 1] ?? today();
   await recordForecasts(targetId, profile.horizonDays, forecasts, madeOn);
-  return { targetId, level, weights: committee.weights, committee, capitalUsd: cap.usd };
+
+  let reviewed: { targetId: number | null; weights: Record<string, number>; view: AnalystView } | null = null;
+  if (daily && opts.committee !== false) {
+    // securities with the best news that the strategy does not hold may be added
+    const candidates = views.filter((v) => v.view > 0.15 && !(v.symbol in committee.weights) && m.assets[v.symbol]?.active && priced(v.symbol)).sort((a, b) => b.view - a.view).slice(0, 10).map((v) => v.symbol);
+    const r = await dailyReview({ weights: committee.weights, m, riskLevel: level.riskLevel, horizonDays: profile.horizonDays, strategyName: level.best.name, mix, maxStock, candidates });
+    reviewed = { targetId: r.view.status === "unavailable" ? null : await saveReviewed(targetId, r.weights, r.view), weights: r.weights, view: r.view };
+  }
+  return { targetId, level, weights: reviewed?.weights ?? committee.weights, committee, capitalUsd: cap.usd, reviewed };
+}
+
+export const reviewerName = (p?: string) => (p === "claude" ? "Claude" : p === "gemini" ? "Gemini" : "AI");
+
+/** Store the reviewed version beside the portfolio it started from. */
+async function saveReviewed(parentId: number, weights: Record<string, number>, view: AnalystView): Promise<number> {
+  const row = await q1<{ id: number }>(
+    `INSERT INTO portfolio_targets (risk_level, horizon_days, capital_usd, strategy_key, weights, base_weights, metrics, forecast, explain, run_id, origin, name, parent_id)
+     SELECT risk_level, horizon_days, capital_usd, strategy_key, $2::jsonb, weights, metrics, forecast, explain || $3::jsonb, run_id, 'reviewed', $4, id FROM portfolio_targets WHERE id = $1 RETURNING id`,
+    [parentId, JSON.stringify(weights), JSON.stringify({ analyst: view }), `${reviewerName(view.provider)} ${today()}`]);
+  return row!.id;
+}
+
+/** Ask for a review of any saved portfolio now, instead of waiting for the nightly run. */
+export async function reviewPortfolio(id: number) {
+  const row = await q1<any>(`SELECT * FROM portfolio_targets WHERE id = $1 AND deleted_at IS NULL`, [id]);
+  if (!row) return null;
+  const m = await loadMatrix({ start: addDays(today(), -500), includeInactive: true }), T = m.dates.length - 1, sel = row.explain?.selection ?? {};
+  const views = await currentViews();
+  const candidates = views.filter((v) => v.view > 0.15 && !(v.symbol in row.weights) && m.assets[v.symbol]?.active && m.prices[v.symbol]?.[T] != null).sort((a, b) => b.view - a.view).slice(0, 10).map((v) => v.symbol);
+  const r = await dailyReview({ weights: row.weights, m, riskLevel: row.risk_level, horizonDays: row.horizon_days, strategyName: row.explain?.strategy?.name ?? "own mix", mix: sel.mix ?? null, maxStock: sel.maxStock ?? undefined, candidates });
+  if (r.view.status === "unavailable") throw new Error(`The review could not run: ${r.view.error}`);
+  return { targetId: r.view.status === "changed" ? await saveReviewed(id, r.weights, r.view) : null, view: r.view };
 }
 
 export interface CycleOptions { trigger?: string; refresh?: boolean; signals?: boolean; propose?: boolean | "auto"; committee?: boolean }
@@ -108,19 +146,20 @@ async function cycle(opts: CycleOptions) {
       if (!steps.newStrategies.skipped) await setSetting("last_strategy_proposal", today());
     }
 
-    const result = await runScenarios({ start: addDays(today(), -Math.round(365.25 * profile.backtestYears)), horizonDays: profile.horizonDays, taxRate: profile.taxRate, trigger: opts.trigger ?? "cycle" });
+    const result = await runScenarios({ ...sweepOptions(profile), trigger: opts.trigger ?? "cycle" });
     steps.scenarios = { runId: result.runId, combinations: result.combinationsTested, strategies: result.strategiesTested, period: result.period };
     if (result.runId) steps.pool = await reviewCandidates(result.runId);
 
     const proposal = await buildProposal(result, profile, { committee: opts.committee, origin: "daily" });
     steps.proposal = { targetId: proposal.targetId, riskLevel: proposal.level.riskLevel, strategy: proposal.level.best.name, committee: proposal.committee.status, consensusScore: proposal.committee.consensusScore };
+    if (proposal.reviewed) steps.review = { targetId: proposal.reviewed.targetId, ...proposal.reviewed.view, changes: proposal.reviewed.view.changes.map((c) => ({ symbol: c.symbol, from: c.from, to: c.to, reason: c.reason })) };
     steps.paper = await rebalancePaper(proposal.targetId, proposal.weights, proposal.capitalUsd);
 
     // one daily portfolio per day: an earlier run of the same day gives way unless it was pinned or chosen
-    for (const d of await q<{ id: number }>(`SELECT id FROM portfolio_targets WHERE origin = 'daily' AND id <> $1 AND created_at::date = current_date AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [proposal.targetId]))
+    for (const d of await q<{ id: number }>(`SELECT id FROM portfolio_targets WHERE origin IN ('daily', 'reviewed') AND id <> $1 AND parent_id IS DISTINCT FROM $1 AND created_at::date = current_date AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [proposal.targetId]))
       await setArchived(d.id, true, "Replaced by a later run on the same day");
-    const archived = await archiveWeak(proposal.targetId);
-    await recordDaily(proposal.targetId, archived);
+    const archived = await archiveWeak([proposal.targetId, proposal.reviewed?.targetId ?? 0]);
+    await recordDaily(proposal.targetId, archived, proposal.reviewed ? { targetId: proposal.reviewed.targetId, by: reviewerName(proposal.reviewed.view.provider), status: proposal.reviewed.view.status, summary: proposal.reviewed.view.summary ?? null, changes: proposal.reviewed.view.changes.map((c) => ({ symbol: c.symbol, from: c.from, to: c.to })) } : null);
     steps.book = { saved: proposal.targetId, archived };
 
     try { const rep = await generateReport("daily"); steps.report = { id: rep.id }; } catch (e) { steps.report = { error: String(e) }; }

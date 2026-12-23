@@ -41,6 +41,7 @@ export default function PortfoliosView({ onOpen, onNew, onOptimize, refresh }: {
           <button aria-label="Dismiss" className="ml-auto px-1" style={muted} onClick={() => { setSeen(today.id); try { localStorage.setItem(SEEN, String(today.id)); } catch { /* private window */ } }}>✕</button></div>
         {arr(today.detail.added).length > 0 && <p><span style={{ color: "var(--green)" }}>Added</span> {arr<string>(today.detail.added).map((s) => <Sym key={s} s={s} className="mr-2" />)}</p>}
         {arr(today.detail.removed).length > 0 && <p><span style={{ color: "var(--red)" }}>Removed</span> {arr<string>(today.detail.removed).map((s) => <Sym key={s} s={s} className="mr-2" />)}</p>}
+        {today.detail.review?.targetId && <div className="pt-1.5 border-t space-y-1" style={{ borderColor: "var(--border)" }} data-testid="today-review"><button className="font-bold hover:underline" onClick={() => onOpen(today.detail.review.targetId)}>{today.detail.review.by}’s version</button> {arr(today.detail.review.changes).map((c: any) => <span key={c.symbol} className="mr-2"><Sym s={c.symbol} /> <span style={{ color: signColor(c.to - c.from) }}>{pct(c.to - c.from, 1, true)}</span></span>)}<p style={{ color: "var(--text-secondary)" }}>{today.detail.review.summary}</p></div>}
         {arr(today.detail.archived).map((a: any) => <p key={a.id} style={muted}>Archived <button className="underline" onClick={() => onOpen(a.id)}>{a.name}</button>: {a.reason}</p>)}
       </div>}
 
@@ -64,7 +65,7 @@ export default function PortfoliosView({ onOpen, onNew, onOptimize, refresh }: {
             <div className="flex items-center gap-3">
               {view === "active" && <input type="checkbox" aria-label={`Compare ${p.name}`} checked={picked.includes(p.id)} disabled={!picked.includes(p.id) && picked.length >= 4} onClick={(e) => e.stopPropagation()} onChange={(e) => setPicked((x) => (e.target.checked ? [...x, p.id] : x.filter((i) => i !== p.id)))} />}
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2 flex-wrap"><button className="text-sm font-bold truncate hover:underline text-left" onClick={(e) => { e.stopPropagation(); onOpen(p.id); }}>{p.name}</button>{p.status === "active" && <Badge tone="green">Mine</Badge>}{p.pinned && <Badge>Pinned</Badge>}</div>
+                <div className="flex items-center gap-2 flex-wrap"><button className="text-sm font-bold truncate hover:underline text-left" onClick={(e) => { e.stopPropagation(); onOpen(p.id); }}>{p.name}</button>{p.status === "active" && <Badge tone="green">Mine</Badge>}{p.reviewer && <Badge tone="accent">{p.reviewer === "claude" ? "Claude" : "Gemini"}</Badge>}{p.pinned && <Badge>Pinned</Badge>}</div>
                 <p className="text-[11px] truncate" style={muted}>{p.strategy}</p>
                 <div className="flex gap-2 flex-wrap text-[11px] mt-1">{arr(p.top).map((t: any) => <span key={t.symbol}><Sym s={t.symbol} /> <span style={muted}>{pct(t.weight, 0)}</span></span>)}{p.holdings > 5 && <span style={muted}>+{p.holdings - 5}</span>}</div>
               </div>

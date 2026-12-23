@@ -58,16 +58,16 @@ Return JSON only:
 }
 
 /** Average the members' suggestions, bound them, and renormalise without breaking the risk cap or stock cap. */
-export function applyAdjustments(weights: Record<string, number>, reviews: Review[], assets: Record<string, Asset>, riskLevel: number): { weights: Record<string, number>; applied: Record<string, number> } {
+export function applyAdjustments(weights: Record<string, number>, reviews: Review[], assets: Record<string, Asset>, riskLevel: number, limits = { up: MAX_ADJ_PER_ASSET, down: MAX_ADJ_PER_ASSET, total: MAX_ADJ_TOTAL }): { weights: Record<string, number>; applied: Record<string, number> } {
   const voters = reviews.filter((r) => !r.error);
   if (!voters.length) return { weights: { ...weights }, applied: {} };
   const delta: Record<string, number> = {};
   for (const r of voters) for (const a of r.adjustments) {
     if (!(a.symbol in weights) || typeof a.delta !== "number" || !Number.isFinite(a.delta)) continue;
-    delta[a.symbol] = (delta[a.symbol] ?? 0) + Math.max(-MAX_ADJ_PER_ASSET, Math.min(MAX_ADJ_PER_ASSET, a.delta)) / voters.length;
+    delta[a.symbol] = (delta[a.symbol] ?? 0) + Math.max(-limits.down, Math.min(limits.up, a.delta)) / voters.length;
   }
   const totalAbs = Object.values(delta).reduce((s, d) => s + Math.abs(d), 0);
-  const scale = totalAbs > MAX_ADJ_TOTAL ? MAX_ADJ_TOTAL / totalAbs : 1;
+  const scale = totalAbs > limits.total ? limits.total / totalAbs : 1;
   const total = Object.values(weights).reduce((a, b) => a + b, 0);
   const out: Record<string, number> = {};
   for (const [s, w] of Object.entries(weights)) {

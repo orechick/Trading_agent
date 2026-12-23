@@ -104,3 +104,40 @@ export async function getFundamentals(symbol: string, kind = "stock"): Promise<F
   await q(`INSERT INTO fundamentals (symbol, data, fetched_at) VALUES ($1,$2,now()) ON CONFLICT (symbol) DO UPDATE SET data = EXCLUDED.data, fetched_at = now()`, [symbol, JSON.stringify(out)]);
   return out;
 }
+
+export interface RecentFiling { form: string; date: string; url: string; about?: string; excerpt?: string }
+/** What the numbered items of an 8-K mean, for the ones that move prices. */
+const ITEMS: Record<string, string> = { "1.01": "material agreement", "1.02": "agreement ended", "1.03": "bankruptcy", "2.01": "acquisition or sale completed", "2.02": "financial results", "2.05": "restructuring costs", "2.06": "impairment", "3.01": "delisting notice", "4.02": "past accounts unreliable", "5.02": "change of directors or officers", "7.01": "investor update", "8.01": "other event" };
+
+async function secText(url: string): Promise<string> {
+  const res = await fetch(url, { headers: { "User-Agent": UA() }, signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error(`SEC EDGAR HTTP ${res.status}`);
+  return res.text();
+}
+export function plainText(html: string): string {
+  return html.replace(/<(script|style|head|ix:header)[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;|&#160;|&#xa0;/gi, " ").replace(/&amp;/gi, "&").replace(/&#8217;|&rsquo;/gi, "'").replace(/&[#a-z0-9]+;/gi, " ").replace(/\s+/g, " ").trim();
+}
+
+/** Reports a company filed in the last few days, read live. A results filing carries the opening of its press release. */
+export async function companyFilings(symbol: string, days = 7): Promise<RecentFiling[]> {
+  const us = symbol.endsWith(".TA") ? DUAL[symbol] : symbol, info = us && (await companyDirectory()).get(us);
+  if (!info) return [];
+  const subs = await sec(`https://data.sec.gov/submissions/CIK${String(info.cik).padStart(10, "0")}.json`), r = subs?.filings?.recent, since = new Date(Date.now() - days * DAY).toISOString().slice(0, 10), out: RecentFiling[] = [];
+  for (let i = 0; r && i < r.form.length && r.filingDate[i] >= since && out.length < 3; i++) {
+    if (!/^(10-K|10-Q|20-F|40-F|8-K|6-K)$/.test(r.form[i])) continue;
+    const items = String(r.items?.[i] ?? "").split(",").filter((x) => ITEMS[x]);
+    if (r.form[i] === "8-K" && !items.length) continue;
+    const base = `https://www.sec.gov/Archives/edgar/data/${info.cik}/${String(r.accessionNumber[i]).replace(/-/g, "")}`;
+    const f: RecentFiling = { form: r.form[i], date: r.filingDate[i], url: `${base}/${r.primaryDocument[i]}`, about: items.map((x) => ITEMS[x]).join(", ") || undefined };
+    if (/^(8-K|6-K)$/.test(f.form)) try {
+      const files = ((await sec(`${base}/index.json`))?.directory?.item ?? []).map((x: any) => String(x.name)) as string[];
+      const release = files.find((x) => /ex(hibit)?[-_.]?99/i.test(x) && /\.html?$/i.test(x));
+      f.excerpt = plainText(await secText(release ? `${base}/${release}` : f.url)).slice(0, 2500);
+      if (release) f.url = `${base}/${release}`;
+    } catch { /* the filing is still listed, without its text */ }
+    out.push(f);
+  }
+  // the stored accounts are older than this report: read them again
+  if (out.some((f) => /^(10-K|10-Q|20-F|40-F)$/.test(f.form))) await q(`DELETE FROM fundamentals WHERE symbol = $1 AND fetched_at < $2::date + 1`, [symbol, out[0].date]);
+  return out;
+}

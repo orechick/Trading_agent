@@ -9,12 +9,25 @@ import { q, q1, getSetting, setSetting } from "../db.js";
 import { addDays, latestUsdPrices, loadMatrix, today, type PriceMatrix } from "../data/prices.js";
 import { FX_SYMBOL } from "../data/universe.js";
 import { callLLM, parseJson } from "./llmRouter.js";
-import { sanitizeSpec } from "./strategies.js";
+import { MAX_STOCK, sanitizeSpec } from "./strategies.js";
+import { DEFAULT_MIX, type RegionMix } from "./regions.js";
 import { fetchAllResearch } from "../services/research.js";
 
-export interface Profile { riskLevel: number; horizonDays: number; capital: { usd: number; ils: number }; backtestYears: number; taxRate: number }
-export const DEFAULT_PROFILE: Profile = { riskLevel: 5, horizonDays: 365, capital: { usd: 4100, ils: 85000 }, backtestYears: 10, taxRate: 0.25 };
+export interface Profile { riskLevel: number; horizonDays: number; capital: { usd: number; ils: number }; backtestYears: number; taxRate: number;
+  /** The strategy is chosen on prices up to the end of this year and checked on everything after it. Null: the first three quarters of the history. */
+  learnUntilYear: number | null;
+  /** How the share part is divided between the US, Israel and the world. Null: the strategy decides. */
+  mix: RegionMix | null;
+  /** Largest share of the portfolio in one stock. */
+  maxStock: number }
+export const DEFAULT_PROFILE: Profile = { riskLevel: 5, horizonDays: 365, capital: { usd: 4100, ils: 85000 }, backtestYears: 10, taxRate: 0.25, learnUntilYear: 2020, mix: DEFAULT_MIX, maxStock: MAX_STOCK };
 export const getProfile = async (): Promise<Profile> => ({ ...DEFAULT_PROFILE, ...(await getSetting<Partial<Profile>>("profile", {})) });
+
+/** The part of a strategy search that comes from the investor's settings, the same for the daily run and the page. */
+export function sweepOptions(p: Profile) {
+  // a chosen cut-off uses all the history there is, so both sides of it are as long as possible
+  return { start: addDays(today(), -Math.round(365.25 * (p.learnUntilYear ? 15 : p.backtestYears))), horizonDays: p.horizonDays, taxRate: p.taxRate, learnUntil: p.learnUntilYear ? `${p.learnUntilYear}-12-31` : null, mix: p.mix, maxStock: p.maxStock };
+}
 
 export async function capitalUsd(p: Profile): Promise<{ usd: number; fx: number | null; note?: string }> {
   const fx = await q1<{ close: number }>(`SELECT close FROM prices WHERE symbol = $1 ORDER BY date DESC LIMIT 1`, [FX_SYMBOL]);

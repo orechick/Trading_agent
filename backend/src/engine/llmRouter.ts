@@ -65,9 +65,12 @@ async function callGemini(prompt: string, system: string | undefined, json: bool
 
 async function callClaude(prompt: string, system: string | undefined, maxTokens: number): Promise<LlmResult> {
   const model = CLAUDE_MODEL();
-  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 90000 });
-  const msg = await client.messages.create({ model, max_tokens: maxTokens, ...(system ? { system } : {}), messages: [{ role: "user", content: prompt }] });
+  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 240000 });
+  // the model thinks before it answers and that counts toward the limit, so leave room for both
+  const msg = await client.messages.create({ model, max_tokens: Math.max(maxTokens + 10000, 16000), ...(system ? { system } : {}), messages: [{ role: "user", content: prompt }] });
   const text = msg.content.map((b: any) => (b.type === "text" ? b.text : "")).join("");
+  const stop = String(msg.stop_reason);
+  if (stop === "refusal" || stop === "max_tokens") throw new Error(`Claude stopped early (${stop})`);
   if (!text) throw new Error("Claude returned no text");
   return { text, provider: "claude", model, tokens: (msg.usage?.input_tokens ?? 0) + (msg.usage?.output_tokens ?? 0) };
 }

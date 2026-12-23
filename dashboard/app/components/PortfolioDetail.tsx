@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, arr, dateStr, dateTime, errMsg, num, pct, usd } from "@/lib/engine";
 import { Badge, Empty, EquityChart, ErrorBox, inputStyle, muted, PALETTE, rowBorder, Section, signColor, Spinner, Stat, Table, Td, Th } from "./ui";
 import { big, Sym } from "./SymbolSheet";
 import { Periods } from "./PortfoliosView";
 import WeightEditor from "./WeightEditor";
+import { ForwardTable } from "./SearchControls";
 
 const TABS = ["Overview", "Analysis", "Accounts", "News"] as const;
 const Bars = ({ rows }: { rows: { name: string; weight: number }[] }) => <div className="space-y-1.5">{rows.slice(0, 9).map((r, i) => <div key={r.name} className="flex items-center gap-2 text-xs"><span className="w-28 truncate" title={r.name}>{r.name}</span><div className="flex-1 h-2 rounded-full" style={{ background: "rgba(255,255,255,0.05)" }}><div className="h-2 rounded-full" style={{ width: `${Math.max(0, (r.weight / Math.max(...rows.map((x) => x.weight), 1e-9)) * 100)}%`, background: PALETTE[i % PALETTE.length] }} /></div><span className="mono w-12 text-right">{pct(r.weight, 0)}</span></div>)}</div>;
@@ -16,10 +17,22 @@ export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; on
   const loadPerf = useCallback((y?: number) => { setPerf((p: any) => (p ? { ...p, years: y ?? p.years, busy: true } : null)); api(`portfolios/${id}/performance${y ? `?years=${y}` : ""}`).then(setPerf).catch((e) => setErr(errMsg(e))); }, [id]);
   const loadAn = useCallback(() => { setAnErr(null); api(`portfolios/${id}/analysis`).then((a) => { setAn(a); setOver((o: any) => o ?? a.overview); }).catch((e) => setAnErr(errMsg(e))); }, [id]);
   useEffect(() => { setT(null); setPerf(null); setAn(null); setOver(null); setErr(null); api(`portfolios/${id}`).then(setT).catch((e) => setErr(errMsg(e))); loadPerf(); loadAn(); }, [id, loadPerf, loadAn]);
+  const [rev, setRev] = useState<{ busy: boolean; note?: string }>({ busy: false }), alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const review = async () => {
+    setErr(null); setRev({ busy: true });
+    try {
+      let { job } = await api(`portfolios/${id}/review`, { method: "POST" });
+      while (job?.state === "running") { await new Promise((r) => setTimeout(r, 2000)); if (!alive.current) return; job = (await api("reviews/status")).job; }
+      if (!job || job.state === "failed") throw new Error(job?.error ?? "The review stopped. Try again.");
+      if (job.result.targetId) return onOpen(job.result.targetId);
+      setRev({ busy: false, note: job.result.view.summary || "Nothing new that justifies a change." });
+    } catch (e) { setErr(errMsg(e)); setRev({ busy: false }); }
+  };
   const act = async (path: string, init?: any, back = false) => { setErr(null); try { await api(path, init); if (back) onBack(); else setT(await api(`portfolios/${id}`)); } catch (e) { setErr(errMsg(e)); } };
   const overview = async (force: boolean) => { setOverBusy(true); try { setOver(await api(`portfolios/${id}/overview`, { body: { force } })); } catch (e) { setErr(errMsg(e)); } setOverBusy(false); };
   if (!t) return <div className="space-y-4"><button onClick={onBack} className="text-xs" style={muted}>← Portfolios</button><ErrorBox error={err} />{!err && <div className="py-16 text-center"><Spinner size={20} /></div>}</div>;
-  const b = perf?.backtest, l = perf?.live, com = t.explain?.committee;
+  const b = perf?.backtest, l = perf?.live, com = t.explain?.committee, an0 = t.explain?.analyst, by = an0?.provider === "claude" ? "Claude" : "Gemini";
   const drift = l?.days ? Math.max(0, ...Object.entries(l.drift ?? {}).map(([s, w]) => Math.abs((w as number) - (t.weights[s] ?? 0)))) : 0;
   return (
     <div className="space-y-4 fade-in" data-testid="portfolio-detail">
@@ -33,6 +46,7 @@ export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; on
         </div>
         <div className="flex gap-2 flex-wrap sm:ml-auto text-xs">
           {t.status !== "active" && <button className="btn-primary text-xs" data-testid="choose" onClick={() => act(`target/${id}/approve`, { method: "POST" })}>Choose this</button>}
+          <button className="btn-outline text-xs" data-testid="review" disabled={rev.busy} onClick={review}>{rev.busy ? <><Spinner /> Reading news and reports</> : "Review today’s news"}</button>
           <button className="btn-outline text-xs" data-testid="edit" onClick={() => setEdit(true)}>Edit</button>
           <button className="btn-outline text-xs" onClick={() => act(`portfolios/${id}`, { method: "PATCH", body: { pinned: !t.pinned } })}>{t.pinned ? "Unpin" : "Pin"}</button>
           {t.archivedAt ? <button className="btn-outline text-xs" onClick={() => act(`portfolios/${id}/restore`, { method: "POST" })}>Restore</button> : <button className="btn-outline text-xs" onClick={() => act(`portfolios/${id}/archive`, { method: "POST" }, true)}>Archive</button>}
@@ -40,6 +54,12 @@ export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; on
         </div>
       </div>
       <ErrorBox error={err} />
+      {rev.note && <div className="card !p-4 text-xs" data-testid="review-note"><b>No change.</b> {rev.note}</div>}
+      {an0 && <Section title={`What ${by} changed`} right={t.parentId && <button className="text-xs underline" style={{ color: "var(--accent-light)" }} onClick={() => onOpen(t.parentId)}>Strategy only</button>}>
+        <div data-testid="analyst"><p className="text-xs leading-relaxed mb-3" style={{ color: "var(--text-secondary)" }}>{an0.summary}</p>
+          <div className="space-y-3">{arr(an0.changes).map((c: any) => <div key={c.symbol} className="text-xs"><Sym s={c.symbol} /> <span className="mono" style={{ color: signColor(c.to - c.from) }}>{pct(c.from)} → {pct(c.to)}</span> {c.reason}{arr(c.evidence).filter((e: any) => /^https?:/.test(e.url ?? "")).map((e: any) => <a key={e.id} href={e.url} target="_blank" rel="noreferrer" className="block underline truncate mt-0.5" style={muted}>{e.date} · {e.text}</a>)}</div>)}</div>
+          <p className="text-[11px] mt-3" style={muted}>Read {an0.read.news} headlines, {an0.read.filings} new filings and the accounts of {an0.read.accounts} companies · {dateTime(an0.ts)}</p></div>
+      </Section>}
       <div className="flex gap-1 border-b" style={{ borderColor: "var(--border)" }} role="tablist">{TABS.map((x) => <button key={x} role="tab" aria-selected={tab === x} onClick={() => setTab(x)} className="px-3 py-2 text-xs font-semibold" style={tab === x ? { borderBottom: "2px solid var(--accent)" } : muted}>{x}</button>)}</div>
 
       {tab === "Overview" && <>
@@ -50,6 +70,7 @@ export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; on
             <p className="text-[11px] mt-2" style={muted}>Today’s weights replayed on the past, so it flatters: they were chosen knowing it. “Since saved” is the honest figure.{b.missing.length > 0 && ` No history for ${b.missing.join(", ")}: ${pct(b.coverage, 0)} of the portfolio is tested.`}</p>
           </div>}
         </Section>
+        {arr(t.explain?.forward).length > 0 && <Section title="The strategy on days it never saw" subtitle={t.explain.selection?.learnUntil ? `Chosen on prices to ${t.explain.selection.learnUntil}` : undefined}><ForwardTable rows={t.explain.forward} /></Section>}
         {drift > 0.05 && <div className="card !p-3 text-xs" style={{ borderColor: "var(--yellow)" }}>A holding has drifted {pct(drift, 0)} from its target. Consider rebalancing.</div>}
         <Section title={`${t.holdings.length} holdings`} right={<span className="text-xs" style={muted}>on {usd(t.capitalUsd)}</span>}>
           <Table><thead><tr style={rowBorder}><Th>Security</Th><Th>Sector</Th><Th right>Weight</Th><Th right>Amount</Th><Th right>Shares</Th></tr></thead><tbody>{t.holdings.map((x: any) => <tr key={x.symbol} style={rowBorder}><td className="px-2 py-2 text-xs"><Sym s={x.symbol} /><span className="block text-[10px] truncate max-w-[180px]" style={muted}>{x.name}</span></td><Td>{x.sector}</Td><Td right mono>{pct(x.weight)}</Td><Td right mono>{usd(x.weight * t.capitalUsd)}</Td><Td right mono>{num(x.shares, 1)}</Td></tr>)}</tbody></Table>
