@@ -43,19 +43,23 @@ async function geminiOnce(model: string, prompt: string, system: string | undefi
   return { text, provider: "gemini", model, tokens: body?.usageMetadata?.totalTokenCount ?? 0 };
 }
 
-/** Gemini's shared endpoint is often overloaded (503) or slow: retry with backoff, then fall back to a lighter model. */
+/** Models that were too slow or overloaded a moment ago, and until when to leave them alone. */
+const resting = new Map<string, number>();
+/** Gemini's shared endpoint is often overloaded or slow. A short retry for errors; a timeout goes straight to the lighter model. */
 async function callGemini(prompt: string, system: string | undefined, json: boolean, maxTokens: number, fast = false): Promise<LlmResult> {
   const models = [...new Set([GEMINI_MODEL(), process.env.GEMINI_FALLBACK_MODEL || "gemini-flash-lite-latest"])];
   let lastErr: unknown;
-  for (const model of models) {
+  const awake = models.filter((x) => (resting.get(x) ?? 0) < Date.now());
+  for (const model of awake.length ? awake : models.slice(-1)) {
     let thinkingOff = fast;
     for (let attempt = 0; attempt < 3; attempt++) {
-      try { return await geminiOnce(model, prompt, system, json, maxTokens, thinkingOff, fast ? 45000 : 120000); }
+      try { return await geminiOnce(model, prompt, system, json, maxTokens, thinkingOff, fast ? 45000 : 75000); }
       catch (e) {
         lastErr = e;
         const msg = String(e);
         if (/HTTP 400/.test(msg) && thinkingOff) { thinkingOff = false; continue; }   // model does not accept a thinking budget
-        if (/HTTP (429|500|502|503|504)|timeout|aborted|fetch failed/i.test(msg)) { await sleep(2000 * (attempt + 1) ** 2); continue; }
+        if (/timeout|aborted/i.test(msg)) { resting.set(model, Date.now() + 10 * 60000); break; }
+        if (/HTTP (429|500|502|503|504)|fetch failed/i.test(msg)) { if (attempt === 2) resting.set(model, Date.now() + 5 * 60000); else await sleep(2000 * (attempt + 1) ** 2); continue; }
         break;
       }
     }
