@@ -12,13 +12,14 @@ export function PageHeader({ title, subtitle, children }: { title: string; subti
   );
 }
 
-export function Stat({ label, value, hint, tone }: { label: string; value: string; hint?: string; tone?: "pos" | "neg" | "warn" }) {
+export function Stat({ label, value, hint, tone, updated }: { label: string; value: string; hint?: string; updated?: string; tone?: "pos" | "neg" | "warn" }) {
   const color = tone === "pos" ? "text-pos" : tone === "neg" ? "text-neg" : tone === "warn" ? "text-warn" : "text-ink";
   return (
     <div className="card">
       <div className="text-xs font-medium text-muted">{label}</div>
       <div className={`mt-1 text-xl font-bold tabular-nums sm:text-2xl ${color}`}>{value}</div>
       {hint ? <div className="mt-1 text-xs text-muted">{hint}</div> : null}
+      {updated ? <div className="mt-1 text-[11px] text-slate-400">עודכן {updated}</div> : null}
     </div>
   );
 }

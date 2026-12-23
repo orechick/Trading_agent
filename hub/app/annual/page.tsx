@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { q } from "@/lib/db";
 import { addMonths, currentMonth, dateLabel, ils, monthLabel, monthRange } from "@/lib/format";
-import { capacity, planItems, projection, scenarios, spreads } from "@/lib/queries";
+import { decision } from "@/lib/goals";
+import { GoalList } from "@/components/Goals";
+import { investmentAccounts, planItems, projection, scenarios, spreads } from "@/lib/queries";
 import { BalanceArea, CashflowBars } from "@/components/Charts";
 import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
@@ -20,13 +22,13 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
   const scenarioId = sp.scenario ? Number(sp.scenario) || null : null;
   const start = `${year}-01`;
 
-  const [rows, ahead, scen, items, spreadList, cap, bigIncomes, projects, large, spikes, clients] = await Promise.all([
+  const [rows, ahead, scen, items, spreadList, plan, bigIncomes, projects, large, spikes, clients, accounts] = await Promise.all([
     projection(start, 12, scenarioId),
     projection(now, 13, scenarioId),
     scenarios(),
     planItems(),
     spreads(),
-    capacity(),
+    decision(),
     // Bonuses, share sales and other large one-off incomes; salary, client fees and moves out of savings are not.
     q<{ transaction_id: string; business_name: string; amount: string; cashflow_month: string; excluded: boolean; income_kind: IncomeKind | null }>(
       `SELECT t.transaction_id, t.business_name, t.amount, t.cashflow_month, t.excluded, t.income_kind FROM cash_tx t
@@ -39,7 +41,9 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
     largeExpenses(),
     seasonalSpikes(6),
     q<{ total: string }>("SELECT coalesce(sum(amount), 0) AS total FROM cash_tx WHERE is_income AND NOT excluded AND income_kind = 'client' AND cashflow_month BETWEEN $1 AND $2 GROUP BY cashflow_month", [addMonths(now, -6), addMonths(now, -1)]),
+    investmentAccounts(),
   ]);
+  const cap = plan.cap;
   const known = new Set(items.map((i) => i.title));
   const suggestions = [
     ...large.filter((l) => !l.planned && l.daysLeft >= -15).map((l) => ({ title: l.name, month: l.dueDate.slice(0, 7) < now ? now : l.dueDate.slice(0, 7), amount: Math.round(l.amount), why: `שולם ב-${dateLabel(l.lastDate)}` })),
@@ -130,6 +134,11 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
           </ul>
         </div>
       ) : null}
+
+      <div id="goals" className="card mt-4 scroll-mt-16">
+        <div className="mb-3 flex items-center justify-between gap-2"><div className="card-title !mb-0">יעדים</div><Link href="/advisor" className="text-xs font-medium text-brand">כמה אפשר להשקיע</Link></div>
+        <GoalList plan={plan} accounts={accounts} editable />
+      </div>
 
       <div className="card mt-4">
         <div className="card-title">מה אם?</div>

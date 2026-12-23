@@ -41,7 +41,8 @@ export interface TradingAllocation {
 export interface TradingOptimization {
   id: string;
   riskLevel: number;
-  horizon: string;
+  active: boolean;
+  strategy: string;
   totalCapital: number;
   consensus: TradingAllocation[];
   allocations: TradingAllocation[];
@@ -85,7 +86,8 @@ export const tradingOptimization = async (): Promise<TradingOptimization | null>
   return {
     id: String(t.id),
     riskLevel: t.riskLevel,
-    horizon: `${t.horizonDays} ימים · ${t.status === "active" ? "פעיל" : "הצעה"} · ${t.explain?.strategy?.name || (t.strategyKey.length > 40 ? t.strategyKey.split("(")[0] : t.strategyKey)}`,
+    active: t.status === "active",
+    strategy: t.explain?.strategy?.name || t.strategyKey.split("(")[0],
     totalCapital: t.capitalUsd,
     consensus: allocations,
     allocations,

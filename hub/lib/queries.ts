@@ -1,5 +1,6 @@
+import { cache } from "react";
 import { getSetting, getSnapshot, q } from "./db";
-import { addMonths, currentMonth, monthRange, monthsDiff } from "./format";
+import { addMonths, currentMonth, dateLabel, monthRange, monthsDiff, stampLabel } from "./format";
 
 /** Money moved into / out of investment and savings products — a transfer, not consumption. */
 export const INVEST_SQL = `(coalesce(t.category,'') = 'השקעה וחיסכון' OR coalesce(t.expense_type,'') = 'השקעה וחיסכון')`;
@@ -66,7 +67,7 @@ export interface Baseline {
 }
 
 /** A typical month: the median of the last (up to) six complete months, so one-off transfers don't skew it. */
-export async function baseline(): Promise<Baseline> {
+export const baseline = cache(async (): Promise<Baseline> => {
   const now = currentMonth();
   const all = await monthSummaries(addMonths(now, -6), addMonths(now, -1));
   const full = all.filter((m) => m.count > 0);
@@ -79,9 +80,9 @@ export async function baseline(): Promise<Baseline> {
     investOut: median(full.map((m) => m.investOut)),
     months: full.map((m) => m.month),
   };
-}
+});
 
-export async function bankBalance(): Promise<{ total: number; updated: string | null; accounts: BankAccount[] }> {
+export const bankBalance = cache(async (): Promise<{ total: number; updated: string | null; accounts: BankAccount[] }> => {
   const snap = await getSnapshot<{ balances: BankAccount[] }>("balances");
   const accounts = snap?.data.balances ?? [];
   return {
@@ -89,7 +90,7 @@ export async function bankBalance(): Promise<{ total: number; updated: string | 
     updated: accounts[0]?.lastUpdated ?? null,
     accounts,
   };
-}
+});
 
 export interface BankAccount {
   source: string;
@@ -320,7 +321,7 @@ export interface NetWorth {
   net: number;
 }
 
-export async function netWorth(): Promise<NetWorth> {
+export const netWorth = cache(async (): Promise<NetWorth> => {
   const [bank, accounts, mortgage, loans, savings, securities] = await Promise.all([
     bankBalance(),
     investmentAccounts(),
@@ -355,7 +356,7 @@ export async function netWorth(): Promise<NetWorth> {
     liabilities,
     net: assets - liabilities,
   };
-}
+});
 
 export interface Capacity {
   asOf: string;
@@ -363,6 +364,10 @@ export interface Capacity {
   monthlySurplus: number;
   currentMonthlyDeposits: number;
   plannedMonthlyDeposits: number;
+  /** Deposits already taken off the surplus: the larger of those set up and those really made. */
+  committedMonthly: number;
+  /** Set aside each month to complete the safety cushion within a year. */
+  cushionMonthly: number;
   emergencyMonths: number;
   emergencyTarget: number;
   liquidNow: number;
@@ -375,7 +380,7 @@ export interface Capacity {
 }
 
 /** How much more can go to investments each month without touching the safety cushion or planned spending. */
-export async function capacity(): Promise<Capacity> {
+export const capacity = cache(async (): Promise<Capacity> => {
   const now = currentMonth();
   const [base, bank, nw, proj, emergencyMonths, deposits] = await Promise.all([
     baseline(),
@@ -393,7 +398,8 @@ export async function capacity(): Promise<Capacity> {
   const reserveMonthly = Math.max(0, plannedNetNext12) / 12;
   // Money already flowing to pension/gemel/investments each month is not free cash, whether or not it was planned.
   const committed = Math.max(deposits, base.investOut, 0);
-  const additionalMonthly = Math.max(0, base.net - committed - reserveMonthly - emergencyGap / 12);
+  const cushionMonthly = emergencyGap / 12;
+  const additionalMonthly = Math.max(0, base.net - committed - reserveMonthly - cushionMonthly);
   const lowest = Math.min(...proj.map((m) => m.balance ?? Infinity));
   const lumpSumAvailable = Math.max(0, (Number.isFinite(lowest) ? lowest : liquidNow) - emergencyTarget);
   return {
@@ -402,6 +408,8 @@ export async function capacity(): Promise<Capacity> {
     monthlySurplus: base.net,
     currentMonthlyDeposits: base.investOut,
     plannedMonthlyDeposits: deposits,
+    committedMonthly: committed,
+    cushionMonthly,
     emergencyMonths,
     emergencyTarget,
     liquidNow,
@@ -412,4 +420,26 @@ export async function capacity(): Promise<Capacity> {
     lumpSumAvailable,
     lowestProjectedBalance: Number.isFinite(lowest) ? lowest : liquidNow,
   };
+});
+
+/** Changes whenever a sync finishes or an account gets a new value, so open pages know to refresh. */
+export async function dataVersion(): Promise<string> {
+  const [r] = await q<{ v: string }>(
+    `SELECT coalesce((SELECT max(id) FROM sync_log WHERE finished_at IS NOT NULL), 0) || '-' ||
+        coalesce((SELECT md5(string_agg(account_id || ':' || as_of || ':' || value_ils, ',' ORDER BY account_id, as_of)) FROM investment_snapshots), '') AS v`,
+  );
+  return r.v;
 }
+
+export interface Stamps { bank: string; month: string; netWorth: string; investments: string }
+
+/** "Updated …" labels for the key figures. A total is only as current as its oldest part, so that part is named. */
+export const stamps = cache(async (): Promise<Stamps> => {
+  const [bank, nw, sync] = await Promise.all([bankBalance(), netWorth(), q<{ at: Date | null }>("SELECT max(finished_at) AS at FROM sync_log WHERE ok")]);
+  const month = stampLabel(sync[0].at);
+  const dated = nw.accounts.filter((a) => a.as_of).sort((a, b) => a.as_of!.localeCompare(b.as_of!));
+  const old = dated.filter((a) => monthsDiff(a.as_of!.slice(0, 7), currentMonth()) >= 2);
+  const behind = old.length ? ` · ${old.length} חשבונות מ-${dateLabel(old[0].as_of)}` : "";
+  const newest = dated.length ? stampLabel(dated[dated.length - 1].as_of) : "אין נתון";
+  return { bank: stampLabel(bank.updated ?? sync[0].at), month, netWorth: month + behind, investments: newest + behind };
+});

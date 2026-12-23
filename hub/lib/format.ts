@@ -59,3 +59,13 @@ export function agoLabel(d: Date | string | null | undefined): string {
   if (h < 24) return `לפני ${h} שעות`;
   return `לפני ${Math.floor(h / 24)} ימים`;
 }
+
+/** "היום 10:32" for a time today, otherwise the date. A plain date (no time) has no hour to show. */
+export function stampLabel(d: Date | string | null | undefined): string {
+  if (!d) return "אף פעם";
+  if (typeof d === "string" && d.length <= 10) return d === today() ? "היום" : dateLabel(d);
+  const at = new Date(d);
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(at);
+  const time = new Intl.DateTimeFormat("he-IL", { timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit" }).format(at);
+  return day === today() ? `היום ${time}` : dateLabel(day);
+}

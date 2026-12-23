@@ -8,7 +8,9 @@ import { Chip, Empty, Money, PageHeader } from "@/components/ui";
 import { Reveal } from "@/components/Reveal";
 import { Submit } from "@/components/Submit";
 import { ActionForm } from "@/components/ActionForm";
-import { deleteDocument, linkDocument, updateDocument, uploadDocuments } from "@/lib/actions";
+import { MatchReview } from "@/components/Matches";
+import { findMatches } from "@/lib/matches";
+import { confirmMatch, deleteDocument, linkDocument, updateDocument, uploadDocuments } from "@/lib/actions";
 
 const TYPES: Record<string, string> = { receipt: "קבלה", invoice: "חשבונית", vehicle: "רכב", contract: "חוזה / פוליסה", other: "אחר" };
 
@@ -72,14 +74,15 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
     editId ? q1<Doc>(`${DOC_SQL} WHERE d.id = $1`, [editId]) : undefined,
   ]);
 
-  const [candidates, suggested, fitting] = await Promise.all([
+  const [candidates, matches, fitting] = await Promise.all([
     edit && !edit.transaction_id ? findCandidates(edit, txSearch) : [],
-    suggestions(docs.filter((d) => !d.transaction_id && d.amount && d.doc_date).map((d) => d.id)),
+    findMatches(),
     tx ? q<{ id: number; vendor: string | null; filename: string; amount: string | null; doc_date: string | null }>(
       `SELECT id, vendor, filename, amount, to_char(doc_date, 'YYYY-MM-DD') AS doc_date FROM documents
        WHERE transaction_id IS NULL AND (amount IS NULL OR abs(amount - $1) <= greatest(2, $1 * 0.03))
        ORDER BY amount IS NULL, abs(coalesce(doc_date, uploaded_at::date) - $2::date) LIMIT 8`, [tx.amount, tx.tx_date]) : [],
   ]);
+  const suggested = new Map(matches.map((m) => [m.docId, m]));
   const href = (patch: Record<string, string | number | null>) => {
     const p = new URLSearchParams();
     for (const [k, v] of Object.entries({ filter, type, q: search, tx: txId, ...patch })) if (v && v !== "all") p.set(k, String(v));
@@ -143,6 +146,8 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
     <>
       <PageHeader title="כספת מסמכים" subtitle={`קבלות, חשבוניות, מסמכי רכב וחוזים · ${((Number(counts?.bytes ?? 0)) / 1_048_576).toFixed(1)}MB בשימוש`} />
 
+      {tx || edit ? null : <MatchReview matches={matches} />}
+
       <div className="card mb-4">
         <div className="card-title">{tx ? `צירוף מסמך לעסקה: ${tx.business_name} · ${ils(tx.amount)} · ${dateLabel(tx.tx_date)}` : "העלאת מסמכים"}</div>
         <ActionForm action={uploadDocuments} className="">
@@ -205,9 +210,9 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
                       <td className="text-end">{d.amount ? <Money value={Number(d.amount)} /> : <span className="text-slate-300">—</span>}</td>
                       <td>{d.transaction_id ? <span className="text-xs">{d.tx_name} · {dateLabel(d.tx_date)}</span> : ["receipt", "invoice"].includes(d.doc_type) ? (
                         suggested.has(d.id) ? (
-                          <form action={linkDocument} className="flex items-center gap-2 text-xs">
-                            <input type="hidden" name="id" value={d.id} /><input type="hidden" name="transaction_id" value={suggested.get(d.id)!.transaction_id} />
-                            <span className="text-muted">{suggested.get(d.id)!.business_name} · {dateLabel(suggested.get(d.id)!.tx_date)}?</span>
+                          <form action={confirmMatch} className="flex items-center gap-2 text-xs">
+                            <input type="hidden" name="id" value={d.id} /><input type="hidden" name="transaction_id" value={suggested.get(d.id)!.txId} />
+                            <span className="text-muted">{suggested.get(d.id)!.txName} · {dateLabel(suggested.get(d.id)!.txDate)}?</span>
                             <Submit className="btn-ghost" pendingText="מקשר…">קשר</Submit>
                           </form>
                         ) : <Chip tone="warn">לא מקושר</Chip>
@@ -254,19 +259,4 @@ async function findCandidates(d: Doc, search: string): Promise<Candidate[]> {
      ORDER BY exact DESC, taken, abs(t.tx_date - coalesce($2::date, t.tx_date)), t.tx_date DESC LIMIT 10`,
     [amount, d.doc_date],
   );
-}
-
-/** For the list: the free charge with the same amount closest to each document's date. */
-async function suggestions(ids: number[]): Promise<Map<number, { transaction_id: string; business_name: string; tx_date: Date }>> {
-  if (!ids.length) return new Map();
-  const rows = await q<{ id: number; transaction_id: string; business_name: string; tx_date: Date }>(
-    `SELECT d.id, c.* FROM documents d JOIN LATERAL (
-       SELECT t.transaction_id, t.business_name, t.tx_date FROM transactions t
-       WHERE abs(t.amount - d.amount) <= greatest(1, d.amount * 0.01) AND t.tx_date BETWEEN d.doc_date - 10 AND d.doc_date + 45
-         AND NOT EXISTS (SELECT 1 FROM documents x WHERE x.transaction_id = t.transaction_id)
-       ORDER BY abs(t.amount - d.amount) > 0.5, abs(t.tx_date - d.doc_date) LIMIT 1) c ON true
-     WHERE d.id = ANY($1::int[])`,
-    [ids],
-  );
-  return new Map(rows.map((r) => [r.id, r]));
 }

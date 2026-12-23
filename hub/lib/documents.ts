@@ -3,7 +3,7 @@ import { q, q1 } from "./db";
 export const DOC_TYPES = ["receipt", "invoice", "vehicle", "contract", "other"];
 
 /** Words that say nothing about who the merchant is. */
-const NOISE = new Set(["בע\"מ", "בעמ", "ltd", "inc", "gmbh", "the", "של", "חשבונית", "קבלה", "מס", "invoice", "receipt"]);
+const NOISE = new Set(["בע\"מ", "בעמ", "ltd", "inc", "gmbh", "the", "של", "חשבונית", "קבלה", "מס", "invoice", "receipt", "pdf", "txt", "ביטוח", "חברת", "חשבון", "שוהם", "ישראל", "מרכז", "סופר"]);
 
 function tokens(s: string | null | undefined): string[] {
   return (s ?? "")
@@ -12,6 +12,12 @@ function tokens(s: string | null | undefined): string[] {
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !NOISE.has(w));
 }
+
+/** True when the merchant's name shares a telling word with one of the hints. */
+export const sharesName = (hints: (string | null | undefined)[], merchant: string) => {
+  const words = new Set(hints.flatMap(tokens));
+  return tokens(merchant).some((w) => words.has(w));
+};
 
 /**
  * Finds the bank/card transaction a receipt belongs to. Amount must match (±1% or ₪1); the charge may land
@@ -22,14 +28,16 @@ export async function matchTransaction(
   amount: number | null,
   date: string | null,
   vendorHints: (string | null | undefined)[] = [],
+  docId: number | null = null,
 ): Promise<string | null> {
   if (!amount || amount <= 0 || !date) return null;
   const rows = await q<{ transaction_id: string; business_name: string; tx_date: Date }>(
     `SELECT t.transaction_id, t.business_name, t.tx_date FROM transactions t
      WHERE abs(t.amount - $1) <= greatest(1, $1 * 0.01) AND t.tx_date BETWEEN $2::date - 10 AND $2::date + 35
        AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.transaction_id = t.transaction_id)
+       AND NOT EXISTS (SELECT 1 FROM link_rejections r WHERE r.document_id = $3 AND r.transaction_id = t.transaction_id)
      ORDER BY abs(t.tx_date - $2::date) LIMIT 10`,
-    [amount, date],
+    [amount, date, docId],
   );
   if (rows.length === 0) return null;
   const hints = new Set(vendorHints.flatMap(tokens));
@@ -52,7 +60,7 @@ export async function linkOpenDocuments(): Promise<number> {
   );
   let linked = 0;
   for (const d of open) {
-    const tx = await matchTransaction(Number(d.amount), d.d, [d.vendor, d.filename]);
+    const tx = await matchTransaction(Number(d.amount), d.d, [d.vendor, d.filename], d.id);
     if (!tx) continue;
     await q("UPDATE documents SET transaction_id = $2 WHERE id = $1 AND transaction_id IS NULL", [d.id, tx]);
     linked++;

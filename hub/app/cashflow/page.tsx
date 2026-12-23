@@ -2,7 +2,7 @@ import Form from "next/form";
 import Link from "next/link";
 import { q } from "@/lib/db";
 import { addMonths, currentMonth, dateLabel, ils, isMonth, monthLabel } from "@/lib/format";
-import { INVEST_SQL, monthSummaries } from "@/lib/queries";
+import { INVEST_SQL, monthSummaries, stamps } from "@/lib/queries";
 import { Donut } from "@/components/Charts";
 import { Bar, Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
 import { AutoSelect } from "@/components/AutoSubmit";
@@ -82,6 +82,7 @@ export default async function CashflowPage({ searchParams }: { searchParams: Pro
   const outOut = sumOf((t) => !t.is_income && t.excluded);
   const oneOff = sumOf((t) => t.is_income && t.excluded && (t.kind === "bonus" || t.kind === "rsu"));
   const addedIn = sumOf((t) => t.is_income && t.own);
+  const at = (await stamps()).month;
   const cur = summary[summary.length - 1];
   const prev = summary.slice(0, -1);
   const avg = (k: "income" | "expense") => prev.reduce((s, m) => s + m[k], 0) / Math.max(1, prev.filter((m) => m.count).length);
@@ -107,7 +108,7 @@ export default async function CashflowPage({ searchParams }: { searchParams: Pro
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="הכנסות" value={ils(cur.income)} hint={`ממוצע 3 חודשים קודמים: ${ils(avg("income"))}`} />
         <Stat label="הוצאות" value={ils(cur.expense)} hint={`קבועות ${ils(cur.fixedExpense)} · משתנות ${ils(cur.variableExpense)}`} />
-        <Stat label="נטו" value={ils(cur.net)} tone={cur.net >= 0 ? "pos" : "neg"} hint={`ממוצע הוצאות קודם: ${ils(avg("expense"))}`} />
+        <Stat label="נטו" value={ils(cur.net)} tone={cur.net >= 0 ? "pos" : "neg"} hint={`ממוצע הוצאות קודם: ${ils(avg("expense"))}`} updated={at} />
         <Stat label="הופקד להשקעות וחיסכון" value={ils(cur.investOut)} hint={cur.investIn ? `נמשך: ${ils(cur.investIn)}` : "לא נספר כהוצאה"} />
       </div>
 

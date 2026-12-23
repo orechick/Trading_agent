@@ -71,7 +71,7 @@ export async function dataSources(): Promise<Source[]> {
   }
   if (nw.mortgage > 0) {
     const home = group(["real_estate"]);
-    add("home", "שווי הדירה", "הזנה ידנית · פעם בשנה", home.length ? oldest(home.map((a) => a.as_of)) : null, 400, 800, "להוסיף חשבון מסוג נדל״ן עם שווי משוער. בלעדיו השווי הנקי סופר רק את המשכנתא");
+    add("home", "שווי הדירה", "הזנה ידנית · פעם בשנה", home.length ? oldest(home.map((a) => a.as_of)) : null, 400, 800, "להזין שווי משוער בדף ההשקעות. בלעדיו השווי הנקי סופר רק את המשכנתא");
   }
   return out;
 }

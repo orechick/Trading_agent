@@ -4,7 +4,8 @@ import { currentMonth, dateLabel, ils, monthLabel } from "@/lib/format";
 import { CashflowBars } from "@/components/Charts";
 import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
-import { addCommonRules, addRule, deleteRule, saveTaxSettings, setBusiness, updateRule } from "@/lib/actions";
+import { addCommonRules, addRule, confirmMatch, deleteRule, saveTaxSettings, setBusiness, updateRule } from "@/lib/actions";
+import { findMatches } from "@/lib/matches";
 import { COMMON, RULE_MATCH } from "@/lib/rules";
 import { TAX_LABEL, businessTransactions, inputVat, recognised, taxKind, taxProjection, taxRates, vatReport } from "@/lib/tax";
 
@@ -30,8 +31,9 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
     ),
     q<{ category: string }>("SELECT DISTINCT category FROM transactions WHERE category IS NOT NULL ORDER BY 1"),
   ]);
-  const [rates, unmatchedDocs, candidates] = await Promise.all([
+  const [rates, matches, unmatchedDocs, candidates] = await Promise.all([
     taxRates(),
+    findMatches(),
     q<{ id: number; filename: string; vendor: string | null; amount: string | null; doc_date: string | null }>(
       `SELECT id, filename, vendor, amount, to_char(doc_date, 'YYYY-MM-DD') AS doc_date FROM documents
        WHERE is_business AND transaction_id IS NULL ORDER BY doc_date DESC NULLS LAST LIMIT 20`,
@@ -46,6 +48,7 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
     ),
   ]);
   const txs = bizTx;
+  const offered = new Map(matches.map((m) => [m.txId, m]));
   const vat = vatReport(year, bizTx, rates.vat);
   const proj = taxProjection(year, bizTx, rates);
 
@@ -251,6 +254,7 @@ export default async function BusinessPage({ searchParams }: { searchParams: Pro
                       <td>
                         {t.doc_id
                           ? <a href={`/api/documents/${t.doc_id}`} target="_blank" className="chip bg-green-50 text-pos">{t.doc_number ? `מס׳ ${t.doc_number}` : "מצורף"}</a>
+                          : offered.has(t.transaction_id) ? <form action={confirmMatch} className="flex items-center gap-1.5"><input type="hidden" name="id" value={offered.get(t.transaction_id)!.docId} /><input type="hidden" name="transaction_id" value={t.transaction_id} /><a href={`/api/documents/${offered.get(t.transaction_id)!.docId}`} target="_blank" className="text-xs text-muted hover:text-brand"><bdi>{offered.get(t.transaction_id)!.vendor}</bdi>?</a><Submit className="btn-ghost" pendingText="…">קשר</Submit></form>
                           : <Link href={`/documents?tx=${t.transaction_id}`} className="chip bg-amber-50 text-warn">צרף חשבונית</Link>}
                       </td>
                       <td className="max-sm:hidden">

@@ -265,6 +265,38 @@ END $$;
 ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS symbol text;
 ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS shares numeric(14,4);
 ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS shares_estimated boolean NOT NULL DEFAULT false;
+
+-- Shares that have not vested yet, per vest date. They are part of the account's share count.
+CREATE TABLE IF NOT EXISTS hub.share_vests (
+  id serial PRIMARY KEY,
+  account_id integer NOT NULL REFERENCES hub.investment_accounts(id) ON DELETE CASCADE,
+  vest_on date NOT NULL,
+  shares numeric(14,4) NOT NULL CHECK (shares > 0),
+  UNIQUE (account_id, vest_on)
+);
+
+-- "Save X by a date". With an account, what is saved so far is that account's value.
+CREATE TABLE IF NOT EXISTS hub.goals (
+  id serial PRIMARY KEY,
+  name text NOT NULL,
+  target numeric(14,2) NOT NULL CHECK (target > 0),
+  saved numeric(14,2) NOT NULL DEFAULT 0,
+  due_month text NOT NULL,
+  account_id integer REFERENCES hub.investment_accounts(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- A suggested charge the user said does not belong to the document.
+CREATE TABLE IF NOT EXISTS hub.link_rejections (
+  document_id integer NOT NULL REFERENCES hub.documents(id) ON DELETE CASCADE,
+  transaction_id text NOT NULL,
+  PRIMARY KEY (document_id, transaction_id)
+);
+
+CREATE TABLE IF NOT EXISTS hub.alert_snoozes (
+  key text PRIMARY KEY,
+  until date NOT NULL
+);
 `;
 
 /**

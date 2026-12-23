@@ -1,14 +1,15 @@
 import { getSetting, getSnapshot, q } from "@/lib/db";
 import { addMonths, currentMonth, dateLabel, ils, monthLabel, monthsDiff, today } from "@/lib/format";
-import { INVEST_SQL, baseline, netWorth, type Loan, type Mortgage } from "@/lib/queries";
+import { INVEST_SQL, baseline, netWorth, stamps, type Loan, type Mortgage } from "@/lib/queries";
 import { tradingConfigured } from "@/lib/backend";
 import { flexConfigured } from "@/lib/investments";
 import { Donut, SimpleBars, ValueLine } from "@/components/Charts";
 import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
+import { HomeCard, RsuCard, type Vest } from "@/components/Holdings";
 import { ActionForm } from "@/components/ActionForm";
 import { AutoSelect } from "@/components/AutoSubmit";
-import { addAccount, addSnapshot, archiveAccount, bulkSnapshots, pullIbkr, setShares, setTxAccount, updateAccount } from "@/lib/actions";
+import { addAccount, addSnapshot, archiveAccount, bulkSnapshots, pullIbkr, setTxAccount, updateAccount } from "@/lib/actions";
 
 const KIND: Record<string, string> = {
   brokerage: "תיק מסחר",
@@ -30,9 +31,10 @@ const MORTGAGE: Record<string, string> = {
   VARIABLE_UNLINKED: "משתנה לא צמודה",
 };
 
-export default async function InvestmentsPage() {
+export default async function InvestmentsPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+  const updating = (await searchParams).update === "1";
   const now = currentMonth();
-  const [nw, history, deposits, flows, transfers, mortgage, loans, usd, base] = await Promise.all([
+  const [nw, history, deposits, flows, transfers, mortgage, loans, usd, base, at, vestRows] = await Promise.all([
     netWorth(),
     q<{ month: string; total: string }>(
       `WITH months AS (SELECT to_char(d, 'YYYY-MM') AS month, (d + interval '1 month - 1 day')::date AS eom
@@ -66,7 +68,10 @@ export default async function InvestmentsPage() {
     getSnapshot<{ loans: Loan[] }>("loans"),
     getSetting<number | null>("usd_ils", null),
     baseline(),
+    stamps(),
+    q<{ id: number; account_id: number; vest_on: string; shares: string }>("SELECT id, account_id, to_char(vest_on, 'YYYY-MM-DD') AS vest_on, shares FROM share_vests WHERE vest_on > current_date ORDER BY vest_on"),
   ]);
+  const vests: Vest[] = vestRows.map((v) => ({ ...v, shares: Number(v.shares) }));
   const depositRatio = base.income > 0 ? (base.investOut / base.income) * 100 : 0;
   const hishtalmut = nw.accounts
     .filter((a) => a.kind === "hishtalmut")
@@ -78,6 +83,8 @@ export default async function InvestmentsPage() {
       return { a, liquidOn, monthsLeft: Math.max(0, monthsDiff(now, liquidOn.slice(0, 7))) };
     });
   const accounts = nw.accounts;
+  const home = accounts.find((a) => a.kind === "real_estate");
+  const rsu = accounts.filter((a) => a.kind === "rsu");
   const flowBy = new Map(flows.map((f) => [f.account_id, Number(f.net)]));
   const byKind = new Map<string, number>();
   for (const a of accounts) byKind.set(KIND[a.kind] ?? a.kind, (byKind.get(KIND[a.kind] ?? a.kind) ?? 0) + a.value_ils);
@@ -91,10 +98,10 @@ export default async function InvestmentsPage() {
     <>
       <PageHeader title="השקעות ושווי נקי" subtitle="כל החשבונות, החיסכון והחובות במקום אחד" />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <Stat label="שווי נקי" value={ils(nw.net)} hint={`נכסים ${ils(nw.assets)}`} />
-        <Stat label="השקעות, חיסכון ונכסים" value={ils(nw.investments)} hint={`כולל נדל״ן אם הוזן · נזיל: ${ils(nw.liquidInvestments)}`} />
+        <Stat label="שווי נקי" value={ils(nw.net)} hint={`נכסים ${ils(nw.assets)}`} updated={at.netWorth} />
+        <Stat label="השקעות, חיסכון ונכסים" value={ils(nw.investments)} hint={`כולל נדל״ן אם הוזן · נזיל: ${ils(nw.liquidInvestments)}`} updated={at.investments} />
         <Stat label="יחס הפקדות להכנסה" value={`${depositRatio.toFixed(1)}%`} hint={`${ils(base.investOut)} בחודש טיפוסי מתוך ${ils(base.income)}`} tone={depositRatio >= 10 ? "pos" : depositRatio < 5 ? "warn" : undefined} />
-        <Stat label="עו״ש וחיסכון בבנק" value={ils(nw.bank + nw.bankSavings + nw.bankSecurities)} />
+        <Stat label="עו״ש וחיסכון בבנק" value={ils(nw.bank + nw.bankSavings + nw.bankSecurities)} updated={at.bank} />
         <Stat label="התחייבויות" value={ils(nw.liabilities)} tone="neg" hint={`משכנתא ${ils(nw.mortgage)}${nw.loans ? ` · הלוואות ${ils(nw.loans)}` : ""}`} />
       </div>
 
@@ -130,16 +137,6 @@ export default async function InvestmentsPage() {
                           {a.kind === "hishtalmut" || a.kind === "gemel" || a.kind === "gemel_invest" ? <input name="opened_on" type="date" defaultValue={a.opened_on ?? ""} title="תאריך פתיחה" className="input !w-32 !px-2 !py-1 text-xs" /> : null}
                           <button className="btn-ghost">שמור</button>
                         </form>
-                        {a.kind === "rsu" && a.currency === "USD" ? (
-                          <ActionForm action={setShares}>
-                            <div className="flex items-center gap-1">
-                              <input type="hidden" name="id" value={a.id} />
-                              <input name="symbol" defaultValue={a.symbol ?? ""} placeholder="סימול" aria-label="סימול המניה" className="input !w-20 !px-2 !py-1 text-xs" required />
-                              <input name="shares" type="number" min="0" step="any" defaultValue={a.shares && !a.shares_estimated ? a.shares : ""} placeholder="מס׳ מניות" aria-label="מספר מניות" className="input !w-24 !px-2 !py-1 text-xs" required />
-                              <Submit className="btn-ghost" pendingText="שומר…">שמור מניות</Submit>
-                            </div>
-                          </ActionForm>
-                        ) : null}
                         <form action={addSnapshot} className="flex items-center gap-1">
                           <input type="hidden" name="account_id" value={a.id} />
                           <input name="value" type="number" min="0" step="any" placeholder={a.currency} className="input !w-24 !px-2 !py-1 text-xs" required />
@@ -182,9 +179,11 @@ export default async function InvestmentsPage() {
         </p>
       </div>
 
-      {accounts.some((a) => a.kind === "rsu") ? <p className="mt-2 text-xs text-muted">שווי ה-RSU הוא לפני מס. במכירה ינוכה מס, ולכן הסכום שיגיע לבנק נמוך יותר.</p> : null}
+      {nw.mortgage > 0 || home ? <div className="mt-4"><HomeCard home={home} mortgage={nw.mortgage} /></div> : null}
+      {rsu.length ? <div className="mt-4"><RsuCard accounts={rsu} vests={vests} /></div> : null}
 
-      <Fold title="עדכון כל החשבונות מדוח אחד" className="mt-4">
+      <div id="bulk" className="scroll-mt-16" />
+      <Fold title="עדכון כל החשבונות מדוח אחד" className="mt-4" open={updating}>
         <p className="mb-3 text-xs text-muted">קיבלתם דוח מסלקה או צילום מהאזור האישי בקבוצת קלי? הזינו תאריך ואת הסכומים שהשתנו, ושמרו פעם אחת. שדה ריק לא משתנה.</p>
         <ActionForm action={bulkSnapshots}>
           <div className="mb-3 w-44"><label className="label" htmlFor="bulk-date">תאריך הדוח</label><input id="bulk-date" name="as_of" type="date" max={today()} defaultValue={today()} className="input" required /></div>

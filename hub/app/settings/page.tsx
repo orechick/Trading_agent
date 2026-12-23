@@ -3,6 +3,8 @@ import { agoLabel, dateLabel } from "@/lib/format";
 import { riseupConfigured, syncRunning } from "@/lib/sync";
 import { dataSources, type Level } from "@/lib/freshness";
 import { flexConfigured } from "@/lib/investments";
+import { sourceAction } from "@/lib/alerts";
+import { AlertButton } from "@/components/Alerts";
 import { ActionForm } from "@/components/ActionForm";
 import { SyncWatcher } from "@/components/SyncWatcher";
 import { ocrConfigured } from "@/lib/ocr";
@@ -44,16 +46,14 @@ export default async function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="הגדרות" subtitle={`${c.tx} עסקאות (${c.first ?? "—"} עד ${c.last ?? "—"}) · ${c.docs} מסמכים`}>
-        <form action={logout}><button className="btn-ghost">התנתק</button></form>
-      </PageHeader>
+      <PageHeader title="הגדרות" subtitle={`${c.tx} עסקאות (${c.first ?? "—"} עד ${c.last ?? "—"}) · ${c.docs} מסמכים`} />
       <div className="card mb-4" id="freshness">
         <div className="card-title">עדכניות הנתונים</div>
         <ul className="divide-y divide-line text-sm">
           {sources.map((s) => (
             <li key={s.key} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
               <div className="min-w-0"><div className="font-medium">{s.name}</div><div className="text-xs text-muted">{s.how}</div>{s.action ? <div className="mt-0.5 text-xs text-warn">{s.action}</div> : null}</div>
-              <div className="flex items-center gap-2"><span className="num text-xs text-muted">{s.asOf ? dateLabel(s.asOf) : "אין נתון"}</span><Chip tone={LEVEL[s.level][1]}>{LEVEL[s.level][0]}</Chip></div>
+              <div className="flex items-center gap-2">{(() => { const a = sourceAction(s); return a && !(a.kind === "link" && a.href.startsWith("/settings")) ? <AlertButton action={a} /> : null; })()}<span className="num text-xs text-muted">{s.asOf ? dateLabel(s.asOf) : "אין נתון"}</span><Chip tone={LEVEL[s.level][1]}>{LEVEL[s.level][0]}</Chip></div>
             </li>
           ))}
         </ul>
@@ -108,6 +108,7 @@ export default async function SettingsPage() {
           </div>
         </div>
       </div>
+      <form action={logout} className="mt-10 border-t border-line pt-4 text-center"><button className="btn-ghost">התנתקות מהמערכת</button></form>
     </>
   );
 }

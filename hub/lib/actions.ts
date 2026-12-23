@@ -8,10 +8,11 @@ import { after } from "next/server";
 import { q, q1, setSetting } from "./db";
 import { SESSION_COOKIE, safeEqual, sessionToken } from "./auth";
 import { applyBusinessRules, syncRiseup, syncRunning } from "./sync";
-import { isMonth, today } from "./format";
+import { currentMonth, isMonth, today } from "./format";
 import { INCOME_KINDS } from "./income";
 import { COMMON } from "./rules";
 import { extractDocument } from "./ocr";
+import { findMatches } from "./matches";
 import { ibkrAccount, sharePrice } from "./backend";
 import { KINDS, LIQUID_KINDS, flexConfigured, isSymbol, syncFlex, writeSnapshot } from "./investments";
 
@@ -434,6 +435,72 @@ export async function setShares(_prev: string | null, f: FormData): Promise<stri
   return `נשמר: ${shares.toLocaleString()} × $${quote.price.toFixed(2)}`;
 }
 
+/** The home's estimated value: one real-estate account, created the first time. */
+export async function setHomeValue(_prev: string | null, f: FormData): Promise<string | null> {
+  await guard();
+  const value = numOf(f, "value");
+  if (!(value >= 50_000 && value < 1e9)) return "יש להזין שווי בשקלים, למשל 3,200,000";
+  const row =
+    (await q1<{ id: number; currency: string }>("SELECT id, currency FROM investment_accounts WHERE active AND kind = 'real_estate' ORDER BY id LIMIT 1")) ??
+    (await q1<{ id: number; currency: string }>("INSERT INTO investment_accounts (name, kind, currency, liquid) VALUES ('הדירה', 'real_estate', 'ILS', false) RETURNING id, currency"));
+  const error = await writeSnapshot(row!.id, value, row!.currency, today(), "manual");
+  if (error) return error;
+  done();
+  return "נשמר";
+}
+
+/** Adds vest dates: one, or a series of equal parts every few months. A date entered again replaces its amount. */
+export async function addVests(_prev: string | null, f: FormData): Promise<string | null> {
+  await guard();
+  const id = intOrNull(f, "account_id");
+  const first = str(f, "vest_on");
+  const shares = numOf(f, "shares");
+  const times = str(f, "times") === "" ? 1 : intOrNull(f, "times");
+  const every = str(f, "every") === "" ? 3 : intOrNull(f, "every");
+  if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(first) || Number.isNaN(Date.parse(first))) return "חסר תאריך הבשלה";
+  if (!(shares > 0 && shares < 1e7)) return "חסר מספר מניות";
+  if (!times || times < 1 || times > 40 || !every || every < 1 || every > 24) return "מספר ההבשלות או המרווח לא תקין";
+  const rows = await q(
+    `INSERT INTO share_vests (account_id, vest_on, shares)
+     SELECT a.id, ($2::date + make_interval(months => n * $5))::date, $3 FROM investment_accounts a, generate_series(0, $4::int - 1) n
+     WHERE a.id = $1 AND a.kind = 'rsu'
+     ON CONFLICT (account_id, vest_on) DO UPDATE SET shares = EXCLUDED.shares RETURNING id`,
+    [id, first, shares, times, every],
+  );
+  done();
+  return rows.length ? `נשמרו ${rows.length} הבשלות` : "החשבון לא נמצא";
+}
+
+export async function deleteVest(f: FormData) {
+  await guard();
+  await q("DELETE FROM share_vests WHERE id = $1", [intOrNull(f, "id")]);
+  done();
+}
+
+// ---------- goals ----------
+export async function saveGoal(_prev: string | null, f: FormData): Promise<string | null> {
+  await guard();
+  const id = intOrNull(f, "id");
+  const name = str(f, "name").slice(0, 80);
+  const target = numOf(f, "target");
+  const saved = str(f, "saved") === "" ? 0 : numOf(f, "saved");
+  const due = str(f, "due_month");
+  const account = intOrNull(f, "account_id");
+  if (!name) return "חסר שם ליעד";
+  if (!(target > 0 && target < 1e9) || !(saved >= 0 && saved < 1e9)) return "הסכום לא תקין";
+  if (!isMonth(due) || due <= currentMonth()) return "חודש היעד צריך להיות בעתיד";
+  if (id) await q("UPDATE goals SET name = $2, target = $3, saved = $4, due_month = $5, account_id = $6 WHERE id = $1", [id, name, target, saved, due, account]);
+  else await q("INSERT INTO goals (name, target, saved, due_month, account_id) VALUES ($1,$2,$3,$4,$5)", [name, target, saved, due, account]);
+  done();
+  return "היעד נשמר";
+}
+
+export async function deleteGoal(f: FormData) {
+  await guard();
+  await q("DELETE FROM goals WHERE id = $1", [intOrNull(f, "id")]);
+  done();
+}
+
 export async function archiveAccount(f: FormData) {
   await guard();
   const id = intOrNull(f, "id");
@@ -547,6 +614,64 @@ export async function linkDocument(f: FormData) {
       [id, tx],
     );
   }
+  done();
+}
+
+/** Accepts a suggested charge. A receipt that came without an amount takes it from the charge. */
+export async function confirmMatch(f: FormData) {
+  await guard();
+  const id = intOrNull(f, "id");
+  const tx = str(f, "transaction_id");
+  if (!id || !tx) return;
+  await acceptMatches([{ id, tx }]);
+  done();
+}
+
+async function acceptMatches(pairs: { id: number; tx: string }[]) {
+  for (const { id, tx } of pairs) {
+    await q(
+      `UPDATE documents d SET transaction_id = t.transaction_id, link_locked = false,
+          amount = CASE WHEN d.amount IS NULL AND NOT t.is_installment THEN t.amount ELSE d.amount END,
+          is_business = d.is_business OR EXISTS (SELECT 1 FROM tx_meta m WHERE m.transaction_id = t.transaction_id AND m.is_business)
+       FROM transactions t WHERE d.id = $1 AND t.transaction_id = $2 AND d.transaction_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM documents x WHERE x.transaction_id = t.transaction_id)`,
+      [id, tx],
+    );
+  }
+}
+
+/** Confirms every strong suggestion that was on the screen; one that changed meanwhile is left for the user. */
+export async function confirmStrongMatches(f: FormData) {
+  await guard();
+  const shown = new Set(f.getAll("pair").map(String));
+  const strong = (await findMatches()).filter((m) => m.strong && shown.has(`${m.docId}:${m.txId}`));
+  await acceptMatches(strong.map((m) => ({ id: m.docId, tx: m.txId })));
+  done();
+}
+
+/** Remembers that a suggestion was wrong; the next best charge is offered instead. */
+export async function rejectMatch(f: FormData) {
+  await guard();
+  const id = intOrNull(f, "id");
+  const tx = str(f, "transaction_id");
+  if (!id || !tx) return;
+  await q("INSERT INTO link_rejections (document_id, transaction_id) SELECT id, $2 FROM documents WHERE id = $1 ON CONFLICT DO NOTHING", [id, tx]);
+  done();
+}
+
+/** Marks a policy or licence as renewed: valid for another year, counted from its date or from today if that passed long ago. */
+export async function renewDocument(f: FormData) {
+  await guard();
+  await q("UPDATE documents SET expires_on = (CASE WHEN expires_on < current_date - 60 THEN current_date ELSE expires_on END + interval '1 year')::date WHERE id = $1 AND expires_on IS NOT NULL", [intOrNull(f, "id")]);
+  done();
+}
+
+export async function snoozeAlert(f: FormData) {
+  await guard();
+  const key = str(f, "key").slice(0, 300);
+  if (!key) return;
+  await q("DELETE FROM alert_snoozes WHERE until <= current_date");
+  await q("INSERT INTO alert_snoozes (key, until) VALUES ($1, current_date + 30) ON CONFLICT (key) DO UPDATE SET until = EXCLUDED.until", [key]);
   done();
 }
 

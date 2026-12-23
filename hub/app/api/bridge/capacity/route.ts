@@ -1,10 +1,12 @@
-import { capacity, netWorth } from "@/lib/queries";
+import { decision } from "@/lib/goals";
+import { netWorth } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
 /** Machine-readable household picture for the Trading Agent: how much can be invested, and what is already held. */
 export async function GET() {
-  const [cap, nw] = await Promise.all([capacity(), netWorth()]);
+  const [plan, nw] = await Promise.all([decision(), netWorth()]);
+  const cap = plan.cap;
   return Response.json({
     asOf: cap.asOf,
     currency: "ILS",
@@ -12,9 +14,10 @@ export async function GET() {
       typicalIncome: Math.round(cap.baseline.income),
       typicalExpense: Math.round(cap.baseline.expense),
       surplus: Math.round(cap.monthlySurplus),
-      alreadyCommittedToInvestments: Math.round(Math.max(cap.plannedMonthlyDeposits, cap.baseline.investOut)),
+      alreadyCommittedToInvestments: Math.round(cap.committedMonthly),
       reserveForPlannedExpenses: Math.round(cap.reserveMonthly),
-      additionalInvestable: Math.round(cap.additionalMonthly),
+      reserveForGoals: Math.round(plan.goals.reduce((s, g) => s + g.funded, 0)),
+      additionalInvestable: Math.round(plan.toInvest),
     },
     lumpSumInvestable: Math.round(cap.lumpSumAvailable),
     emergencyFund: { months: cap.emergencyMonths, target: Math.round(cap.emergencyTarget), liquidNow: Math.round(cap.liquidNow), gap: Math.round(cap.emergencyGap) },

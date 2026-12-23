@@ -15,7 +15,7 @@ const ICONS = {
 interface Section { label: string; icon: keyof typeof ICONS; pages: [href: string, label: string][] }
 
 const SECTIONS: Section[] = [
-  { label: "סקירה", icon: "home", pages: [["/", "סקירה"]] },
+  { label: "סקירה", icon: "home", pages: [["/", "סקירה"], ["/alerts", "דורש טיפול"]] },
   { label: "תזרים", icon: "cash", pages: [["/cashflow", "חודשי"], ["/budgets", "תקציב"], ["/savings", "חיסכון"]] },
   { label: "תכנון", icon: "plan", pages: [["/annual", "שנתי"], ["/projects", "פרויקטים"]] },
   { label: "השקעות", icon: "invest", pages: [["/investments", "נכסים"], ["/advisor", "יועץ"]] },
