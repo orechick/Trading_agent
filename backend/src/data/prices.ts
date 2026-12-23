@@ -10,10 +10,18 @@ export const today = () => iso(new Date());
 export const addDays = (date: string, n: number) => iso(new Date(new Date(date + "T00:00:00Z").getTime() + n * DAY));
 
 /** Most recent weekday strictly before today (UTC) — the latest session we can expect a daily close for. */
+const CLOSED_UTC = 22;
 export function lastExpectedSession(now = new Date()): string {
-  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - DAY);
+  // both markets have closed by 22:00 UTC, so from then on the day itself counts
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - (now.getUTCHours() >= CLOSED_UTC ? 0 : DAY));
   while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setTime(d.getTime() - DAY);
   return iso(d);
+}
+
+/** A symbol fetched after this moment has nothing newer to offer: 8 hours ago, or the last close if that is later. */
+export function freshSince(now = new Date()): Date {
+  const close = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), CLOSED_UTC);
+  return new Date(Math.max(now.getTime() - 8 * 3600_000, close <= now.getTime() ? close : close - DAY));
 }
 
 async function logFetch(symbol: string, provider: string, ok: boolean, rows: number, error?: string) {
@@ -88,9 +96,9 @@ export async function refreshQueue(): Promise<string[]> {
     listAssets(false),
     q<{ symbol: string; last: string }>(`SELECT symbol, max(date) AS last FROM prices GROUP BY symbol`),
     q<{ symbol: string; ok_recent: boolean; tried_recent: boolean; fails: number }>(
-      `SELECT symbol, bool_or(ok AND ts > now() - interval '8 hours') AS ok_recent, bool_or(ts > now() - interval '6 hours') AS tried_recent,
+      `SELECT symbol, bool_or(ok AND ts > $1) AS ok_recent, bool_or(ts > greatest($1, now() - interval '6 hours')) AS tried_recent,
               (count(DISTINCT ts::date) FILTER (WHERE NOT ok) * (CASE WHEN bool_or(ok) THEN 0 ELSE 1 END))::int AS fails
-       FROM price_fetch_log WHERE ts > now() - interval '5 days' GROUP BY symbol`),
+       FROM price_fetch_log WHERE ts > now() - interval '5 days' GROUP BY symbol`, [freshSince()]),
     q<{ symbol: string }>(`SELECT DISTINCT jsonb_object_keys(weights) AS symbol FROM portfolio_targets WHERE archived_at IS NULL AND deleted_at IS NULL
                            UNION SELECT symbol FROM paper_positions`),
     q<{ symbol: string }>(`SELECT jsonb_object_keys(weights) AS symbol FROM candidate_mixes WHERE deleted_at IS NULL UNION SELECT symbol FROM analyst_picks WHERE deleted_at IS NULL`),
