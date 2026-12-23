@@ -1,5 +1,6 @@
 import { getSetting, q, q1, setSetting } from "./db";
-import { usdIls } from "./backend";
+import { sharePrice, usdIls } from "./backend";
+import { today } from "./format";
 
 /** The Bank of Israel's representative dollar rate. */
 async function boiRate(): Promise<number | null> {
@@ -129,4 +130,45 @@ export async function syncFlex(): Promise<string> {
     saved.push(`${Math.round(v.value).toLocaleString()} ${v.currency} (${v.asOf})`);
   }
   return `עודכן מ-IBKR: ${saved.join(", ")}`;
+}
+
+export const isSymbol = (s: string) => /^[A-Z][A-Z.]{0,9}$/.test(s);
+/** A move this large in one refresh is a share split or a bad price, not a market day. */
+const plausible = (before: number, after: number) => before <= 0 || (after / before > 0.6 && after / before < 1.67);
+
+/**
+ * Values accounts held as shares at the live price. An RSU account that has a dollar value but no share count yet gets
+ * an estimate (value ÷ price), marked as such until the user enters the real number.
+ */
+export async function syncShares(): Promise<string[]> {
+  const problems: string[] = [];
+  const rows = await q<{ id: number; name: string; symbol: string | null; shares: string | null; value: string | null }>(
+    `SELECT a.id, a.name, a.symbol, a.shares, s.value FROM investment_accounts a
+     LEFT JOIN LATERAL (SELECT value FROM investment_snapshots WHERE account_id = a.id ORDER BY as_of DESC LIMIT 1) s ON true
+     WHERE a.active AND a.currency = 'USD' AND (a.shares IS NOT NULL OR a.kind = 'rsu')`,
+  );
+  for (const a of rows) {
+    const symbol = a.symbol ?? /\b(ISRG|AMAT)\b/.exec(a.name)?.[1];
+    if (!symbol) continue;
+    const quote = await sharePrice(symbol);
+    if (!quote) {
+      problems.push(`${symbol}: אין מחיר`);
+      continue;
+    }
+    const last = Number(a.value ?? 0);
+    if (a.shares === null) {
+      if (last <= 0) continue;
+      await q("UPDATE investment_accounts SET symbol = $2, shares = $3, shares_estimated = true WHERE id = $1 AND shares IS NULL", [a.id, symbol, (last / quote.price).toFixed(4)]);
+      continue;
+    }
+    const value = Number(a.shares) * quote.price;
+    if (!plausible(last, value)) {
+      problems.push(`${symbol}: שינוי חריג במחיר, השווי לא עודכן`);
+      continue;
+    }
+    // Dated by the price; an old stored price must not look like today's value.
+    const error = await writeSnapshot(a.id, value, "USD", quote.asOf > today() ? today() : quote.asOf, "market");
+    if (error) problems.push(`${symbol}: ${error}`);
+  }
+  return problems;
 }

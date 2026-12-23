@@ -1,6 +1,7 @@
 import { getSetting, q } from "@/lib/db";
-import { agoLabel } from "@/lib/format";
+import { agoLabel, dateLabel } from "@/lib/format";
 import { riseupConfigured, syncRunning } from "@/lib/sync";
+import { dataSources, type Level } from "@/lib/freshness";
 import { flexConfigured } from "@/lib/investments";
 import { ActionForm } from "@/components/ActionForm";
 import { SyncWatcher } from "@/components/SyncWatcher";
@@ -10,8 +11,16 @@ import { Chip, PageHeader } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { logout, pullFlex, saveSettings, syncNow } from "@/lib/actions";
 
+const LEVEL: Record<Level, [string, "pos" | "warn" | "neg"]> = {
+  ok: ["מעודכן", "pos"],
+  late: ["מאחר", "warn"],
+  stale: ["ישן", "neg"],
+  missing: ["חסר", "neg"],
+};
+
 export default async function SettingsPage() {
-  const [logs, counts, emergency, usd, trading, syncing, ibkr, storage] = await Promise.all([
+  const [sources, logs, counts, emergency, usd, trading, syncing, ibkr, storage] = await Promise.all([
+    dataSources(),
     q<{ id: number; started_at: Date; finished_at: Date | null; ok: boolean | null; tx_count: number | null; message: string | null }>("SELECT * FROM sync_log ORDER BY id DESC LIMIT 8"),
     q<{ tx: string; first: string | null; last: string | null; docs: string }>("SELECT (SELECT count(*) FROM transactions) AS tx, (SELECT min(cashflow_month) FROM transactions) AS first, (SELECT max(cashflow_month) FROM transactions) AS last, (SELECT count(*) FROM documents) AS docs"),
     getSetting<number>("emergency_months", 4),
@@ -38,6 +47,17 @@ export default async function SettingsPage() {
       <PageHeader title="הגדרות" subtitle={`${c.tx} עסקאות (${c.first ?? "—"} עד ${c.last ?? "—"}) · ${c.docs} מסמכים`}>
         <form action={logout}><button className="btn-ghost">התנתק</button></form>
       </PageHeader>
+      <div className="card mb-4" id="freshness">
+        <div className="card-title">עדכניות הנתונים</div>
+        <ul className="divide-y divide-line text-sm">
+          {sources.map((s) => (
+            <li key={s.key} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
+              <div className="min-w-0"><div className="font-medium">{s.name}</div><div className="text-xs text-muted">{s.how}</div>{s.action ? <div className="mt-0.5 text-xs text-warn">{s.action}</div> : null}</div>
+              <div className="flex items-center gap-2"><span className="num text-xs text-muted">{s.asOf ? dateLabel(s.asOf) : "אין נתון"}</span><Chip tone={LEVEL[s.level][1]}>{LEVEL[s.level][0]}</Chip></div>
+            </li>
+          ))}
+        </ul>
+      </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="card">
           <div className="card-title">חיבורים</div>

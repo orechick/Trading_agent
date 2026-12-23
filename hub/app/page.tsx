@@ -4,6 +4,7 @@ import { q } from "@/lib/db";
 import { addMonths, agoLabel, currentMonth, dateLabel, ils, monthLabel } from "@/lib/format";
 import { capacity, monthSummaries, netWorth, projection } from "@/lib/queries";
 import { budgetRows, largeExpenses, seasonalSpikes } from "@/lib/insights";
+import { dataSources } from "@/lib/freshness";
 import { taxKind } from "@/lib/tax";
 import { lastSync, riseupConfigured, syncIfStale, syncRunning } from "@/lib/sync";
 import { CashflowBars } from "@/components/Charts";
@@ -117,7 +118,7 @@ export default async function Overview() {
 }
 
 async function loadAlerts(now: string) {
-  const [biz, docs, expiring, budgets, large, spikes] = await Promise.all([
+  const [biz, docs, expiring, budgets, large, spikes, sources] = await Promise.all([
     q<{ business_name: string }>(
       `SELECT t.business_name FROM transactions t JOIN tx_meta m USING (transaction_id)
        WHERE m.is_business AND NOT t.is_excluded AND t.cashflow_month >= $1
@@ -131,8 +132,11 @@ async function loadAlerts(now: string) {
     budgetRows(now),
     largeExpenses(),
     seasonalSpikes(1),
+    dataSources(),
   ]);
   const out: { text: string; href: string; badge: string; tone: "warn" | "neg" | "muted" }[] = [];
+  const behind = sources.filter((s) => s.level === "stale" || s.level === "missing");
+  if (behind.length) out.push({ text: `נתונים לא עדכניים: ${behind.map((s) => s.name).join(", ")}`, href: "/settings#freshness", badge: String(behind.length), tone: "warn" });
   const over = budgets.filter((b) => b.status === "over");
   const pace = budgets.filter((b) => b.status === "pace");
   if (over.length) out.push({ text: `חריגה מתקציב: ${over.slice(0, 3).map((b) => b.category).join(", ")}`, href: "/budgets", badge: String(over.length), tone: "neg" });

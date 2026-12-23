@@ -3,7 +3,7 @@ import { addMonths, currentMonth } from "./format";
 import { applyIncomeRule, applyIncomeKinds } from "./income";
 import { linkOpenDocuments } from "./documents";
 import { RULE_MATCH } from "./rules";
-import { flexConfigured, syncFlex } from "./investments";
+import { flexConfigured, syncFlex, syncShares } from "./investments";
 
 const API = "https://input.riseup.co.il/api/external";
 
@@ -214,6 +214,8 @@ export async function syncRunning(): Promise<boolean> {
 /** The daily job: RiseUp, then IBKR when it is connected. IBKR's result is kept for the settings page. */
 export async function dailySync(): Promise<void> {
   await syncIfStale(6);
+  const problems = await syncShares().catch((e) => [(e as Error).message]);
+  if (problems.length) console.error("[hub] share prices:", problems.join("; "));
   if (!flexConfigured()) return;
   try {
     await setSetting("ibkr_status", { ok: true, message: await syncFlex(), at: new Date().toISOString() });

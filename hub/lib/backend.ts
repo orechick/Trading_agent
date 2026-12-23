@@ -114,3 +114,10 @@ export async function usdIls(): Promise<number | null> {
   if (!quote || quote.source === "fallback") return null;
   return quote.price > 1 && quote.price < 10 ? quote.price : null;
 }
+
+/** Latest share price in dollars from the Trading Agent, with the day it is from. */
+export async function sharePrice(symbol: string): Promise<{ price: number; asOf: string } | null> {
+  const r = await get<{ price?: number; asOf?: string }>(`/api/quote/${encodeURIComponent(symbol)}`);
+  const day = String(r?.asOf ?? "").slice(0, 10);
+  return r?.price && r.price > 0 && /^\d{4}-\d{2}-\d{2}$/.test(day) ? { price: r.price, asOf: day } : null;
+}

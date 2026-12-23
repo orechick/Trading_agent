@@ -8,7 +8,7 @@ import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { ActionForm } from "@/components/ActionForm";
 import { AutoSelect } from "@/components/AutoSubmit";
-import { addAccount, addSnapshot, archiveAccount, bulkSnapshots, pullIbkr, setTxAccount, updateAccount } from "@/lib/actions";
+import { addAccount, addSnapshot, archiveAccount, bulkSnapshots, pullIbkr, setShares, setTxAccount, updateAccount } from "@/lib/actions";
 
 const KIND: Record<string, string> = {
   brokerage: "תיק מסחר",
@@ -115,8 +115,8 @@ export default async function InvestmentsPage() {
                     <tr key={a.id}>
                       <td><div className="font-medium">{a.name}</div><div className="text-xs text-muted">{[a.provider, a.owner].filter(Boolean).join(" · ")}</div></td>
                       <td><Chip tone={a.liquid ? "brand" : "muted"}>{KIND[a.kind] ?? a.kind}</Chip></td>
-                      <td className="text-end"><Money value={a.value_ils} className="font-semibold" />{a.currency !== "ILS" ? <div className="num text-xs text-muted">{a.currency} {Math.round(a.value).toLocaleString()}</div> : null}</td>
-                      <td className="text-xs">{a.as_of ? <span className={stale ? "text-warn" : "text-muted"}>{dateLabel(a.as_of)}{a.source === "ibkr" ? " · IBKR" : a.source === "maslaka" ? " · מסלקה" : a.source === "ibi" ? " · דוח IBI" : ""}</span> : <span className="text-warn">אין שווי</span>}</td>
+                      <td className="text-end"><Money value={a.value_ils} className="font-semibold" />{a.currency !== "ILS" ? <div className="num text-xs text-muted">{a.currency} {Math.round(a.value).toLocaleString()}</div> : null}{a.shares ? <div className="text-xs text-muted">{a.shares.toLocaleString(undefined, { maximumFractionDigits: 1 })} מניות {a.symbol}{a.shares_estimated ? <span className="text-warn"> · אומדן</span> : null}</div> : null}</td>
+                      <td className="text-xs">{a.as_of ? <span className={stale ? "text-warn" : "text-muted"}>{dateLabel(a.as_of)}{a.source === "ibkr" ? " · IBKR" : a.source === "maslaka" ? " · מסלקה" : a.source === "ibi" ? " · דוח IBI" : a.source === "market" ? " · מחיר שוק" : ""}</span> : <span className="text-warn">אין שווי</span>}</td>
                       <td className="text-end">{dep ? <Money value={dep} /> : <span className="text-slate-300">—</span>}</td>
                       <td className="text-end">{dep && a.value_ils ? <Money value={a.value_ils - dep} signed /> : <span className="text-slate-300">—</span>}</td>
                       <td>
@@ -130,6 +130,16 @@ export default async function InvestmentsPage() {
                           {a.kind === "hishtalmut" || a.kind === "gemel" || a.kind === "gemel_invest" ? <input name="opened_on" type="date" defaultValue={a.opened_on ?? ""} title="תאריך פתיחה" className="input !w-32 !px-2 !py-1 text-xs" /> : null}
                           <button className="btn-ghost">שמור</button>
                         </form>
+                        {a.kind === "rsu" && a.currency === "USD" ? (
+                          <ActionForm action={setShares}>
+                            <div className="flex items-center gap-1">
+                              <input type="hidden" name="id" value={a.id} />
+                              <input name="symbol" defaultValue={a.symbol ?? ""} placeholder="סימול" aria-label="סימול המניה" className="input !w-20 !px-2 !py-1 text-xs" required />
+                              <input name="shares" type="number" min="0" step="any" defaultValue={a.shares && !a.shares_estimated ? a.shares : ""} placeholder="מס׳ מניות" aria-label="מספר מניות" className="input !w-24 !px-2 !py-1 text-xs" required />
+                              <Submit className="btn-ghost" pendingText="שומר…">שמור מניות</Submit>
+                            </div>
+                          </ActionForm>
+                        ) : null}
                         <form action={addSnapshot} className="flex items-center gap-1">
                           <input type="hidden" name="account_id" value={a.id} />
                           <input name="value" type="number" min="0" step="any" placeholder={a.currency} className="input !w-24 !px-2 !py-1 text-xs" required />

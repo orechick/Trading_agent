@@ -282,6 +282,9 @@ export interface InvestmentAccount {
   as_of: string | null;
   source: string | null;
   opened_on: string | null;
+  symbol: string | null;
+  shares: number | null;
+  shares_estimated: boolean;
 }
 
 export async function investmentAccounts(): Promise<InvestmentAccount[]> {
@@ -297,6 +300,7 @@ export async function investmentAccounts(): Promise<InvestmentAccount[]> {
     ...(r as unknown as InvestmentAccount),
     monthly_deposit: Number(r.monthly_deposit),
     yearly_cap: r.yearly_cap === null ? null : Number(r.yearly_cap),
+    shares: r.shares === null ? null : Number(r.shares),
     value: Number(r.value ?? 0),
     value_ils: Number(r.value_ils ?? 0),
   }));

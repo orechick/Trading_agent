@@ -12,8 +12,8 @@ import { isMonth, today } from "./format";
 import { INCOME_KINDS } from "./income";
 import { COMMON } from "./rules";
 import { extractDocument } from "./ocr";
-import { ibkrAccount } from "./backend";
-import { KINDS, LIQUID_KINDS, flexConfigured, syncFlex, writeSnapshot } from "./investments";
+import { ibkrAccount, sharePrice } from "./backend";
+import { KINDS, LIQUID_KINDS, flexConfigured, isSymbol, syncFlex, writeSnapshot } from "./investments";
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const numOf = (f: FormData, k: string) => {
@@ -414,6 +414,24 @@ export async function updateAccount(f: FormData) {
     opened,
   ]);
   done();
+}
+
+/** Sets how many shares an account holds; from then on its value follows the live price. */
+export async function setShares(_prev: string | null, f: FormData): Promise<string | null> {
+  await guard();
+  const id = intOrNull(f, "id");
+  const symbol = str(f, "symbol").toUpperCase();
+  const shares = numOf(f, "shares");
+  if (!isSymbol(symbol)) return "סימול המניה לא תקין";
+  if (!(shares > 0) || shares > 1e8) return "יש להזין מספר מניות";
+  const quote = await sharePrice(symbol);
+  if (!quote) return `לא התקבל מחיר עבור ${symbol}`;
+  const row = await q1<{ id: number }>("UPDATE investment_accounts SET symbol = $2, shares = $3, shares_estimated = false WHERE id = $1 AND currency = 'USD' RETURNING id", [id, symbol, shares]);
+  if (!row) return "אפשר רק בחשבון דולרי";
+  const error = await writeSnapshot(row.id, shares * quote.price, "USD", quote.asOf > today() ? today() : quote.asOf, "market");
+  if (error) return error;
+  done();
+  return `נשמר: ${shares.toLocaleString()} × $${quote.price.toFixed(2)}`;
 }
 
 export async function archiveAccount(f: FormData) {

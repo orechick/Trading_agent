@@ -260,6 +260,11 @@ DO $$ BEGIN
     INSERT INTO hub.settings (key, value) VALUES ('seed_tax_rules', 'true');
   END IF;
 END $$;
+
+-- Shares held (employer stock): the value is then shares × the live price, refreshed daily.
+ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS symbol text;
+ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS shares numeric(14,4);
+ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS shares_estimated boolean NOT NULL DEFAULT false;
 `;
 
 /**
