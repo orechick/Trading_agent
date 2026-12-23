@@ -6,7 +6,7 @@ import { ErrorBox, inputStyle, muted, Spinner } from "./ui";
 import { Modal, Sym, useSymbols } from "./SymbolSheet";
 
 /** Build a new mix or change an existing one. Saving an edited system portfolio creates your own copy. */
-export default function WeightEditor({ title, name: name0, weights, parentId, onClose, onSaved }: { title: string; name?: string; weights: Record<string, number>; parentId?: number; onClose: () => void; onSaved: (id: number) => void }) {
+export default function WeightEditor({ title, name: name0, weights, parentId, onClose, onSaved, onSubmit }: { title: string; name?: string; weights: Record<string, number>; parentId?: number; onClose: () => void; onSaved?: (id: number) => void; onSubmit?: (b: { name?: string; weights: Record<string, number> }) => Promise<void> }) {
   const [name, setName] = useState(name0 ?? "");
   const [rows, setRows] = useState<{ s: string; w: string }[]>(() => Object.entries(weights).sort((a, b) => b[1] - a[1]).map(([s, w]) => ({ s, w: (w * 100).toFixed(1) })));
   const [query, setQuery] = useState(""), [hits, setHits] = useState<any[]>([]), [err, setErr] = useState<string | null>(null), [busy, setBusy] = useState(false);
@@ -20,7 +20,8 @@ export default function WeightEditor({ title, name: name0, weights, parentId, on
   const add = (list: string[]) => { setRows((p) => [...p, ...list.filter((s) => !p.some((r) => r.s === s)).map((s) => ({ s, w: p.length ? "5" : "10" }))]); setQuery(""); };
   const save = async () => {
     setBusy(true); setErr(null);
-    try { const d = await api("portfolios", { body: { name: name.trim() || undefined, weights: Object.fromEntries(rows.map((r) => [r.s, Number(r.w) || 0])), parentId } }); onSaved(d.id); }
+    const b = { name: name.trim() || undefined, weights: Object.fromEntries(rows.map((r) => [r.s, Number(r.w) || 0])) };
+    try { if (onSubmit) await onSubmit(b); else onSaved?.((await api("portfolios", { body: { ...b, parentId } })).id); }
     catch (e) { setErr(errMsg(e)); setBusy(false); }
   };
   const newStars = stars.filter((s) => !rows.some((r) => r.s === s));

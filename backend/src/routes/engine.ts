@@ -12,6 +12,7 @@ import { DEFAULT_PROFILE, evalDays, getProfile, paperState, proposeStrategies, s
 import { buildProposal, cycleRunning, describeTarget, reviewPortfolio, runCycle } from "../engine/cycle.js";
 import { cleanMaxStock, cleanMix, mixKey } from "../engine/regions.js";
 import { comparePortfolios, createPortfolio, getBook, listBook, PERIODS, portfolioPerformance, portfolioRow, saveBook, setArchived } from "../engine/portfolios.js";
+import { addMix, addPick, adoptMix, listBoard, listPicks, removeMix, removePick } from "../engine/ideas.js";
 import { analyzePortfolio, writeOverview } from "../engine/analysis.js";
 import { companyDirectory, getFundamentals } from "../services/fundamentals.js";
 import { generateExecutionPlan } from "../services/execution.js";
@@ -300,6 +301,15 @@ engine.delete("/api/portfolios/:id", h(async (req, res) => ((await q(`UPDATE por
 engine.get("/api/portfolios/:id/performance", h(async (req, res) => { const r = await portfolioRow(idOf(req)); return r ? res.json(await portfolioPerformance(r, yearsOf(req.query.years, (await getBook()).periodYears))) : gone(res); }));
 engine.get("/api/portfolios/:id/analysis", h(async (req, res) => { const a = await analyzePortfolio(idOf(req)); return a ? res.json(a) : gone(res); }));
 engine.post("/api/portfolios/:id/overview", h(async (req, res) => { const o = await writeOverview(idOf(req), !!req.body?.force); return o ? res.json(o) : gone(res); }));
+
+// ---------- ideas: candidate mixes and analyst picks ----------
+engine.get("/api/board", h(async (_req, res) => res.json(await listBoard())));
+engine.post("/api/board", h(async (req, res) => res.status(201).json({ id: await addMix(req.body ?? {}) })));
+engine.post("/api/board/:id/adopt", h(async (req, res) => { const id = await adoptMix(idOf(req)); return id ? res.json({ portfolioId: id }) : res.status(404).json({ error: "Mix not found" }); }));
+engine.delete("/api/board/:id", h(async (req, res) => ((await removeMix(idOf(req))) ? res.json({ ok: true }) : res.status(404).json({ error: "Mix not found" }))));
+engine.get("/api/picks", h(async (_req, res) => res.json(await listPicks())));
+engine.post("/api/picks", h(async (req, res) => res.status(201).json({ id: await addPick(req.body ?? {}) })));
+engine.delete("/api/picks/:id", h(async (req, res) => ((await removePick(idOf(req))) ? res.json({ ok: true }) : res.status(404).json({ error: "Recommendation not found" }))));
 
 /** Where a security is listed, so links open the right page. */
 engine.get("/api/symbol/:symbol", h(async (req, res) => {

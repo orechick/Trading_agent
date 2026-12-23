@@ -84,8 +84,8 @@ export async function refreshSymbol(symbol: string, years = 12, force = false): 
  * failing are retried only every few days, because free price plans allow a few hundred calls a day.
  */
 export async function refreshQueue(): Promise<string[]> {
-  const [assets, last, log, held] = await Promise.all([
-    listAssets(),
+  const [known, last, log, held, ideas] = await Promise.all([
+    listAssets(false),
     q<{ symbol: string; last: string }>(`SELECT symbol, max(date) AS last FROM prices GROUP BY symbol`),
     q<{ symbol: string; ok_recent: boolean; tried_recent: boolean; fails: number }>(
       `SELECT symbol, bool_or(ok AND ts > now() - interval '8 hours') AS ok_recent, bool_or(ts > now() - interval '6 hours') AS tried_recent,
@@ -93,8 +93,11 @@ export async function refreshQueue(): Promise<string[]> {
        FROM price_fetch_log WHERE ts > now() - interval '5 days' GROUP BY symbol`),
     q<{ symbol: string }>(`SELECT DISTINCT jsonb_object_keys(weights) AS symbol FROM portfolio_targets WHERE archived_at IS NULL AND deleted_at IS NULL
                            UNION SELECT symbol FROM paper_positions`),
+    q<{ symbol: string }>(`SELECT jsonb_object_keys(weights) AS symbol FROM candidate_mixes WHERE deleted_at IS NULL UNION SELECT symbol FROM analyst_picks WHERE deleted_at IS NULL`),
   ]);
-  const lastOf = new Map(last.map((r) => [r.symbol, r.last])), logOf = new Map(log.map((r) => [r.symbol, r])), heldSet = new Set(held.map((r) => r.symbol));
+  const lastOf = new Map(last.map((r) => [r.symbol, r.last])), logOf = new Map(log.map((r) => [r.symbol, r])), heldSet = new Set([...held, ...ideas].map((r) => r.symbol));
+  // the optimiser's list, and anything measured somewhere even if the optimiser does not use it
+  const assets = known.filter((a) => a.active || heldSet.has(a.symbol));
   const expected = lastExpectedSession();
   const all = [{ symbol: FX_SYMBOL, kind: "fx" }, ...assets];
   const rank = (a: { symbol: string; kind: string }) => (a.kind === "fx" ? 0 : a.kind === "etf" ? 1 : heldSet.has(a.symbol) ? 2 : lastOf.has(a.symbol) ? 3 : 4);

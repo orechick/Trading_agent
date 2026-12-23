@@ -1,0 +1,96 @@
+"use client";
+
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { api, arr, dateStr, errMsg, pct } from "@/lib/engine";
+import { Badge, Empty, ErrorBox, inputStyle, muted, rowBorder, signColor, Spinner, Table, Td, Th } from "./ui";
+import { Modal, Sym } from "./SymbolSheet";
+import WeightEditor from "./WeightEditor";
+
+const term = (m: number) => (m < 12 ? `${m}m` : `${m / 12}y`);
+const shortDate = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" });
+/** A return with SPY's over the same days under it. */
+function Versus({ ret, spy }: { ret: number | null | undefined; spy: number | null | undefined }) {
+  return <td className="px-2 py-2 text-right mono text-xs whitespace-nowrap"><span className="font-bold" style={{ color: signColor(ret) }}>{pct(ret, 1, true)}</span><span className="block text-[10px]" style={muted}>SPY {pct(spy, 1, true)}</span></td>;
+}
+const Point = ({ c }: { c: any }) => (c?.reached ? <Versus ret={c.ret} spy={c.spy} /> : <td className="px-2 py-2 text-right text-[10px] whitespace-nowrap" style={muted} title={c ? `Due ${c.due}` : undefined}>{c ? shortDate(c.due) : "—"}</td>);
+const Source = ({ url, children }: { url?: string | null; children: React.ReactNode }) => (/^https?:/.test(url ?? "") ? <a href={url!} target="_blank" rel="noreferrer" className="underline">{children}</a> : <>{children}</>);
+
+function Mixes({ onOpen }: { onOpen: (id: number) => void }) {
+  const [d, setD] = useState<any>(null), [err, setErr] = useState<string | null>(null), [add, setAdd] = useState(false), [busy, setBusy] = useState<number | null>(null), [all, setAll] = useState(true);
+  const load = useCallback(() => { setErr(null); return api("board").then(setD).catch((e) => setErr(errMsg(e))); }, []);
+  useEffect(() => { load(); }, [load]);
+  const adopt = async (id: number) => { setBusy(id); setErr(null); try { onOpen((await api(`board/${id}/adopt`, { method: "POST" })).portfolioId); } catch (e) { setErr(errMsg(e)); setBusy(null); } };
+  const remove = async (r: any) => { if (!window.confirm(`Remove "${r.name}" from the board?`)) return; try { await api(`board/${r.id}`, { method: "DELETE" }); await load(); } catch (e) { setErr(errMsg(e)); } };
+  // ranks are recounted over what is shown
+  let n = 0; const rows = arr(d?.rows).filter((r: any) => all || r.kind === "candidate").map((r: any) => ({ ...r, place: r.rank ? ++n : null }));
+  return <div className="space-y-3">
+    <div className="flex items-center gap-4 flex-wrap text-xs">
+      {d && <span style={muted}>{d.start} to {d.end}</span>}
+      <label className="flex gap-2 items-center"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} style={{ accentColor: "var(--accent)" }} />Include tracked portfolios</label>
+      <button className="btn-primary text-xs ml-auto" data-testid="add-mix" onClick={() => setAdd(true)}>+ Add mix</button>
+    </div>
+    <ErrorBox error={err} onRetry={load} />
+    {!d && !err ? <div className="py-16 text-center"><Spinner size={20} /></div> : d && (rows.length === 0 ? <Empty>No mixes yet.</Empty> : <div className="card !p-3" data-testid="board"><Table>
+      <thead><tr style={rowBorder}><Th>#</Th><Th>Mix</Th><Th right>To date</Th>{arr<number>(d.months).map((m) => <Th key={m} right>{term(m)}</Th>)}<Th right>Worst drop</Th><Th /></tr></thead>
+      <tbody>{rows.map((r: any) => <tr key={r.key} data-testid={`mix-${r.key}`} style={rowBorder}>
+        <Td mono>{r.place ?? "—"}</Td>
+        <td className="px-2 py-2 text-xs" style={{ minWidth: 190 }}><span className="flex items-center gap-2 flex-wrap"><b>{r.name}</b>{r.kind === "tracked" ? <Badge>Tracked</Badge> : r.source && <Badge tone="accent"><Source url={r.url}>{r.source}</Source></Badge>}</span>
+          <span className="flex gap-x-2 flex-wrap text-[11px] mt-0.5">{Object.entries(r.weights as Record<string, number>).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([s, w]) => <span key={s} className="whitespace-nowrap"><Sym s={s} /> <span style={muted}>{pct(w, 0)}</span></span>)}{Object.keys(r.weights).length > 4 && <span style={muted}>+{Object.keys(r.weights).length - 4}</span>}</span>
+          {r.missing.length > 0 && <span className="block text-[10px] mt-0.5" style={{ color: "var(--yellow)" }}>Not ranked: no price at the start for {r.missing.slice(0, 3).join(", ")}{r.missing.length > 3 ? ` +${r.missing.length - 3}` : ""}</span>}</td>
+        <Versus ret={r.toDate?.ret} spy={r.toDate?.spy} />{arr<number>(d.months).map((m, i) => <Point key={m} c={r.checkpoints[i]} />)}<Td right mono>{pct(r.maxDrawdown)}</Td>
+        <td className="px-2 py-2 text-right text-xs whitespace-nowrap">{r.adoptedId ? <button className="underline" style={{ color: "var(--accent-light)" }} onClick={() => onOpen(r.adoptedId)}>Open</button> : <button className="btn-outline text-xs" data-testid={`adopt-${r.id}`} disabled={busy !== null} onClick={() => adopt(r.id)}>{busy === r.id ? <Spinner /> : "Track"}</button>}
+          {r.kind === "candidate" && <button aria-label={`Remove ${r.name}`} className="ml-2 px-1" style={muted} onClick={() => remove(r)}>✕</button>}</td>
+      </tr>)}</tbody></Table></div>)}
+    <p className="text-[11px]" style={muted}>Each mix is bought at the start and rebalanced monthly, in dollars with dividends. Mixes chosen after the window began already knew part of it, so their rank flatters them.</p>
+    {add && <WeightEditor title="Add mix to the board" weights={{}} onSubmit={async (b) => { await api("board", { body: b }); setAdd(false); await load(); }} onClose={() => setAdd(false)} />}
+  </div>;
+}
+
+const BLANK = { symbol: "", analyst: "", firm: "", url: "", recommendedOn: "", note: "" };
+function PickForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+  const today = new Date().toISOString().slice(0, 10), [f, setF] = useState({ ...BLANK, recommendedOn: today }), [err, setErr] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const save = async (e: FormEvent) => { e.preventDefault(); setBusy(true); setErr(null); try { await api("picks", { body: f }); onSaved(); } catch (x) { setErr(errMsg(x)); setBusy(false); } };
+  const field = (k: keyof typeof BLANK, label: string, p: object = {}) => <label className="block text-xs font-semibold">{label}<input name={k} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} style={{ ...inputStyle, width: "100%", marginTop: 4 }} {...p} /></label>;
+  return <Modal title="Log a recommendation" onClose={onClose}><form onSubmit={save} className="space-y-3" data-testid="pick-form">
+    <div className="grid grid-cols-2 gap-3">{field("symbol", "Ticker", { required: true, maxLength: 15, placeholder: "NVDA, LUMI.TA", autoFocus: true })}{field("recommendedOn", "Recommended on", { type: "date", required: true, max: today })}{field("analyst", "Analyst", { maxLength: 80 })}{field("firm", "Firm", { maxLength: 80 })}</div>
+    {field("url", "Link", { type: "url", required: true, placeholder: "https://" })}{field("note", "Note", { maxLength: 500 })}
+    <ErrorBox error={err} /><button className="btn-primary text-xs w-full" disabled={busy}>{busy ? <Spinner /> : "Save"}</button></form></Modal>;
+}
+
+const Hit = ({ s }: { s: any }) => <td className="px-2 py-2 text-right mono text-xs whitespace-nowrap">{s?.of ? <><b>{pct(s.hits / s.of, 0)}</b> <span style={muted}>{s.hits}/{s.of}</span><span className="block text-[10px]" style={{ color: signColor(s.excess) }}>{pct(s.excess, 1, true)}</span></> : <span style={muted}>—</span>}</td>;
+
+function Picks() {
+  const [d, setD] = useState<any>(null), [err, setErr] = useState<string | null>(null), [add, setAdd] = useState(false);
+  const load = useCallback(() => { setErr(null); return api("picks").then(setD).catch((e) => setErr(errMsg(e))); }, []);
+  useEffect(() => { load(); }, [load]);
+  const remove = async (p: any) => { if (!window.confirm(`Remove this ${p.symbol} recommendation? It will no longer count in the hit rate.`)) return; try { await api(`picks/${p.id}`, { method: "DELETE" }); await load(); } catch (e) { setErr(errMsg(e)); } };
+  const months = arr<number>(d?.months), who = (x: any) => [x.analyst, x.firm].filter(Boolean).join(", ");
+  return <div className="space-y-4">
+    <div className="flex items-center text-xs">{d?.asOf && <span style={muted}>Prices to {d.asOf}</span>}<button className="btn-primary text-xs ml-auto" data-testid="add-pick" onClick={() => setAdd(true)}>+ Log recommendation</button></div>
+    <ErrorBox error={err} onRetry={load} />
+    {!d && !err ? <div className="py-16 text-center"><Spinner size={20} /></div> : d && (d.picks.length === 0 ? <Empty>No recommendations logged yet.</Empty> : <>
+      <div className="card !p-3" data-testid="analysts"><h2 className="text-sm font-bold px-2 pt-1 pb-2">Beat SPY</h2><Table>
+        <thead><tr style={rowBorder}><Th>Analyst</Th><Th right>Picks</Th><Th right>So far</Th>{months.map((m) => <Th key={m} right>{term(m)}</Th>)}</tr></thead>
+        <tbody>{arr(d.analysts).map((a: any) => <tr key={who(a)} style={rowBorder}><Td color="var(--text)">{who(a)}</Td><Td right mono>{a.picks}</Td><Hit s={a.now} />{arr(a.at).map((s: any) => <Hit key={s.months} s={s} />)}</tr>)}</tbody></Table>
+        <p className="text-[11px] px-2 pt-2" style={muted}>Share of picks that beat SPY, and the average gap below it.</p></div>
+      <div className="card !p-3" data-testid="picks"><Table>
+        <thead><tr style={rowBorder}><Th>Pick</Th><Th right>Entry</Th><Th right>So far</Th>{months.map((m) => <Th key={m} right>{term(m)}</Th>)}<Th /></tr></thead>
+        <tbody>{arr(d.picks).map((p: any) => <tr key={p.id} data-testid={`pick-${p.id}`} style={rowBorder}>
+          <td className="px-2 py-2 text-xs" style={{ minWidth: 170 }}><Sym s={p.symbol} /> <span style={muted}>{p.name !== p.symbol ? p.name : ""}</span><span className="block text-[11px]" title={p.note ?? undefined}><Source url={p.url}>{who(p)}</Source> <span style={muted}>· {dateStr(p.recommendedOn)}</span></span></td>
+          <td className="px-2 py-2 text-right mono text-xs whitespace-nowrap">{p.entryPrice == null ? <span style={muted}>after the close</span> : <>{p.currency === "ILA" ? "₪" : "$"}{(p.currency === "ILA" ? p.entryPrice / 100 : p.entryPrice).toFixed(2)}<span className="block text-[10px]" style={muted}>{p.entryDate}</span></>}</td>
+          {p.now ? <Versus ret={p.now.ret} spy={p.now.spy} /> : <Td right>—</Td>}{arr(p.checkpoints).map((c: any) => <Point key={c.months} c={c} />)}
+          <td className="px-2 py-2 text-right"><button aria-label={`Remove ${p.symbol} recommendation`} className="px-1 text-xs" style={muted} onClick={() => remove(p)}>✕</button></td></tr>)}</tbody></Table>
+        <p className="text-[11px] px-2 pt-2" style={muted}>Entry is the first close on or after the recommendation, adjusted for dividends and splits. Returns are in dollars.</p></div>
+    </>)}
+    {add && <PickForm onClose={() => setAdd(false)} onSaved={() => { setAdd(false); load(); }} />}
+  </div>;
+}
+
+export default function IdeasView({ onOpen }: { onOpen: (id: number) => void }) {
+  const [view, setView] = useState<"mixes" | "analysts">("mixes");
+  return <div className="space-y-4 fade-in">
+    <div className="flex items-center gap-4 flex-wrap"><h1 className="text-lg font-extrabold">Ideas</h1>
+      <div className="inline-flex gap-1 text-xs">{(["mixes", "analysts"] as const).map((v) => <button key={v} data-testid={`ideas-${v}`} aria-pressed={view === v} onClick={() => setView(v)} className="px-3 py-1.5 rounded-lg font-semibold" style={view === v ? { background: "rgba(255,255,255,0.1)" } : muted}>{v === "mixes" ? "Mixes" : "Analysts"}</button>)}</div></div>
+    {view === "mixes" ? <Mixes onOpen={onOpen} /> : <Picks />}
+  </div>;
+}

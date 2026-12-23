@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, arr } from "@/lib/engine";
 import BacktestView from "./components/BacktestView";
 import Guide from "./components/Guide";
+import IdeasView from "./components/IdeasView";
 import MarketView from "./components/MarketView";
 import OptimizeView from "./components/OptimizeView";
 import PortfolioDetail from "./components/PortfolioDetail";
@@ -14,6 +15,7 @@ import WeightEditor from "./components/WeightEditor";
 const TABS = [
   { id: "portfolios", label: "Portfolios", icon: "M21 12a9 9 0 1 1-9-9M21 3v9h-9" },
   { id: "optimize", label: "Optimize", icon: "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" },
+  { id: "ideas", label: "Ideas", icon: "M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V16h8v-1.3A7 7 0 0 0 12 2z" },
   { id: "market", label: "Market", icon: "M3 3v18h18M9 17V9m4 8V5m4 12v-4" },
   { id: "backtest", label: "Backtest", icon: "M22 12h-4l-3 9L9 3l-3 9H2" },
 ] as const;
@@ -65,7 +67,7 @@ export default function Dashboard() {
           </div>
         </header>
         <main className="flex-1 max-w-5xl mx-auto w-full px-4 py-5 pb-24 md:pb-8">
-          {at.id ? <PortfolioDetail key={at.id} id={at.id} onBack={() => go("portfolios")} onOpen={open} /> : at.tab === "portfolios" ? <PortfoliosView refresh={refresh} onOpen={open} onNew={() => setDraft({})} onOptimize={() => go("optimize")} /> : at.tab === "optimize" ? <OptimizeView onOpen={open} /> : at.tab === "market" ? <MarketView /> : <BacktestView />}
+          {at.id ? <PortfolioDetail key={at.id} id={at.id} onBack={() => go("portfolios")} onOpen={open} /> : at.tab === "portfolios" ? <PortfoliosView refresh={refresh} onOpen={open} onNew={() => setDraft({})} onOptimize={() => go("optimize")} /> : at.tab === "optimize" ? <OptimizeView onOpen={open} /> : at.tab === "ideas" ? <IdeasView onOpen={open} /> : at.tab === "market" ? <MarketView /> : <BacktestView />}
         </main>
         <nav className="md:hidden fixed bottom-0 inset-x-0 z-50 border-t flex justify-around h-14 items-center" style={{ background: "var(--bg-subtle)", borderColor: "var(--border)" }}>{nav(true)}</nav>
       </div>

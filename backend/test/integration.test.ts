@@ -5,10 +5,11 @@ delete process.env.ANTHROPIC_API_KEY; delete process.env.GOOGLE_AI_API_KEY;
 import { closeDb, getPool, migrate, prune, q, q1 } from "../src/db.js";
 import { setProviders } from "../src/data/providers.js";
 import { seedUniverse, listAssets } from "../src/data/universe.js";
-import { dataHealth, liveQuote, loadMatrix, refreshPrices, addDays, today } from "../src/data/prices.js";
+import { dataHealth, liveQuote, loadMatrix, refreshPrices, refreshQueue, refreshSymbol, addDays, today } from "../src/data/prices.js";
 import { runScenarios, latestScenarios, runSingleBacktest } from "../src/engine/scenarios.js";
 import { buildProposal, describeTarget, reviewPortfolio } from "../src/engine/cycle.js";
 import { archiveWeak, createPortfolio, listBook, setArchived } from "../src/engine/portfolios.js";
+import { addMix, addPick, adoptMix, listBoard, listPicks, removeMix, seedBoard } from "../src/engine/ideas.js";
 import { analyzePortfolio } from "../src/engine/analysis.js";
 import { evaluateDueForecasts, getProfile, paperState, sweepOptions, rebalancePaper, recordForecasts, updateMetaWeights } from "../src/engine/learning.js";
 import { aggregate, applyTilt, lexiconScore, matchSymbols } from "../src/engine/signals.js";
@@ -168,6 +169,48 @@ describe("daily review on the database", () => {
       answer = { summary: "Nothing new.", changes: [] };
       expect(await reviewPortfolio(id)).toMatchObject({ targetId: null, view: { status: "unchanged" } });
     } finally { globalThis.fetch = real; delete process.env.GOOGLE_AI_API_KEY; }
+  });
+});
+
+describe("ideas on the database", () => {
+  it("seeds the outside mix once, prices its fund and keeps it away from the optimiser", async () => {
+    await seedBoard(); await seedBoard();
+    expect((await listAssets()).some((a) => a.symbol === "GOVT")).toBe(false);
+    expect(await refreshQueue()).toContain("GOVT");
+    expect((await listBoard()).rows.find((r) => r.source === "Muse")).toMatchObject({ rank: null, missing: ["GOVT"] });
+    for (const s of ["GOVT", "TEVA.TA"]) expect((await refreshSymbol(s)).ok).toBe(true);
+    const seeds = (await listBoard()).rows.filter((r) => r.source === "Muse");
+    expect(seeds.length).toBe(1); expect(seeds[0].rank).toBeGreaterThan(0);
+    expect(seeds[0].weights).toEqual({ "LUMI.TA": 0.25, "TEVA.TA": 0.15, SPY: 0.4, GOVT: 0.2 });
+    expect(seeds[0].checkpoints.map((c) => c.due)).toEqual(["2024-04-01", "2024-07-01", "2025-01-01", "2027-01-01"]);
+  });
+  it("ranks by return, adopts once and stays removed", async () => {
+    const id = await addMix({ name: "All SPY", weights: { SPY: 100 } }), b = await listBoard(), ranked = b.rows.filter((r) => r.rank);
+    expect(ranked.map((r) => r.toDate!.ret)).toEqual(ranked.map((r) => r.toDate!.ret).sort((x, y) => y - x));
+    const spy = b.rows.find((r) => r.key === `c${id}`)!; expect(spy.toDate!.ret).toBeCloseTo(spy.toDate!.spy, 6);
+    const p = (await adoptMix(id))!; expect(await adoptMix(id)).toBe(p);
+    expect((await listBook()).portfolios.find((x) => x.id === p)).toMatchObject({ name: "All SPY", pinned: true });
+    const after = (await listBoard()).rows; expect(after.find((r) => r.key === `c${id}`)!.adoptedId).toBe(p); expect(after.some((r) => r.key === `p${p}`)).toBe(false);
+    await q(`UPDATE portfolio_targets SET deleted_at = now() WHERE id = $1`, [p]);
+    const seed = after.find((r) => r.source === "Muse")!; expect(await removeMix(id)).toBe(true); expect(await removeMix(seed.id)).toBe(true);
+    await seedBoard(); expect((await listBoard()).rows.some((r) => r.kind === "candidate")).toBe(false);
+  });
+  it("logs a pick at the first close, measures it against SPY and scores the analyst", async () => {
+    const ok = { symbol: "nvda", analyst: "A. Person", firm: "Firm", url: "https://example.com/n", recommendedOn: "2024-01-06" };   // a Saturday
+    const id = await addPick(ok); await addPick({ ...ok, analyst: "a. person", symbol: "AAPL", recommendedOn: today() });
+    await expect(addPick(ok)).rejects.toThrow(/already in the log/);
+    await expect(addPick({ ...ok, url: "javascript:alert(1)" })).rejects.toThrow(/http/);
+    await expect(addPick({ ...ok, url: "" })).rejects.toThrow(/link/); await expect(addPick({ ...ok, analyst: "", firm: "" })).rejects.toThrow(/analyst or the firm/);
+    await expect(addPick({ ...ok, recommendedOn: "2010-01-04" })).rejects.toThrow(/no stored price/);
+    const d = await listPicks(), p = d.picks.find((x) => x.id === id)!;
+    const px = async (s: string, day: string) => (await q1<{ close: number }>(`SELECT close FROM prices WHERE symbol = $1 AND date <= $2::date ORDER BY date DESC LIMIT 1`, [s, day]))!.close;
+    expect(p.entryDate).toBe("2024-01-08"); expect(p.entryPrice).toBeCloseTo(await px("NVDA", "2024-01-08"), 6);
+    expect(p.checkpoints[0]).toMatchObject({ months: 3, due: "2024-04-08", reached: true });
+    expect(p.checkpoints[0].ret).toBeCloseTo((await px("NVDA", "2024-04-08")) / (await px("NVDA", "2024-01-08")) - 1, 8);
+    expect(p.checkpoints[0].spy).toBeCloseTo((await px("SPY", "2024-04-08")) / (await px("SPY", "2024-01-08")) - 1, 8);
+    expect(p.checkpoints[3]).toMatchObject({ due: "2027-01-08", reached: false, ret: null });
+    expect(d.picks.find((x) => x.symbol === "AAPL")).toMatchObject({ entryPrice: null, now: null });
+    expect(d.analysts.length).toBe(1); expect(d.analysts[0]).toMatchObject({ picks: 2, now: { of: 1 } }); expect(d.analysts[0].at[3].of).toBe(0);
   });
 });
 

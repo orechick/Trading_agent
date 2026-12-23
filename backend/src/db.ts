@@ -266,6 +266,32 @@ CREATE TABLE IF NOT EXISTS fundamentals (
   data        JSONB NOT NULL,
   fetched_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS candidate_mixes (
+  id          SERIAL PRIMARY KEY,
+  seed        TEXT UNIQUE,                 -- set on mixes the app adds itself, so each is added once
+  name        TEXT NOT NULL,
+  weights     JSONB NOT NULL,
+  source      TEXT,
+  url         TEXT,
+  note        TEXT,
+  adopted_id  INT,                         -- the portfolio tracking it
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at  TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS analyst_picks (
+  id              SERIAL PRIMARY KEY,
+  symbol          TEXT NOT NULL,
+  analyst         TEXT,
+  firm            TEXT,
+  url             TEXT NOT NULL,
+  note            TEXT,
+  recommended_on  DATE NOT NULL,
+  entry_date      DATE,                    -- first close on or after that day; null until it is in
+  entry_price     NUMERIC,                 -- as stored that day, in the listing's own currency
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at      TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS analyst_picks_once ON analyst_picks (symbol, recommended_on, lower(coalesce(analyst, '')), lower(coalesce(firm, ''))) WHERE deleted_at IS NULL;
 `;
 
 /**

@@ -3,6 +3,7 @@ import { buildSchedule, simulate, splitAt, scheduleWeights } from "../src/engine
 import { applyReview, parseReview, type Evidence } from "../src/engine/analyst.js";
 import { forwardWindows } from "../src/engine/forward.js";
 import { capStocks, cleanMaxStock, cleanMix, enforceMix, regionShares } from "../src/engine/regions.js";
+import { addMonths, analystScores, checkpoints } from "../src/engine/ideas.js";
 import { runScenarios } from "../src/engine/scenarios.js";
 import { buildDefaultPool, riskyCap } from "../src/engine/strategies.js";
 import { plainText } from "../src/services/fundamentals.js";
@@ -73,4 +74,17 @@ describe("daily review", () => {
     const g = regionShares(applyReview({ ...b, mix: { us: 0.6, il: 0.3, world: 0.1 } }, [{ symbol: "NVDA", delta: -0.05 }]), m.assets); expect(g.il).toBeCloseTo(0.3, 6);
   });
   it("reads text out of a filing page", () => expect(plainText("<style>x{}</style><p>Revenue&nbsp;up &amp; <b>strong</b></p>")).toBe("Revenue up & strong"));
+});
+
+describe("ideas maths", () => {
+  it("keeps month ends and reads each checkpoint at the last close before it", () => {
+    expect(addMonths("2024-11-30", 3)).toBe("2025-02-28"); expect(addMonths("2024-01-01", 36)).toBe("2027-01-01");
+    const dates = ["2024-01-01", "2024-03-28", "2024-04-02"], c = checkpoints(dates, "2024-01-01", [3, 6], (i) => i, () => 0);
+    expect(c).toEqual([{ months: 3, due: "2024-04-01", reached: true, ret: 1, spy: 0 }, { months: 6, due: "2024-07-01", reached: false, ret: null, spy: null }]);
+  });
+  it("counts a hit only when the pick beat SPY, and skips what is not due", () => {
+    const at = (ret: number | null, spy: number, reached = true) => ({ months: 3, due: "", reached, ret, spy }), p = (analyst: string, c: any) => ({ analyst, firm: null, now: null, checkpoints: [c] });
+    const [a] = analystScores([p("X", at(0.1, 0.05)), p("x", at(0.02, 0.05)), p("X", at(null, 0.05)), p("X", at(null, 0, false))]);
+    expect(a.picks).toBe(4); expect(a.at[0]).toMatchObject({ of: 2, hits: 1 }); expect(a.at[0].excess).toBeCloseTo(0.01);
+  });
 });
