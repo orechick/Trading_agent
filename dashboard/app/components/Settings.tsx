@@ -80,7 +80,7 @@ export default function Settings() {
   const providers = arr<any>(status?.providers);
   const prov = (n: string) => !!providers.find((p) => p.name === n)?.configured;
   const llm = status?.llm ?? {};
-  const claude = !!llm?.providers?.claude?.configured, gemini = !!llm?.providers?.gemini?.configured;
+  const reviewer = status?.reviewer, gemini = !!llm?.providers?.gemini?.configured;
   const counts = status?.counts ?? {};
   const sources = arr<any>(status?.sources);
   const hp = arr<any>(health?.providers), hs = health?.summary ?? {}, symbols = arr<any>(health?.symbols);
@@ -88,8 +88,7 @@ export default function Settings() {
 
   const keys = [
     { name: "DATABASE_URL", ok: !!db.ready, required: true, why: "Postgres. Without it nothing is saved and the engine is off." },
-    { name: "GOOGLE_AI_API_KEY", ok: gemini, required: true, why: "Gemini — scores headlines in bulk and is one of the two committee reviewers." },
-    { name: "ANTHROPIC_API_KEY", ok: claude, required: false, why: "Claude — handles the complex tasks (final review, proposing strategies) and makes the committee two independent models. Without it Gemini does everything." },
+    { name: "GOOGLE_AI_API_KEY", ok: gemini, required: true, why: "Gemini — scores headlines, checks proposals, and writes the daily review when Claude’s does not arrive." },
     { name: "TWELVEDATA_API_KEY", ok: prov("twelvedata"), required: false, why: "Backup price source (800 calls/day free, includes Tel Aviv). Without it prices depend on Yahoo alone." },
     { name: "ALPHAVANTAGE_API_KEY", ok: prov("alphavantage"), required: false, why: "Optional: second backup price source and ready-made news sentiment (25 calls/day free)." },
     { name: "REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET", ok: null as boolean | null, required: false, why: "Optional: official Reddit API access. Without it Reddit is read through public RSS, which Reddit often blocks from cloud servers — check Reddit under source health." },
@@ -114,11 +113,11 @@ export default function Settings() {
               <Row label="Database (Postgres)" ok={!!db.ready} detail={db.ready ? "connected" : db.configured ? String(db.error ?? "not reachable") : "DATABASE_URL is not set"} />
               {providers.map((p) => <Row key={p.name} label={`Price source: ${p.name}`} ok={!!p.configured} detail={p.configured ? "configured" : "no key"} />)}
               <Row label="LLM: Gemini" ok={gemini} detail={gemini ? llm?.providers?.gemini?.model : "no key"} />
-              <Row label="LLM: Claude" ok={claude} detail={claude ? llm?.providers?.claude?.model : "no key"} />
+              <Row label="Daily review: Claude" ok={!!reviewer?.bridge} detail={reviewer?.bridge ? `delivered by a Claude session, no API key. Gemini after ${reviewer.waitMinutes} minutes` : "the bridge is off, Gemini reviews"} />
               <div className="text-xs mt-3 space-y-1" style={muted}>
                 <p>Bulk tasks (headline scoring) → {arr<string>(llm?.routing?.bulk).join(" → ") || "no provider"}</p>
-                <p>Complex tasks (review, new strategies) → {arr<string>(llm?.routing?.complex).join(" → ") || "no provider"}</p>
-                <p>Review committee members → {arr<string>(llm?.committee).join(" + ") || "none"}</p>
+                <p>Complex tasks (critique, new strategies) → {arr<string>(llm?.routing?.complex).join(" → ") || "no provider"}</p>
+                <p>Critique by → {arr<string>(llm?.committee).join(" + ") || "none"}</p>
                 {llm?.usage?.lastError && <p style={{ color: "var(--yellow)" }}>Last LLM error: {String(llm.usage.lastError).slice(0, 200)}</p>}
               </div>
             </>

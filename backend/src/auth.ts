@@ -1,6 +1,6 @@
 /**
  * API protection. When API_TOKEN is set, every /api route needs it (x-api-key or Bearer),
- * except the health probe and the ingest endpoint, which has its own token. A small
+ * except the health probe, the ingest endpoint and the bridge, which have their own tokens. A small
  * in-memory rate limiter runs regardless, with a tighter budget for expensive calls.
  */
 import { timingSafeEqual } from "node:crypto";
@@ -9,7 +9,7 @@ import type { NextFunction, Request, Response } from "express";
 const OPEN = new Set(["/api/health", "/api/data/ingest"]);
 const HEAVY = /^\/api\/(optimize$|portfolios\/\d+\/overview|scenarios\/run|backtest\/run|cycle\/run|signals\/collect|strategies\/propose|llm\/|google-finance|data\/refresh|sql$)/;
 
-function same(a: string, b: string): boolean {
+export function same(a: string, b: string): boolean {
   const x = Buffer.from(a), y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 }
@@ -17,7 +17,7 @@ export const authEnabled = () => !!process.env.API_TOKEN;
 
 export function requireApiToken(req: Request, res: Response, next: NextFunction) {
   const token = process.env.API_TOKEN;
-  if (!token || !req.path.startsWith("/api/") || OPEN.has(req.path) || req.method === "OPTIONS") return next();
+  if (!token || !req.path.startsWith("/api/") || OPEN.has(req.path) || req.path.startsWith("/api/bridge/") || req.method === "OPTIONS") return next();
   const given = req.get("x-api-key") ?? (req.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   if (given && same(given, token)) return next();
   res.status(401).json({ error: "Unauthorized: this API needs a valid key." });
@@ -42,4 +42,13 @@ export function rateLimit(req: Request, res: Response, next: NextFunction) {
   }
   if (buckets.size > 5000) for (const [k, v] of buckets) if (v.reset <= now) buckets.delete(k);
   next();
+}
+
+/** The bridge for Claude sessions: same scheme as the Financial Hub, BRIDGE_TOKEN sent as X-Hub-Token (or Bearer). */
+export function requireBridgeToken(req: Request, res: Response, next: NextFunction) {
+  const token = process.env.BRIDGE_TOKEN;
+  if (!token) return res.status(503).json({ error: "The bridge is off: BRIDGE_TOKEN is not set." });
+  const given = req.get("x-hub-token") ?? (req.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+  if (given && same(given, token)) return next();
+  res.status(401).json({ error: "Unauthorized: wrong bridge token." });
 }

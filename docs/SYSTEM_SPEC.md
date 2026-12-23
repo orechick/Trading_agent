@@ -17,7 +17,7 @@
 | 6 | מקור נתונים | **מספר מקורות + fallback** אמיתי — לעולם לא אקראי |
 | 7 | קצב למידה | **מתואם לאופק** (אופק קצר = הערכה תכופה יותר) |
 | 8 | מקור אסטרטגיות | **אוטומטי מלא לפול המועמדים** (sim‑only) |
-| 9 | מבקר סופי | **ועדת מודלים** (Claude + Gemini, cross‑check) |
+| 9 | מבקר סופי | **Gemini** מבקר כל הצעה, ו־**Claude** כותב את הסקירה היומית מתוך סשן מתוזמן (בלי מפתח API) |
 | 10 | סמכות המבקר | **יכול גם לכוונן** משקלים בגבולות (לא רק להעיר) |
 | 11 | כלי מחקר | **שניהם** — קונסולה אינטראקטיבית + דוחות אוטומטיים |
 | 12 | פונקציית מטרה | **רב‑ממדית**: Sharpe + drawdown + עקביות |
@@ -66,7 +66,7 @@
                                                                    ▼
                                                      ┌─────────────────────────┐
                                                      │  LLM COMMITTEE (סוף)    │
-                                                     │  Claude + Gemini:        │
+                                                     │  Gemini + סקירת Claude:  │
                                                      │  מבקרים + יכולים לכוונן  │
                                                      │  משקלים בגבולות          │
                                                      └─────────┬───────────────┘
@@ -124,7 +124,7 @@
 
 ## 5. ועדת ה‑LLM (המבקר הסופי)
 
-- **מי (9):** Claude + Gemini. כל אחד מקבל את ההצעה הסופית + ההנמקה + מדדי ה‑backtest.
+- **מי (9):** Gemini. (את הסקירה היומית כותב Claude, ראה "Daily review bridge".) הוא מקבל את ההצעה הסופית + ההנמקה + מדדי ה‑backtest.
 - **מה עושה (10):** מבקר, מדרג, **ויכול לכוונן משקלים בגבולות** (למשל ±5% לאפיק, לא לזרוק את התיק).
 - **מתי (15, חסכוני):** רץ **רק על ההצעות הסופיות** (אחרי Selection), לא על כל מחזור. Gemini החינמי עושה את עבודת השגרה.
 - **פלט:** ציון + הערות + התאמות + הנמקה → נשמר ב‑`llm_reviews`, ומזין את לולאת הלמידה הבאה.
@@ -160,7 +160,7 @@ Pipeline בן 4 שלבים (היום מנותק לגמרי):
 | **P3** | Research→Signals→Optimizer (BL views) | חדשות מתחילות להשפיע | ⬜ |
 | **P4** | לולאת למידה: כיול פרמטרים + משקלי‑מטא (walk‑forward, paper) | המערכת מתחילה להשתפר לבד | ⬜ |
 | **P5** | פול אסטרטגיות אוטומטי (LLM מנסח) + Selection | אוספת גישות חדשות לבד | ⬜ |
-| **P6** | ועדת LLM סופית (Claude+Gemini) + llm_reviews | חוות דעת + כיול בגבולות | ⬜ |
+| **P6** | ועדת LLM סופית (Gemini) וסקירה יומית של Claude + llm_reviews | חוות דעת + כיול בגבולות | ⬜ |
 | **P7** | כלי מחקר (קונסולה + sandbox + דוחות) + cron אוטונומי | שימוש עצמאי יומי | ⬜ |
 | **P8** | ML לחיזוי (שלב מתקדם) | שדרוג דיוק | ⬜ |
 | **P9** | אבטחה/auth + מסלול IBKR live (אישור ידני) | מוכן לכסף אמיתי | ⬜ |
@@ -187,7 +187,7 @@ Pipeline בן 4 שלבים (היום מנותק לגמרי):
 | # | Topic | Decision |
 |---|---|---|
 | 17 | Sentiment sources | News (Google News RSS per asset), Reddit, StockTwits, optional Alpha Vantage news sentiment; arXiv feeds strategy generation, not per-asset views. Facebook / Instagram are out: no public API and scraping breaks their terms. |
-| 18 | LLM routing | By complexity: bulk classification → Gemini; critique, strategy authoring → Claude. Falls back to whichever key exists. |
+| 18 | LLM routing | All server-side calls → Gemini. Claude runs only on the owner's Claude subscription, as a scheduled session that delivers the daily review over the bridge. No Anthropic API key is used or read. |
 | 19 | Price providers | Yahoo → Twelve Data (key) → Alpha Vantage (key) → stored close. Never fabricated. Stooq dropped (JS challenge). |
 | 20 | Stock universe | 19 US ETFs, 30 large US stocks, 10 large Tel Aviv stocks; editable in Settings. |
 
@@ -214,7 +214,7 @@ prices (provider chain → Postgres)          signals (news / Reddit / StockTwit
  base weights ───────────────► sentiment tilt (risky sleeve only, ±5pp per asset, strength learned)
                                         │
                                         ▼
-                         committee (Claude + Gemini): score, concerns, ±5pp per asset, ≤15pp total,
+                         critique (Gemini): score, concerns, ±5pp per asset, ≤15pp total,
                          cannot exceed the risk cap or the 8% single-stock cap
                                         │
                                         ▼
@@ -224,6 +224,15 @@ prices (provider chain → Postgres)          signals (news / Reddit / StockTwit
         paper portfolio follows every proposal; forecasts graded after 7–30 days;
         strategy trust (exponentiated gradient), tilt strength and forecast bias updated
 ```
+
+### Daily review bridge
+1. The nightly run (22:30 UTC, weekdays) saves the strategy portfolio and a review packet: starting weights, facts with ids, prompt, deadline (90 minutes).
+2. A scheduled Claude session calls `GET /api/bridge/review`, writes the review and sends it to `POST /api/bridge/review` as `{"targetId": 1, "review": {"summary": "...", "changes": [{"symbol", "delta", "reason", "evidence": ["E1"]}]}}`.
+3. The backend treats the delivery as outside input: only known symbols, only changes that quote a non-price fact about that security, and only inside the review limits. The result is saved beside the strategy portfolio.
+4. A job runs every 5 minutes. If the deadline passed without a delivery, Gemini writes the review from the same packet. A later Claude review replaces Gemini's while that daily portfolio is still the newest.
+5. The paper portfolio is rebalanced once the review is in.
+
+Access uses the Financial Hub's scheme: `BRIDGE_TOKEN` on the backend, sent in the `X-Hub-Token` header. A repeated delivery returns `"status": "exists"` and changes nothing.
 
 ### How web messages enter the model
 `view(asset) = Σ score·confidence·sourceWeight·0.5^(age/3d) / (Σ confidence·sourceWeight·0.5^(age/3d) + 2)`

@@ -7,7 +7,7 @@ import { checkAlerts, getAlertHistory } from "./services/alerts.js";
 import { generateExecutionPlan, approveOrders, rejectOrders, getApprovedOrders, getExecutionPlan, listExecutionPlans, getOrderHistory, generateIBKRCommands, markOrderSent, markOrderFilled, executeApprovedOrder } from "./services/execution.js";
 import { authStatus, tickle, getAccounts, getPositions, getLedger, confirmOrderReply, cancelOrder, isLive as ibkrIsLive } from "./services/ibkr.js";
 import { fetchAllResearch, fetchResearchByCategory, searchResearch } from "./services/research.js";
-import { analyzeWithClaude, analyzeWithGemini, analyzeWithComposioGemini, analyzeAuto, generateMarketInsight, getAnalysisHistory } from "./services/llm.js";
+import { analyzeWithGemini, analyzeWithComposioGemini, analyzeAuto, generateMarketInsight, getAnalysisHistory } from "./services/llm.js";
 import { queryGoogleFinance, getTickerInsight } from "./services/google-finance.js";
 import { catchUp, startCronJobs, getLastIndicatorRun } from "./cron.js";
 import { engine } from "./routes/engine.js";
@@ -292,7 +292,6 @@ app.post("/api/llm/analyze", async (req, res) => {
     const result =
       provider === "gemini" ? await analyzeWithGemini(prompt, context)
       : provider === "composio" ? await analyzeWithComposioGemini(prompt, context)
-      : provider === "claude" ? await analyzeWithClaude(prompt, context)
       : await analyzeAuto(prompt, context);
     res.json(result);
   } catch (err) {

@@ -1,23 +1,19 @@
 /**
- * Routes each LLM task by complexity: cheap high-volume work (classifying hundreds of
- * headlines) goes to Gemini; reasoning-heavy work (critiquing a portfolio, proposing
- * strategies) goes to Claude. Either falls back to the other when a key is missing.
+ * Every model call the server makes goes to Gemini: bulk work (classifying headlines) without a reasoning
+ * pass, complex work (critiquing a portfolio, proposing strategies) with one. Claude is not called from
+ * here. Its daily review is written by a Claude session and delivered over the bridge (reviews.ts).
  */
-import Anthropic from "@anthropic-ai/sdk";
-
 export type Tier = "bulk" | "complex";
 export type Provider = "claude" | "gemini";
 export interface LlmResult { text: string; provider: Provider; model: string; tokens: number }
 export class LlmUnavailable extends Error {}
 
 const GEMINI_MODEL = () => process.env.GEMINI_MODEL || "gemini-flash-latest";
-const CLAUDE_MODEL = () => process.env.CLAUDE_MODEL || "claude-sonnet-5-5";
 
-export const hasProvider = (p: Provider) => !!(p === "claude" ? process.env.ANTHROPIC_API_KEY : process.env.GOOGLE_AI_API_KEY);
-export const routeFor = (tier: Tier): Provider[] =>
-  (tier === "bulk" ? (["gemini", "claude"] as Provider[]) : (["claude", "gemini"] as Provider[])).filter(hasProvider);
+export const hasProvider = (p: Provider) => p === "gemini" && !!process.env.GOOGLE_AI_API_KEY;
+export const routeFor = (_tier: Tier): Provider[] => (["gemini"] as Provider[]).filter(hasProvider);
 
-const usage = { calls: { claude: 0, gemini: 0 } as Record<Provider, number>, tokens: { claude: 0, gemini: 0 } as Record<Provider, number>, lastError: null as string | null };
+const usage = { calls: { gemini: 0 } as Record<string, number>, tokens: { gemini: 0 } as Record<string, number>, lastError: null as string | null };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -67,30 +63,17 @@ async function callGemini(prompt: string, system: string | undefined, json: bool
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
-async function callClaude(prompt: string, system: string | undefined, maxTokens: number): Promise<LlmResult> {
-  const model = CLAUDE_MODEL();
-  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 240000 });
-  // the model thinks before it answers and that counts toward the limit, so leave room for both
-  const msg = await client.messages.create({ model, max_tokens: Math.max(maxTokens + 10000, 16000), ...(system ? { system } : {}), messages: [{ role: "user", content: prompt }] });
-  const text = msg.content.map((b: any) => (b.type === "text" ? b.text : "")).join("");
-  const stop = String(msg.stop_reason);
-  if (stop === "refusal" || stop === "max_tokens") throw new Error(`Claude stopped early (${stop})`);
-  if (!text) throw new Error("Claude returned no text");
-  return { text, provider: "claude", model, tokens: (msg.usage?.input_tokens ?? 0) + (msg.usage?.output_tokens ?? 0) };
-}
-
 export async function callProvider(provider: Provider, prompt: string, opts: { system?: string; json?: boolean; maxTokens?: number; fast?: boolean } = {}): Promise<LlmResult> {
   if (!hasProvider(provider)) throw new LlmUnavailable(`${provider} is not configured`);
   const max = opts.maxTokens ?? 4096;
-  const system = opts.json && provider === "claude" ? `${opts.system ?? ""}\nRespond with valid JSON only, no prose and no code fences.`.trim() : opts.system;
-  const r = provider === "claude" ? await callClaude(prompt, system, max) : await callGemini(prompt, system, !!opts.json, max, !!opts.fast);
+  const r = await callGemini(prompt, opts.system, !!opts.json, max, !!opts.fast);
   usage.calls[provider]++; usage.tokens[provider] += r.tokens;
   return r;
 }
 
 export async function callLLM(tier: Tier, prompt: string, opts: { system?: string; json?: boolean; maxTokens?: number; fast?: boolean } = {}): Promise<LlmResult> {
   const route = routeFor(tier);
-  if (!route.length) throw new LlmUnavailable("No LLM provider is configured (set GOOGLE_AI_API_KEY and/or ANTHROPIC_API_KEY).");
+  if (!route.length) throw new LlmUnavailable("No model is configured (set GOOGLE_AI_API_KEY).");
   let lastErr: unknown;
   for (const p of route) {
     try { return await callProvider(p, prompt, { fast: tier === "bulk", ...opts }); }
@@ -112,9 +95,9 @@ export function parseJson<T = any>(text: string): T | null {
 
 export function llmStatus() {
   return {
-    providers: { claude: { configured: hasProvider("claude"), model: CLAUDE_MODEL() }, gemini: { configured: hasProvider("gemini"), model: GEMINI_MODEL() } },
+    providers: { gemini: { configured: hasProvider("gemini"), model: GEMINI_MODEL() } },
     routing: { bulk: routeFor("bulk"), complex: routeFor("complex") },
-    committee: (["claude", "gemini"] as Provider[]).filter(hasProvider),
+    committee: (["gemini"] as Provider[]).filter(hasProvider),
     usage,
   };
 }

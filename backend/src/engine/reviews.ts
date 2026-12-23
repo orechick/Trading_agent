@@ -1,0 +1,142 @@
+/**
+ * Who reviews the daily portfolio, and when.
+ *
+ * The nightly run saves the strategy portfolio and opens a review packet: the facts, the prompt and the
+ * starting weights. A Claude session (running on the owner's Claude subscription, not on an API key) fetches
+ * the packet over the bridge and delivers its review. If nothing arrived by the deadline, Gemini reviews
+ * instead. A Claude review that arrives after that still counts and replaces Gemini's, until the next daily
+ * portfolio exists. Whatever is delivered passes the same checks and limits as any other review.
+ */
+import { q, q1 } from "../db.js";
+import { addDays, loadMatrix, today } from "../data/prices.js";
+import { buildReviewPrompt, dailyReview, finishReview, gatherEvidence, REVIEW_LIMITS, REVIEW_SYSTEM, type AnalystView, type Evidence, type ReviewInput } from "./analyst.js";
+import { rebalancePaper } from "./learning.js";
+import { setArchived } from "./portfolios.js";
+import { currentViews } from "./signals.js";
+
+/** How long a new daily portfolio waits for Claude before Gemini steps in. */
+export const CLAUDE_WAIT_MIN = 90;
+export const reviewerName = (p?: string) => (p === "claude" ? "Claude" : p === "gemini" ? "Gemini" : "AI");
+export class BridgeError extends Error { constructor(public status: number, message: string) { super(message); } }
+
+interface Packet { target_id: number; weights: Record<string, number>; candidates: string[]; evidence: Evidence[]; status: "waiting" | "done" | "expired"; provider: string | null; reviewed_id: number | null; fallback_at: string; created_at: string }
+
+/** Store the reviewed version beside the portfolio it started from, dated like that portfolio. */
+export async function saveReviewed(parentId: number, weights: Record<string, number>, view: AnalystView): Promise<number> {
+  const row = await q1<{ id: number }>(
+    `INSERT INTO portfolio_targets (risk_level, horizon_days, capital_usd, strategy_key, weights, base_weights, metrics, forecast, explain, run_id, origin, name, parent_id)
+     SELECT risk_level, horizon_days, capital_usd, strategy_key, $2::jsonb, weights, metrics, forecast, explain || $3::jsonb, run_id, 'reviewed',
+            $4 || ' ' || CASE WHEN origin = 'daily' THEN to_char(created_at, 'YYYY-MM-DD') ELSE $5 END, id FROM portfolio_targets WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+    [parentId, JSON.stringify(weights), JSON.stringify({ analyst: view }), reviewerName(view.provider), today()]);
+  if (!row) throw new BridgeError(410, "That portfolio was deleted.");
+  return row.id;
+}
+
+async function inputFor(id: number, weights?: Record<string, number>, candidates?: string[]): Promise<ReviewInput | null> {
+  const row = await q1<any>(`SELECT * FROM portfolio_targets WHERE id = $1 AND deleted_at IS NULL`, [id]);
+  if (!row) return null;
+  const m = await loadMatrix({ start: addDays(today(), -500), includeInactive: true }), T = m.dates.length - 1, sel = row.explain?.selection ?? {}, w = weights ?? row.weights;
+  // securities with the best news that the portfolio does not hold may be added
+  const extra = candidates ?? (await currentViews()).filter((v) => v.view > 0.15 && !(v.symbol in w) && m.assets[v.symbol]?.active && m.prices[v.symbol]?.[T] != null).sort((a, b) => b.view - a.view).slice(0, 10).map((v) => v.symbol);
+  return { weights: w, m, riskLevel: row.risk_level, horizonDays: row.horizon_days, strategyName: row.explain?.strategy?.name ?? "own mix", mix: sel.mix ?? null, maxStock: sel.maxStock ?? undefined, candidates: extra };
+}
+
+/** Ask for a review of any saved portfolio now, instead of waiting for the nightly one. */
+export async function reviewPortfolio(id: number) {
+  const b = await inputFor(id);
+  if (!b) return null;
+  const r = await dailyReview(b);
+  if (r.view.status === "unavailable") throw new Error(`The review could not run: ${r.view.error}`);
+  return { targetId: r.view.status === "changed" ? await saveReviewed(id, r.weights, r.view) : null, view: r.view };
+}
+
+/** Prepare tonight's review. `weights` is the portfolio the reviewer starts from. */
+export async function openReview(targetId: number, weights: Record<string, number>, waitMin = CLAUDE_WAIT_MIN) {
+  const b = await inputFor(targetId, weights);
+  if (!b) throw new Error(`portfolio ${targetId} not found`);
+  const evidence = await gatherEvidence([...new Set([...Object.keys(b.weights), ...(b.candidates ?? [])])], b.m);
+  await q(`UPDATE review_packets SET status = 'expired' WHERE status = 'waiting' AND target_id <> $1`, [targetId]);
+  const row = await q1<{ fallback_at: string }>(
+    `INSERT INTO review_packets (target_id, weights, candidates, evidence, fallback_at) VALUES ($1, $2, $3, $4, now() + ($5 || ' minutes')::interval)
+     ON CONFLICT (target_id) DO UPDATE SET target_id = EXCLUDED.target_id RETURNING fallback_at`,
+    [targetId, JSON.stringify(weights), JSON.stringify(b.candidates), JSON.stringify(evidence), String(waitMin)]);
+  await noteInFeed(targetId, { status: "waiting", until: row!.fallback_at });
+  return { status: "waiting", until: row!.fallback_at, facts: evidence.length };
+}
+
+const noteInFeed = (targetId: number, review: object) =>
+  q(`UPDATE learning_log SET detail = detail || jsonb_build_object('review', $2::jsonb) WHERE kind = 'daily_portfolio' AND (detail->>'targetId')::int = $1`, [targetId, JSON.stringify(review)]);
+const latestPacket = () => q1<Packet>(`SELECT * FROM review_packets WHERE target_id = (SELECT max(id) FROM portfolio_targets WHERE origin = 'daily') ORDER BY target_id DESC LIMIT 1`);
+
+/** What a Claude session needs to write the review. */
+export async function reviewPacket() {
+  let p = await latestPacket();
+  if (!p) {   // a recent daily portfolio whose packet could not be prepared at night
+    const d = await q1<any>(`SELECT id, weights FROM portfolio_targets WHERE origin = 'daily' AND deleted_at IS NULL AND created_at > now() - interval '36 hours' AND id = (SELECT max(id) FROM portfolio_targets WHERE origin = 'daily')`);
+    if (d) { await openReview(d.id, d.weights); p = await latestPacket(); }
+  }
+  if (!p) return { needed: false, status: "none" };
+  const head = { targetId: p.target_id, preparedAt: p.created_at, fallbackAt: p.fallback_at, reviewedBy: p.provider, reviewedId: p.reviewed_id };
+  if (p.provider === "claude") return { needed: false, status: "delivered", ...head };
+  const b = await inputFor(p.target_id, p.weights, p.candidates);
+  if (!b) return { needed: false, status: "deleted", ...head };
+  return { needed: true, status: p.status, ...head, limits: REVIEW_LIMITS, system: REVIEW_SYSTEM, prompt: buildReviewPrompt(b, p.evidence) };
+}
+
+// One result is written at a time, so a delivery and the fallback cannot both win.
+let queue: Promise<unknown> = Promise.resolve();
+function settle(targetId: number, weights: Record<string, number>, view: AnalystView) {
+  const job = queue.then(async () => {
+    const p = await q1<Packet>(`SELECT * FROM review_packets WHERE target_id = $1`, [targetId]);
+    if (!p) throw new BridgeError(404, "No review was asked for that portfolio.");
+    if (p.provider === "claude" || (p.status === "done" && view.provider !== "claude")) return { status: "exists" as const, reviewedId: p.reviewed_id };
+    const id = view.status === "unavailable" ? null : await saveReviewed(targetId, weights, view);
+    if (p.reviewed_id && id) {
+      const old = await q1<any>(`SELECT id FROM portfolio_targets WHERE id = $1 AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [p.reviewed_id]);
+      if (old) await setArchived(old.id, true, `Replaced by ${reviewerName(view.provider)}'s review`);
+    }
+    await q(`UPDATE review_packets SET status = 'done', provider = $2, reviewed_id = $3, settled_at = now() WHERE target_id = $1`, [targetId, id ? view.provider : null, id]);
+    await noteInFeed(targetId, { targetId: id, by: reviewerName(view.provider), status: view.status, summary: view.summary ?? view.error ?? null, changes: view.changes.map((c) => ({ symbol: c.symbol, from: c.from, to: c.to })) });
+    const cap = await q1<{ capital_usd: string }>(`SELECT capital_usd FROM portfolio_targets WHERE id = $1`, [targetId]);
+    await rebalancePaper(id ?? targetId, weights, Number(cap!.capital_usd));
+    return { status: "saved" as const, reviewedId: id };
+  });
+  queue = job.catch(() => {});
+  return job;
+}
+
+/** A review delivered by a Claude session. The text is outside input: only checked changes inside the limits are used. */
+export async function deliverReview(body: any) {
+  const review = body?.review, targetId = Number(body?.targetId);
+  if (!Number.isInteger(targetId)) throw new BridgeError(400, "targetId is missing.");
+  if (!review || typeof review.summary !== "string" || !review.summary.trim() || !Array.isArray(review.changes)) throw new BridgeError(400, "review needs a summary and a list of changes (which may be empty).");
+  const p = await q1<Packet>(`SELECT * FROM review_packets WHERE target_id = $1`, [targetId]);
+  if (!p) throw new BridgeError(404, "No review was asked for that portfolio.");
+  if (p.provider === "claude") return { status: "exists", reviewedId: p.reviewed_id };
+  if ((await latestPacket())?.target_id !== targetId) throw new BridgeError(409, "A newer daily portfolio exists. Fetch the packet again.");
+  const b = await inputFor(targetId, p.weights, p.candidates);
+  if (!b) throw new BridgeError(410, "That portfolio was deleted.");
+  const r = finishReview(review, b, p.evidence, { provider: "claude", model: "Claude session" });
+  const kept = new Set(r.view.changes.map((c) => c.symbol)), asked = review.changes.map((c: any) => String(c?.symbol)).slice(0, 30);
+  return { ...(await settle(targetId, r.weights, r.view)), view: r.view.status, changes: r.view.changes.map((c) => ({ symbol: c.symbol, from: c.from, to: c.to })), notUsed: asked.filter((s: string) => !kept.has(s)) };
+}
+
+let falling = false;
+/** Gemini reviews a daily portfolio that Claude has not reviewed in time. */
+export async function runFallback() {
+  if (falling) return null;
+  falling = true;
+  try {
+    const p = await latestPacket();
+    if (!p || p.status !== "waiting" || new Date(p.fallback_at).getTime() > Date.now()) return null;
+    const b = await inputFor(p.target_id, p.weights, p.candidates);
+    if (!b) { await q(`UPDATE review_packets SET status = 'expired' WHERE target_id = $1`, [p.target_id]); return null; }
+    const r = await dailyReview(b, p.evidence);
+    return { targetId: p.target_id, view: r.view.status, error: r.view.error, ...(await settle(p.target_id, r.weights, r.view)) };
+  } finally { falling = false; }
+}
+
+export async function reviewSource() {
+  const p = await latestPacket();
+  return { bridge: !!process.env.BRIDGE_TOKEN, primary: "claude-session", fallback: "gemini", waitMinutes: CLAUDE_WAIT_MIN, latest: p ? { targetId: p.target_id, status: p.status, by: p.provider, fallbackAt: p.fallback_at } : null };
+}

@@ -2,19 +2,19 @@
  * The autonomous daily cycle:
  *   prices → signals → learn from due forecasts → (weekly) new candidate strategies
  *   → scenario sweep → proposal for the investor's profile → sentiment tilt → committee
- *   → paper portfolio follows the proposal → forecasts recorded for the next evaluation.
+ *   → review packet for a Claude session, Gemini when none arrives → paper portfolio follows the review → forecasts recorded for the next evaluation.
  * Nothing here places a real order; approving a proposal only marks it as the active target.
  */
 import { q, q1, getSetting, setSetting, prune } from "../db.js";
 import { addDays, lastExpectedSession, latestUsdPrices, loadMatrix, refreshPrices, refreshQueue, today } from "../data/prices.js";
 import { sectorOf } from "../data/universe.js";
-import { dailyReview, type AnalystView } from "./analyst.js";
 import { capStocks, enforceMix } from "./regions.js";
 import { applyTilt, collectSignals, currentViews } from "./signals.js";
 import { reviewProposal } from "./committee.js";
 import { generateReport } from "./report.js";
 import { capitalUsd, evalDays, evaluateDueForecasts, getProfile, markPaper, proposeStrategies, rebalancePaper, recordForecasts, reviewCandidates, sweepOptions, TILT_KEY, type ForecastInput, type Profile } from "./learning.js";
 import { archiveWeak, defaultName, recordDaily, setArchived } from "./portfolios.js";
+import { openReview } from "./reviews.js";
 import { currentWeights, loadPool, runScenarios, type ScenarioResult } from "./scenarios.js";
 
 /** The nightly run waits this long for prices and then works with what it has; the rest arrives through the day. */
@@ -92,37 +92,8 @@ export async function buildProposal(result: ScenarioResult, profile: Profile, op
   const madeOn = full.dates[full.dates.length - 1] ?? today();
   await recordForecasts(targetId, profile.horizonDays, forecasts, madeOn);
 
-  let reviewed: { targetId: number | null; weights: Record<string, number>; view: AnalystView } | null = null;
-  if (daily && opts.committee !== false) {
-    // securities with the best news that the strategy does not hold may be added
-    const candidates = views.filter((v) => v.view > 0.15 && !(v.symbol in committee.weights) && m.assets[v.symbol]?.active && priced(v.symbol)).sort((a, b) => b.view - a.view).slice(0, 10).map((v) => v.symbol);
-    const r = await dailyReview({ weights: committee.weights, m, riskLevel: level.riskLevel, horizonDays: profile.horizonDays, strategyName: level.best.name, mix, maxStock, candidates });
-    reviewed = { targetId: r.view.status === "unavailable" ? null : await saveReviewed(targetId, r.weights, r.view), weights: r.weights, view: r.view };
-  }
-  return { targetId, level, weights: reviewed?.weights ?? committee.weights, committee, capitalUsd: cap.usd, reviewed };
-}
-
-export const reviewerName = (p?: string) => (p === "claude" ? "Claude" : p === "gemini" ? "Gemini" : "AI");
-
-/** Store the reviewed version beside the portfolio it started from. */
-async function saveReviewed(parentId: number, weights: Record<string, number>, view: AnalystView): Promise<number> {
-  const row = await q1<{ id: number }>(
-    `INSERT INTO portfolio_targets (risk_level, horizon_days, capital_usd, strategy_key, weights, base_weights, metrics, forecast, explain, run_id, origin, name, parent_id)
-     SELECT risk_level, horizon_days, capital_usd, strategy_key, $2::jsonb, weights, metrics, forecast, explain || $3::jsonb, run_id, 'reviewed', $4, id FROM portfolio_targets WHERE id = $1 RETURNING id`,
-    [parentId, JSON.stringify(weights), JSON.stringify({ analyst: view }), `${reviewerName(view.provider)} ${today()}`]);
-  return row!.id;
-}
-
-/** Ask for a review of any saved portfolio now, instead of waiting for the nightly run. */
-export async function reviewPortfolio(id: number) {
-  const row = await q1<any>(`SELECT * FROM portfolio_targets WHERE id = $1 AND deleted_at IS NULL`, [id]);
-  if (!row) return null;
-  const m = await loadMatrix({ start: addDays(today(), -500), includeInactive: true }), T = m.dates.length - 1, sel = row.explain?.selection ?? {};
-  const views = await currentViews();
-  const candidates = views.filter((v) => v.view > 0.15 && !(v.symbol in row.weights) && m.assets[v.symbol]?.active && m.prices[v.symbol]?.[T] != null).sort((a, b) => b.view - a.view).slice(0, 10).map((v) => v.symbol);
-  const r = await dailyReview({ weights: row.weights, m, riskLevel: row.risk_level, horizonDays: row.horizon_days, strategyName: row.explain?.strategy?.name ?? "own mix", mix: sel.mix ?? null, maxStock: sel.maxStock ?? undefined, candidates });
-  if (r.view.status === "unavailable") throw new Error(`The review could not run: ${r.view.error}`);
-  return { targetId: r.view.status === "changed" ? await saveReviewed(id, r.weights, r.view) : null, view: r.view };
+  // the review of a daily portfolio starts from these weights and happens later (reviews.ts)
+  return { targetId, level, weights: committee.weights, committee, capitalUsd: cap.usd };
 }
 
 export interface CycleOptions { trigger?: string; refresh?: boolean; signals?: boolean; propose?: boolean | "auto"; committee?: boolean }
@@ -152,14 +123,19 @@ async function cycle(opts: CycleOptions) {
 
     const proposal = await buildProposal(result, profile, { committee: opts.committee, origin: "daily" });
     steps.proposal = { targetId: proposal.targetId, riskLevel: proposal.level.riskLevel, strategy: proposal.level.best.name, committee: proposal.committee.status, consensusScore: proposal.committee.consensusScore };
-    if (proposal.reviewed) steps.review = { targetId: proposal.reviewed.targetId, ...proposal.reviewed.view, changes: proposal.reviewed.view.changes.map((c) => ({ symbol: c.symbol, from: c.from, to: c.to, reason: c.reason })) };
-    steps.paper = await rebalancePaper(proposal.targetId, proposal.weights, proposal.capitalUsd);
 
     // one daily portfolio per day: an earlier run of the same day gives way unless it was pinned or chosen
     for (const d of await q<{ id: number }>(`SELECT id FROM portfolio_targets WHERE origin IN ('daily', 'reviewed') AND id <> $1 AND parent_id IS DISTINCT FROM $1 AND created_at::date = current_date AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [proposal.targetId]))
       await setArchived(d.id, true, "Replaced by a later run on the same day");
-    const archived = await archiveWeak([proposal.targetId, proposal.reviewed?.targetId ?? 0]);
-    await recordDaily(proposal.targetId, archived, proposal.reviewed ? { targetId: proposal.reviewed.targetId, by: reviewerName(proposal.reviewed.view.provider), status: proposal.reviewed.view.status, summary: proposal.reviewed.view.summary ?? null, changes: proposal.reviewed.view.changes.map((c) => ({ symbol: c.symbol, from: c.from, to: c.to })) } : null);
+    const archived = await archiveWeak([proposal.targetId]);
+    await recordDaily(proposal.targetId, archived);
+    try {
+      if (opts.committee === false) throw new Error("skipped");
+      steps.review = await openReview(proposal.targetId, proposal.weights);   // the paper portfolio follows once the review is in
+    } catch (e) {
+      steps.review = { status: "unavailable", error: e instanceof Error ? e.message : String(e) };
+      steps.paper = await rebalancePaper(proposal.targetId, proposal.weights, proposal.capitalUsd);
+    }
     steps.book = { saved: proposal.targetId, archived };
 
     try { const rep = await generateReport("daily"); steps.report = { id: rep.id }; } catch (e) { steps.report = { error: String(e) }; }

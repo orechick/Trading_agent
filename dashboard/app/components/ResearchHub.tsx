@@ -141,7 +141,7 @@ export default function ResearchHub(_props: Partial<ResearchHubProps> = {}) {
       const data = await res.json();
       setAiAnalysis(data.analysis || data.insight || data.text || JSON.stringify(data));
     } catch {
-      setAiAnalysis("Failed to get AI analysis. Ensure ANTHROPIC_API_KEY is set.");
+      setAiAnalysis("Failed to get AI analysis. Try again in a minute.");
     }
     setAiLoading(false);
   };

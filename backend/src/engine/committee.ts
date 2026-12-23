@@ -1,5 +1,5 @@
 /**
- * Final review by a committee of different models. Each member independently scores the
+ * Critique of the strategy portfolio by the models the server can call. Each member independently scores the
  * proposal, lists concerns and may suggest small weight changes. Suggestions are averaged
  * and applied only inside hard bounds, so no model can take control of the portfolio.
  */
@@ -93,7 +93,7 @@ export function applyAdjustments(weights: Record<string, number>, reviews: Revie
 }
 
 export async function reviewProposal(b: ProposalBrief): Promise<CommitteeResult> {
-  const members = (["claude", "gemini"] as Provider[]).filter(hasProvider);
+  const members = (["gemini"] as Provider[]).filter(hasProvider);
   if (!members.length) return { reviews: [], weights: { ...b.weights }, applied: {}, consensusScore: null, status: "unavailable" };
   const prompt = buildPrompt(b);
   const reviews = await Promise.all(members.map(async (provider): Promise<Review> => {

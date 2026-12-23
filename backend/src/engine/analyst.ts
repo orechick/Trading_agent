@@ -2,7 +2,7 @@
  * The daily review: a model reads today's news, new company filings, accounts and price moves for the
  * strategy's holdings, and may change the mix within fixed limits. The result is kept beside the
  * untouched strategy portfolio, so the two can be compared on what really happens next.
- * Claude does this when its key is set; otherwise Gemini does.
+ * A Claude session writes it (see reviews.ts); when none arrives in time, the model below does.
  */
 import { q } from "../db.js";
 import type { PriceMatrix } from "../data/prices.js";
@@ -109,17 +109,22 @@ export function applyReview(b: ReviewInput, changes: { symbol: string; delta: nu
   return capStocks(enforceMix(kept, b.m.assets, b.mix, priced, maxStock), b.m.assets, priced, maxStock);
 }
 
-export async function dailyReview(b: ReviewInput): Promise<{ weights: Record<string, number>; view: AnalystView }> {
-  const ts = new Date().toISOString(), read = { news: 0, filings: 0, accounts: 0 };
-  if (!routeFor("complex").length) return { weights: { ...b.weights }, view: { status: "unavailable", changes: [], read, ts, error: "No model key is set." } };
+export const REVIEW_SYSTEM = "You are a careful portfolio analyst. You change little, and only for reasons you can point to.";
+
+/** Turn a reviewer's raw answer into checked weights and the record shown to the investor. */
+export function finishReview(raw: any, b: ReviewInput, evidence: Evidence[], by: { provider: Provider; model: string }): { weights: Record<string, number>; view: AnalystView } {
+  const count = (k: Evidence["kind"]) => evidence.filter((e) => e.kind === k).length, read = { news: count("news"), filings: count("filing"), accounts: count("accounts") };
+  const parsed = parseReview(raw, b, evidence), weights = applyReview(b, parsed.changes);
+  const changes = parsed.changes.map((c) => ({ symbol: c.symbol, from: b.weights[c.symbol] ?? 0, to: weights[c.symbol] ?? 0, reason: c.reason, evidence: c.evidence })).filter((c) => Math.abs(c.to - c.from) > 0.0005);
+  return { weights: changes.length ? weights : { ...b.weights }, view: { status: changes.length ? "changed" : "unchanged", ...by, summary: parsed.summary, changes, read, ts: new Date().toISOString() } };
+}
+
+export async function dailyReview(b: ReviewInput, facts?: Evidence[]): Promise<{ weights: Record<string, number>; view: AnalystView }> {
+  const none = (error: string) => ({ weights: { ...b.weights }, view: { status: "unavailable" as const, changes: [], read: { news: 0, filings: 0, accounts: 0 }, ts: new Date().toISOString(), error } });
+  if (!routeFor("complex").length) return none("No model key is set.");
   try {
-    const evidence = await gatherEvidence([...new Set([...Object.keys(b.weights), ...(b.candidates ?? [])])], b.m);
-    for (const e of evidence) if (e.kind === "news") read.news++; else if (e.kind === "filing") read.filings++; else if (e.kind === "accounts") read.accounts++;
-    const r = await callLLM("complex", buildReviewPrompt(b, evidence), { json: true, maxTokens: 6000, system: "You are a careful portfolio analyst. You change little, and only for reasons you can point to." });
-    const parsed = parseReview(parseJson(r.text), b, evidence), weights = applyReview(b, parsed.changes);
-    const changes = parsed.changes.map((c) => ({ symbol: c.symbol, from: b.weights[c.symbol] ?? 0, to: weights[c.symbol] ?? 0, reason: c.reason, evidence: c.evidence })).filter((c) => Math.abs(c.to - c.from) > 0.0005);
-    return { weights: changes.length ? weights : { ...b.weights }, view: { status: changes.length ? "changed" : "unchanged", provider: r.provider, model: r.model, summary: parsed.summary, changes, read, ts } };
-  } catch (e) {
-    return { weights: { ...b.weights }, view: { status: "unavailable", changes: [], read, ts, error: e instanceof Error ? e.message.slice(0, 300) : String(e) } };
-  }
+    const evidence = facts ?? await gatherEvidence([...new Set([...Object.keys(b.weights), ...(b.candidates ?? [])])], b.m);
+    const r = await callLLM("complex", buildReviewPrompt(b, evidence), { json: true, maxTokens: 6000, system: REVIEW_SYSTEM });
+    return finishReview(parseJson(r.text), b, evidence, { provider: r.provider, model: r.model });
+  } catch (e) { return none(e instanceof Error ? e.message.slice(0, 300) : String(e)); }
 }

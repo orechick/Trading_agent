@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || "postgres://trader:trader@localhost/trading_test";
-delete process.env.ANTHROPIC_API_KEY; delete process.env.GOOGLE_AI_API_KEY;
+delete process.env.GOOGLE_AI_API_KEY;
 
 import { closeDb, getPool, migrate, prune, q, q1 } from "../src/db.js";
 import { setProviders } from "../src/data/providers.js";
 import { seedUniverse, listAssets } from "../src/data/universe.js";
 import { dataHealth, liveQuote, loadMatrix, refreshPrices, refreshQueue, refreshSymbol, addDays, today } from "../src/data/prices.js";
 import { runScenarios, latestScenarios, runSingleBacktest } from "../src/engine/scenarios.js";
-import { buildProposal, describeTarget, reviewPortfolio } from "../src/engine/cycle.js";
+import { deliverReview, openReview, reviewPacket, reviewPortfolio, runFallback } from "../src/engine/reviews.js";
+import { buildProposal, describeTarget } from "../src/engine/cycle.js";
 import { archiveWeak, createPortfolio, listBook, setArchived } from "../src/engine/portfolios.js";
 import { addMix, addPick, adoptMix, listBoard, listPicks, removeMix, seedBoard } from "../src/engine/ideas.js";
 import { analyzePortfolio } from "../src/engine/analysis.js";
@@ -169,6 +170,48 @@ describe("daily review on the database", () => {
       answer = { summary: "Nothing new.", changes: [] };
       expect(await reviewPortfolio(id)).toMatchObject({ targetId: null, view: { status: "unchanged" } });
     } finally { globalThis.fetch = real; delete process.env.GOOGLE_AI_API_KEY; }
+  });
+});
+
+describe("daily review over the bridge", () => {
+  const real = globalThis.fetch; let gemini = 0;
+  beforeAll(() => { globalThis.fetch = (async (u: any) => {
+    if (!String(u).includes("generativelanguage")) throw new Error("offline");
+    gemini++; return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ summary: "Gemini saw nothing.", changes: [] }) }] } }] }), { status: 200 });
+  }) as any; process.env.GOOGLE_AI_API_KEY = "test"; });
+  afterAll(() => { globalThis.fetch = real; delete process.env.GOOGLE_AI_API_KEY; });
+  const daily = async () => {
+    const id = await createPortfolio({ weights: { SPY: 40, NVDA: 8, BND: 52 }, name: "Daily" });
+    await q(`UPDATE portfolio_targets SET origin = 'daily' WHERE id = $1`, [id]);
+    await q(`INSERT INTO learning_log (kind, detail) VALUES ('daily_portfolio', $1)`, [JSON.stringify({ targetId: id, review: null })]);
+    return { id, w: { SPY: 0.4, NVDA: 0.08, BND: 0.52 } };
+  };
+  const feed = async (id: number) => (await q<any>(`SELECT detail FROM learning_log WHERE kind = 'daily_portfolio' AND (detail->>'targetId')::int = $1`, [id]))[0].detail.review;
+  const cut = (id: number, ev: string) => ({ targetId: id, review: { summary: "Guidance was cut.", changes: [{ symbol: "NVDA", delta: -0.05, reason: "cut", evidence: [ev] }, { symbol: "EVIL", delta: 0.5, reason: "x", evidence: [ev] }] } });
+
+  it("hands out the packet, keeps only checked changes and saves one Claude review", async () => {
+    const { id, w } = await daily(); await openReview(id, w);
+    expect((await feed(id)).status).toBe("waiting"); expect(await runFallback()).toBeNull(); expect(gemini).toBe(0);
+    const p: any = await reviewPacket(); expect(p).toMatchObject({ needed: true, status: "waiting", targetId: id });
+    const ev = p.prompt.match(/\[(E\d+)\] news [^\n]*Nvidia cuts guidance/)[1];
+    await expect(deliverReview({ targetId: id, review: { summary: "" } })).rejects.toMatchObject({ status: 400 });
+    const r: any = await deliverReview(cut(id, ev));
+    expect(r).toMatchObject({ status: "saved", view: "changed", notUsed: ["EVIL"] });
+    const t = (await describeTarget(`WHERE id = $1`, [r.reviewedId]))!;
+    expect(t.name).toMatch(/^Claude \d{4}-/); expect(t.explain.analyst.provider).toBe("claude"); expect(t.weights.NVDA).toBeLessThan(0.04); expect(t.weights.EVIL).toBeUndefined();
+    expect(await feed(id)).toMatchObject({ by: "Claude", targetId: r.reviewedId });
+    expect(await deliverReview(cut(id, ev))).toMatchObject({ status: "exists", reviewedId: r.reviewedId });
+    expect(await reviewPacket()).toMatchObject({ needed: false, status: "delivered" });
+  });
+  it("lets Gemini review after the deadline, and a late Claude review replace it", async () => {
+    const old = await daily(); await openReview(old.id, old.w, 60);
+    const { id, w } = await daily(); await openReview(id, w, 0);
+    const f: any = await runFallback(); expect(gemini).toBe(1); expect(f).toMatchObject({ targetId: id, status: "saved" }); expect(await feed(id)).toMatchObject({ by: "Gemini" });
+    expect(await runFallback()).toBeNull();
+    await expect(deliverReview({ targetId: old.id, review: { summary: "late", changes: [] } })).rejects.toMatchObject({ status: 409 });
+    const r: any = await deliverReview({ targetId: id, review: { summary: "Nothing new.", changes: [] } });
+    expect(r).toMatchObject({ status: "saved", view: "unchanged" }); expect(await feed(id)).toMatchObject({ by: "Claude" });
+    expect((await describeTarget(`WHERE id = $1`, [f.reviewedId]))!.archiveReason).toBe("Replaced by Claude's review");
   });
 });
 

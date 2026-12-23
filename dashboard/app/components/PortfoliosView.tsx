@@ -41,6 +41,7 @@ export default function PortfoliosView({ onOpen, onNew, onOptimize, refresh }: {
           <button aria-label="Dismiss" className="ml-auto px-1" style={muted} onClick={() => { setSeen(today.id); try { localStorage.setItem(SEEN, String(today.id)); } catch { /* private window */ } }}>✕</button></div>
         {arr(today.detail.added).length > 0 && <p><span style={{ color: "var(--green)" }}>Added</span> {arr<string>(today.detail.added).map((s) => <Sym key={s} s={s} className="mr-2" />)}</p>}
         {arr(today.detail.removed).length > 0 && <p><span style={{ color: "var(--red)" }}>Removed</span> {arr<string>(today.detail.removed).map((s) => <Sym key={s} s={s} className="mr-2" />)}</p>}
+        {today.detail.review?.status === "waiting" && <p className="pt-1.5 border-t" style={{ ...muted, borderColor: "var(--border)" }} data-testid="review-waiting">Claude’s review is on its way. If it is not here by {dateTime(today.detail.review.until)}, Gemini writes it.</p>}
         {today.detail.review?.targetId && <div className="pt-1.5 border-t space-y-1" style={{ borderColor: "var(--border)" }} data-testid="today-review"><button className="font-bold hover:underline" onClick={() => onOpen(today.detail.review.targetId)}>{today.detail.review.by}’s version</button> {arr(today.detail.review.changes).map((c: any) => <span key={c.symbol} className="mr-2"><Sym s={c.symbol} /> <span style={{ color: signColor(c.to - c.from) }}>{pct(c.to - c.from, 1, true)}</span></span>)}<p style={{ color: "var(--text-secondary)" }}>{today.detail.review.summary}</p></div>}
         {arr(today.detail.archived).map((a: any) => <p key={a.id} style={muted}>Archived <button className="underline" onClick={() => onOpen(a.id)}>{a.name}</button>: {a.reason}</p>)}
       </div>}
@@ -82,7 +83,7 @@ export default function PortfoliosView({ onOpen, onNew, onOptimize, refresh }: {
       )}
 
       {last != null && <div className="card !p-4 text-xs flex items-center gap-4 flex-wrap"><b>Autopilot</b><span style={muted}>paper money, follows the daily portfolio</span><span className="mono font-bold ml-auto">{usd(last)}</span><span className="mono font-bold" style={{ color: signColor(last / first - 1) }}>{pct(last / first - 1, 2, true)}</span><Spark v={nav.map((n: any) => Number(n.nav))} /></div>}
-      {feed?.lastRun && <p className="text-[11px]" style={muted}>{feed.running ? "Today’s run is in progress." : `Last daily run: ${dateTime(feed.lastRun.finished_at ?? feed.lastRun.started_at)}${feed.lastRun.status === "done" ? "" : ` (${feed.lastRun.status}${feed.lastRun.error ? `: ${feed.lastRun.error}` : ""})`}`} Runs every weekday after the US close.</p>}
+      {feed?.lastRun && <p className="text-[11px]" style={muted}>{feed.running ? "Today’s run is in progress." : `Last daily run: ${dateTime(feed.lastRun.finished_at ?? feed.lastRun.started_at)}${feed.lastRun.status === "done" ? "" : ` (${feed.lastRun.status}${feed.lastRun.error ? `: ${feed.lastRun.error}` : ""})`}`} Runs every weekday after the US close. Claude reviews the result, or Gemini if Claude’s review does not arrive.</p>}
 
       {cmp && <Modal wide title="Compare" onClose={() => setCmp(null)}>{cmp.loading ? <div className="py-10 text-center"><Spinner /></div> : <div className="space-y-4" data-testid="compare-view">
         <Periods value={cmp.years} onChange={compare} />

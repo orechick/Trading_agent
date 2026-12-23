@@ -3,6 +3,7 @@ import { evaluateAllIndicators } from "./services/indicators.js";
 import { checkAlerts, sendTelegramAlert } from "./services/alerts.js";
 import { fetchAllNews } from "./services/news.js";
 import { dbReady } from "./db.js";
+import { runFallback } from "./engine/reviews.js";
 import { intradayRefresh, runCycle } from "./engine/cycle.js";
 
 let lastIndicatorRun: { indicators: Awaited<ReturnType<typeof evaluateAllIndicators>>; ts: number } | null = null;
@@ -49,6 +50,12 @@ async function runIntraday() {
   catch (err) { console.error("[cron] Intraday refresh failed:", err); }
 }
 
+async function runReviewFallback() {
+  if (!dbReady()) return;
+  try { const r = await runFallback(); if (r) console.log("[cron] No Claude review in time, Gemini reviewed", JSON.stringify(r)); }
+  catch (err) { console.error("[cron] Review fallback failed:", err); }
+}
+
 /** The most recent weekday 22:30 UTC in the past. */
 export function lastScheduledRun(now = new Date()): Date {
   const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 22, 30));
@@ -75,6 +82,8 @@ export function startCronJobs() {
   // full learning cycle once a day after the US close; price refresh through the trading day (UTC)
   cron.schedule("30 22 * * 1-5", runDailyCycle, { timezone: "UTC" });
   cron.schedule("5 8-21/2 * * 0-5", runIntraday, { timezone: "UTC" });
+  // Gemini steps in when no Claude review of the daily portfolio was delivered in time
+  cron.schedule("*/5 * * * *", runReviewFallback);
   if (dbReady()) catchUp();
 
   cron.schedule("*/15 * * * *", runIndicatorCheck);

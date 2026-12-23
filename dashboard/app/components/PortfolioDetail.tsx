@@ -46,7 +46,7 @@ export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; on
         </div>
         <div className="flex gap-2 flex-wrap sm:ml-auto text-xs">
           {t.status !== "active" && <button className="btn-primary text-xs" data-testid="choose" onClick={() => act(`target/${id}/approve`, { method: "POST" })}>Choose this</button>}
-          <button className="btn-outline text-xs" data-testid="review" disabled={rev.busy} onClick={review}>{rev.busy ? <><Spinner /> Reading news and reports</> : "Review today’s news"}</button>
+          <button className="btn-outline text-xs" data-testid="review" title="Written now by Gemini" disabled={rev.busy} onClick={review}>{rev.busy ? <><Spinner /> Reading news and reports</> : "Review today’s news"}</button>
           <button className="btn-outline text-xs" data-testid="edit" onClick={() => setEdit(true)}>Edit</button>
           <button className="btn-outline text-xs" onClick={() => act(`portfolios/${id}`, { method: "PATCH", body: { pinned: !t.pinned } })}>{t.pinned ? "Unpin" : "Pin"}</button>
           {t.archivedAt ? <button className="btn-outline text-xs" onClick={() => act(`portfolios/${id}/restore`, { method: "POST" })}>Restore</button> : <button className="btn-outline text-xs" onClick={() => act(`portfolios/${id}/archive`, { method: "POST" }, true)}>Archive</button>}
@@ -55,10 +55,10 @@ export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; on
       </div>
       <ErrorBox error={err} />
       {rev.note && <div className="card !p-4 text-xs" data-testid="review-note"><b>No change.</b> {rev.note}</div>}
-      {an0 && <Section title={`What ${by} changed`} right={t.parentId && <button className="text-xs underline" style={{ color: "var(--accent-light)" }} onClick={() => onOpen(t.parentId)}>Strategy only</button>}>
+      {an0 && <Section title={arr(an0.changes).length ? `What ${by} changed` : `${by} changed nothing`} right={t.parentId && <button className="text-xs underline" style={{ color: "var(--accent-light)" }} onClick={() => onOpen(t.parentId)}>Strategy only</button>}>
         <div data-testid="analyst"><p className="text-xs leading-relaxed mb-3" style={{ color: "var(--text-secondary)" }}>{an0.summary}</p>
           <div className="space-y-3">{arr(an0.changes).map((c: any) => <div key={c.symbol} className="text-xs"><Sym s={c.symbol} /> <span className="mono" style={{ color: signColor(c.to - c.from) }}>{pct(c.from)} → {pct(c.to)}</span> {c.reason}{arr(c.evidence).filter((e: any) => /^https?:/.test(e.url ?? "")).map((e: any) => <a key={e.id} href={e.url} target="_blank" rel="noreferrer" className="block underline truncate mt-0.5" style={muted}>{e.date} · {e.text}</a>)}</div>)}</div>
-          <p className="text-[11px] mt-3" style={muted}>Read {an0.read.news} headlines, {an0.read.filings} new filings and the accounts of {an0.read.accounts} companies · {dateTime(an0.ts)}</p></div>
+          <p className="text-[11px] mt-3" style={muted}>Read {an0.read.news} headlines, {an0.read.filings} new filings and the accounts of {an0.read.accounts} companies · {an0.provider === "claude" ? "daily Claude session" : an0.model} · {dateTime(an0.ts)}</p></div>
       </Section>}
       <div className="flex gap-1 border-b" style={{ borderColor: "var(--border)" }} role="tablist">{TABS.map((x) => <button key={x} role="tab" aria-selected={tab === x} onClick={() => setTab(x)} className="px-3 py-2 text-xs font-semibold" style={tab === x ? { borderBottom: "2px solid var(--accent)" } : muted}>{x}</button>)}</div>
 

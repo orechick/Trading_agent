@@ -261,6 +261,18 @@ ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS archive_reason TEXT;
 ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS overview JSONB;
 UPDATE signals SET title = replace(replace(replace(replace(replace(title, '&quot;', '"'), '&#39;', ''''), '&lt;', '<'), '&gt;', '>'), '&amp;', '&') WHERE title ~ '&(quot|#39|lt|gt|amp);';
+CREATE TABLE IF NOT EXISTS review_packets (            -- one per daily portfolio: what the reviewer gets, and who answered
+  target_id    INT PRIMARY KEY REFERENCES portfolio_targets(id) ON DELETE CASCADE,
+  weights      JSONB NOT NULL,
+  candidates   JSONB NOT NULL DEFAULT '[]',
+  evidence     JSONB NOT NULL DEFAULT '[]',
+  status       TEXT NOT NULL DEFAULT 'waiting',        -- waiting | done | expired
+  provider     TEXT,                                   -- claude | gemini
+  reviewed_id  INT,
+  fallback_at  TIMESTAMPTZ NOT NULL,
+  settled_at   TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS fundamentals (
   symbol      TEXT PRIMARY KEY,
   data        JSONB NOT NULL,
@@ -335,6 +347,7 @@ export async function prune(): Promise<void> {
   await q(`DELETE FROM backtests WHERE run_id NOT IN (SELECT id FROM runs WHERE kind = 'scenarios' AND status = 'done' ORDER BY id DESC LIMIT 3)
            AND run_id NOT IN (SELECT id FROM runs WHERE status = 'running')`);
   await q(`DELETE FROM price_fetch_log WHERE ts < now() - interval '14 days'`);
+  await q(`DELETE FROM review_packets WHERE created_at < now() - interval '30 days'`);
   await q(`DELETE FROM signals WHERE published < now() - interval '180 days'`);
 }
 

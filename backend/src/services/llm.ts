@@ -1,6 +1,6 @@
 export interface LLMAnalysis {
   id: string;
-  provider: "claude" | "gemini" | "composio";
+  provider: "gemini" | "composio";
   prompt: string;
   response: string;
   model: string;
@@ -24,43 +24,6 @@ const MAX_HISTORY = 100;
 
 // Direct Google Generative Language API model (env-overridable). "gemini-2.0-flash" now 404s for new keys.
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
-
-export async function analyzeWithClaude(prompt: string, context?: string): Promise<LLMAnalysis> {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) {
-    return mockAnalysis("claude", prompt, "Claude API key not configured. Set ANTHROPIC_API_KEY environment variable.");
-  }
-
-  try {
-    const { default: Anthropic } = await import("@anthropic-ai/sdk");
-    const client = new Anthropic({ apiKey });
-
-    const systemPrompt = `You are an expert financial analyst and portfolio manager. Analyze market data, research, and portfolio allocations with precision. ${context ? `Context: ${context}` : ""}`;
-
-    const message = await client.messages.create({
-      model: process.env.CLAUDE_MODEL || "claude-sonnet-5-5",
-      max_tokens: 2048,
-      system: systemPrompt,
-      messages: [{ role: "user", content: prompt }],
-    });
-
-    const text = message.content.map(b => b.type === "text" ? b.text : "").join("");
-    const result: LLMAnalysis = {
-      id: `claude_${Date.now()}`,
-      provider: "claude",
-      prompt,
-      response: text,
-      model: message.model,
-      tokens: (message.usage?.input_tokens ?? 0) + (message.usage?.output_tokens ?? 0),
-      ts: Date.now(),
-    };
-    analysisHistory.unshift(result);
-    if (analysisHistory.length > MAX_HISTORY) analysisHistory.length = MAX_HISTORY;
-    return result;
-  } catch (err) {
-    return mockAnalysis("claude", prompt, `Claude API error: ${err instanceof Error ? err.message : String(err)}`);
-  }
-}
 
 export async function analyzeWithGemini(prompt: string, context?: string): Promise<LLMAnalysis> {
   const apiKey = process.env.GOOGLE_AI_API_KEY;
@@ -267,11 +230,10 @@ function parseInsight(text: string): MarketInsight {
   if (!summary) summary = text.slice(0, 200);
   if (keyPoints.length === 0) keyPoints.push("Market analysis pending detailed data");
 
-  return { summary, keyPoints, sentiment, confidence, recommendations, sources: ["Claude AI Analysis"] };
+  return { summary, keyPoints, sentiment, confidence, recommendations, sources: ["AI analysis"] };
 }
 
-export function pickProvider(): "claude" | "composio" | "gemini" | "none" {
-  if (process.env.ANTHROPIC_API_KEY) return "claude";
+export function pickProvider(): "composio" | "gemini" | "none" {
   if (process.env.COMPOSIO_API_KEY) return "composio";
   if (process.env.GOOGLE_AI_API_KEY) return "gemini";
   return "none";
@@ -279,20 +241,19 @@ export function pickProvider(): "claude" | "composio" | "gemini" | "none" {
 
 export async function analyzeAuto(prompt: string, context?: string): Promise<LLMAnalysis> {
   switch (pickProvider()) {
-    case "claude": return analyzeWithClaude(prompt, context);
     case "composio": return analyzeWithComposioGemini(prompt, context);
     case "gemini": return analyzeWithGemini(prompt, context);
-    default: return mockAnalysis("claude", prompt, "No LLM configured. Set ANTHROPIC_API_KEY, or COMPOSIO_API_KEY (Composio Gemini), or GOOGLE_AI_API_KEY on the backend.");
+    default: return mockAnalysis("gemini", prompt, "No LLM configured. Set COMPOSIO_API_KEY (Composio Gemini), or GOOGLE_AI_API_KEY on the backend.");
   }
 }
 
-function mockAnalysis(provider: "claude" | "gemini" | "composio", prompt: string, message: string): LLMAnalysis {
+function mockAnalysis(provider: "gemini" | "composio", prompt: string, message: string): LLMAnalysis {
   return {
     id: `${provider}_mock_${Date.now()}`,
     provider,
     prompt,
     response: message,
-    model: provider === "claude" ? "mock" : "mock",
+    model: "mock",
     tokens: 0,
     ts: Date.now(),
   };

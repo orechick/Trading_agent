@@ -9,7 +9,9 @@ import { currentWeights, latestScenarios, loadPool, runScenarios, runSingleBackt
 import { collectSignals, currentViews, DEFAULT_SOURCE_WEIGHTS } from "../engine/signals.js";
 import { llmStatus } from "../engine/llmRouter.js";
 import { DEFAULT_PROFILE, evalDays, getProfile, paperState, proposeStrategies, sweepOptions, type Profile } from "../engine/learning.js";
-import { buildProposal, cycleRunning, describeTarget, reviewPortfolio, runCycle } from "../engine/cycle.js";
+import { buildProposal, cycleRunning, describeTarget, runCycle } from "../engine/cycle.js";
+import { BridgeError, deliverReview, reviewPacket, reviewPortfolio, reviewSource } from "../engine/reviews.js";
+import { requireBridgeToken } from "../auth.js";
 import { cleanMaxStock, cleanMix, mixKey } from "../engine/regions.js";
 import { comparePortfolios, createPortfolio, getBook, listBook, PERIODS, portfolioPerformance, portfolioRow, saveBook, setArchived } from "../engine/portfolios.js";
 import { addMix, addPick, adoptMix, listBoard, listPicks, removeMix, removePick } from "../engine/ideas.js";
@@ -42,7 +44,7 @@ engine.get("/api/system/status", async (_req, res) => {
       q1<any>(`SELECT id, status, started_at, finished_at, summary FROM runs WHERE kind = 'cycle' ORDER BY id DESC LIMIT 1`),
       q<any>(`SELECT source, ok, items, error, ts FROM source_health ORDER BY source`),
     ]);
-    res.json({ ...base, counts, lastCycle, sources });
+    res.json({ ...base, counts, lastCycle, sources, reviewer: await reviewSource() });
   } catch (e) { res.json({ ...base, error: String(e) }); }
 });
 
@@ -68,6 +70,13 @@ engine.post("/api/data/ingest", express.json({ limit: "4mb" }), h(async (req, re
   if (!known.has(symbol)) return res.status(400).json({ error: `Unknown symbol ${symbol}` });
   res.json(await ingestBars(symbol, Array.isArray(req.body?.bars) ? req.body.bars : [], `${String(req.body?.source ?? "manual").slice(0, 20)}-ingest`));
 }));
+
+// ---------- bridge: the daily review written by a Claude session ----------
+const bridged = (fn: (req: Request) => Promise<unknown>) => h(async (req, res) => {
+  try { res.json(await fn(req)); } catch (e) { if (e instanceof BridgeError) res.status(e.status).json({ error: e.message }); else throw e; }
+});
+engine.get("/api/bridge/review", requireBridgeToken, bridged(() => reviewPacket()));
+engine.post("/api/bridge/review", requireBridgeToken, bridged((req) => deliverReview(req.body)));
 
 // ---------- universe ----------
 engine.get("/api/universe", h(async (_req, res) => {
