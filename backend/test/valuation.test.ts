@@ -3,7 +3,7 @@ process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || "postgres://trader:t
 import { closeDb, getPool, migrate, q, q1 } from "../src/db.js";
 import { setProviders } from "../src/data/providers.js";
 import { seedUniverse } from "../src/data/universe.js";
-import { addDays, fillGaps, latestUsdPrices, refreshPrices, today } from "../src/data/prices.js";
+import { addDays, fillGaps, lastExpectedSession, latestUsdPrices, refreshPrices, today } from "../src/data/prices.js";
 import { createPortfolio, deletePortfolio, hideDraft, listBook, trackDraft, undoDelete } from "../src/engine/portfolios.js";
 import { describeTarget } from "../src/engine/cycle.js";
 import { markPaper, rebalancePaper } from "../src/engine/learning.js";
@@ -23,11 +23,12 @@ const backdate = (id: number, days: number) => q(`UPDATE portfolio_targets SET c
 describe("one calculation of money", () => {
   it("contributions add up to the return, and every screen shows the same value", async () => {
     const id = await createPortfolio({ name: "A", weights: W }); await backdate(id, 40);
+    await createPortfolio({ name: "Israel only", weights: { "LUMI.TA": 1 } });
     const list = (await listBook("active")).portfolios.find((p) => p.id === id)!.live, t = (await describeTarget(`WHERE id = $1`, [id]))!, h = t.money.holdings;
     expect(list.days).toBeGreaterThan(15); expect(list.ret).not.toBe(0);
     expect(h.reduce((a, x) => a + x.contribution, 0)).toBeCloseTo(list.ret, 9);
     expect(h.reduce((a, x) => a + x.gain, 0)).toBeCloseTo(list.gain, 6);
-    expect(t.money.value).toBe(list.value); expect(t.holdings.reduce((a, x) => a + x.usd, 0)).toBeCloseTo(list.value, 6);
+    expect(t.money.value).toBe(list.value); expect([t.money.start, t.money.days]).toEqual([list.start, list.days]); expect(t.holdings.reduce((a, x) => a + x.usd, 0)).toBeCloseTo(list.value, 6);
     expect(list.value).toBeCloseTo(list.invested * (1 + list.ret), 6);
     const m = (await valuePortfolios([{ id, weights: W, capital_usd: 1000, created_at: new Date(Date.now() - 40 * 864e5) }])).get(id)!;
     for (const x of m.holdings) expect(x.contribution).toBeCloseTo(W[x.symbol as keyof typeof W] * x.ret!, 12);
@@ -85,6 +86,13 @@ describe("missing sessions", () => {
     const r = await fillGaps(["NVDA", "SPY", "NVDA", "LUMI.TA"].sort((a) => (a === "SPY" ? -1 : 1)));
     expect(r.filled).toBe(2); expect(await at("NVDA", gap)).toBeCloseTo(was, 6); expect(await at("NVDA", shut)).toBeUndefined();
     expect((await fillGaps(["SPY", "NVDA"])).asked).toBe(0);
+    // the newest closes are late: they are filled too, and a day nobody has yet is not called a holiday
+    const last = days.filter((d) => d <= lastExpectedSession()).pop()!, drop = `UPDATE price_blocks SET closes = (SELECT array_agg(c ORDER BY x) FROM unnest(days, closes) u(x, c) WHERE DATE '2000-01-01' + x::int < $2::date), days = (SELECT array_agg(x ORDER BY x) FROM unnest(days) x WHERE DATE '2000-01-01' + x::int < $2::date) WHERE symbol = $1 AND year = extract(year FROM $2::date)`;
+    for (const s of ["SPY", "NVDA"]) await q(drop, [s, last]);
+    const late = await at("NVDA", last); expect(late).toBeUndefined();
+    const all = { ...full }; for (const s of ["SPY", "NVDA"]) full[s] = full[s].filter((b) => b.date < last);
+    await fillGaps(["SPY", "NVDA"]); expect(await at("NVDA", last)).toBeUndefined();
+    Object.assign(full, all); await fillGaps(["SPY", "NVDA"]); expect(await at("NVDA", last)).toBeCloseTo(all.NVDA.find((b) => b.date === last)!.close, 6);
     expect(add({ x: (await latestUsdPrices(["NVDA"])).NVDA.price })).toBeGreaterThan(0);
   });
 });

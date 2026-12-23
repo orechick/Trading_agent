@@ -6,7 +6,7 @@
  * The autopilot is a paper account: it starts with the same capital, but really trades, so it also pays costs.
  */
 import { q, q1 } from "../db.js";
-import { addDays, latestUsdPrices, loadMatrix, today, type PriceMatrix } from "../data/prices.js";
+import { addDays, latestUsdPrices, loadMatrix, type PriceMatrix } from "../data/prices.js";
 import { paperState } from "./learning.js";
 import { sinceSaved } from "./portfolios.js";
 
@@ -32,13 +32,11 @@ export function valueRow(m: PriceMatrix, r: { weights: Record<string, number>; c
   return { invested, value: invested * (1 + ret), gain: invested * ret, ret, benchmark: days ? l!.benchmark : null, days, start: l?.start ?? null, holdings, priceDate: seen[seen.length >> 1] ?? null };
 }
 
-/** Value any number of saved portfolios from one set of stored closes. */
+/** Value saved portfolios. Each gets its own calendar, so a list and a single page give the same dates as well as the same money. */
 export async function valuePortfolios(rows: any[]): Promise<Map<number, Money>> {
-  if (!rows.length) return new Map();
-  const symbols = [...new Set(rows.flatMap((r) => Object.keys(r.weights)))], first = rows.map(savedOn).sort()[0];
-  const [m, px] = await Promise.all([loadMatrix({ start: addDays(first, -20), symbols: [...new Set([...symbols, "SPY", "BND"])], includeInactive: true }), latestUsdPrices(symbols)]);
-  const dates = Object.fromEntries(Object.entries(px).map(([s, p]) => [s, p.date]));
-  return new Map(rows.map((r) => [r.id as number, valueRow(m, r, dates)]));
+  const px = await latestUsdPrices([...new Set(rows.flatMap((r) => Object.keys(r.weights)))]), dates = Object.fromEntries(Object.entries(px).map(([s, p]) => [s, p.date])), out = new Map<number, Money>();
+  for (const r of rows) out.set(r.id, valueRow(await loadMatrix({ start: addDays(savedOn(r), -20), symbols: [...new Set([...Object.keys(r.weights), "SPY", "BND"])], includeInactive: true }), r, dates));
+  return out;
 }
 
 export async function pricesUpdatedAt(): Promise<string | null> {

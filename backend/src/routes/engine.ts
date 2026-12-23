@@ -1,6 +1,6 @@
 import express, { Router, type Request, type Response } from "express";
 import { dbConfigured, dbError, dbReady, getPool, q, q1, getSetting, setSetting } from "../db.js";
-import { dataHealth, ingestBars, liveQuote, loadMatrix, refreshPrices, refreshSymbol, addDays, today } from "../data/prices.js";
+import { dataHealth, fillGaps, ingestBars, liveQuote, loadMatrix, refreshPrices, refreshSymbol, addDays, today } from "../data/prices.js";
 import { generateReport } from "../engine/report.js";
 import { FAMILY_LABELS, ML_FEATURES, requiredHistory, ridgeModel, type Family } from "../engine/strategies.js";
 import { allProviders } from "../data/providers.js";
@@ -56,6 +56,12 @@ engine.post("/api/data/refresh", h(async (req, res) => {
   const symbols = Array.isArray(req.body?.symbols) ? req.body.symbols.map(String) : undefined;
   const r = await refreshPrices(symbols, { force: !!req.body?.force });
   res.json({ updated: r.filter((x) => x.ok && !x.skipped).length, upToDate: r.filter((x) => x.skipped).length, failed: r.filter((x) => !x.ok), results: r });
+}));
+/** Fill missing closes of followed symbols now. Takes minutes on a free price plan, so it answers at once. */
+engine.post("/api/data/gaps", h(async (_req, res) => {
+  const symbols = ["SPY", "BND", ...(await trackedSymbols())];
+  fillGaps(symbols).then((r) => console.log("[prices] gaps", JSON.stringify(r)), (e) => console.error("[prices] gaps failed:", e));
+  res.status(202).json({ symbols: symbols.length });
 }));
 engine.get("/api/quote/:symbol", h(async (req, res) => {
   const quote = await liveQuote(req.params.symbol);
