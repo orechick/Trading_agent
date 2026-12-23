@@ -6,7 +6,7 @@ import { flexConfigured } from "@/lib/investments";
 import { ActionForm } from "@/components/ActionForm";
 import { SyncWatcher } from "@/components/SyncWatcher";
 import { ocrConfigured } from "@/lib/ocr";
-import { tradingConfigured, tradingSummary } from "@/lib/backend";
+import { tradingAlive, tradingConfigured } from "@/lib/backend";
 import { Chip, PageHeader } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { logout, pullFlex, saveSettings, syncNow } from "@/lib/actions";
@@ -25,7 +25,7 @@ export default async function SettingsPage() {
     q<{ tx: string; first: string | null; last: string | null; docs: string }>("SELECT (SELECT count(*) FROM transactions) AS tx, (SELECT min(cashflow_month) FROM transactions) AS first, (SELECT max(cashflow_month) FROM transactions) AS last, (SELECT count(*) FROM documents) AS docs"),
     getSetting<number>("emergency_months", 4),
     getSetting<number | null>("usd_ils", null),
-    tradingSummary(),
+    tradingAlive(),
     syncRunning(),
     getSetting<{ ok: boolean; message: string; at: string } | null>("ibkr_status", null),
     q<{ hub: string; db: string }>(
@@ -36,7 +36,7 @@ export default async function SettingsPage() {
   const mb = (bytes: string) => `${(Number(bytes) / 1_048_576).toFixed(1)}MB`;
   const CONNECTIONS: [string, boolean, string][] = [
     ["RiseUp", riseupConfigured(), riseupConfigured() ? "טוקן מוגדר · קריאה בלבד" : "חסר RISEUP_PAT"],
-    ["Trading Agent", Boolean(trading), tradingConfigured() ? (trading ? "מחובר" : "מוגדר אך לא עונה") : "חסר BACKEND_URL"],
+    ["Trading Agent", trading, tradingConfigured() ? (trading ? "מחובר" : "מוגדר אך לא עונה") : "חסר BACKEND_URL"],
     ["Interactive Brokers", flexConfigured() && ibkr?.ok !== false, flexConfigured() ? (ibkr?.message ?? "מוגדר · עדיין לא נמשך") : "חסר IBKR_FLEX_TOKEN או IBKR_FLEX_QUERY_ID"],
     ["זיהוי מסמכים (OCR)", ocrConfigured(), ocrConfigured() ? "Gemini" : "חסר GOOGLE_AI_API_KEY"],
     ["גישת מכונה (Bridge)", Boolean(process.env.BRIDGE_TOKEN), process.env.BRIDGE_TOKEN ? "BRIDGE_TOKEN מוגדר" : "חסר BRIDGE_TOKEN"],

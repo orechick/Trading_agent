@@ -1,15 +1,17 @@
 /** Read-only client for the Trading Agent backend. All stock logic stays there; the Hub only displays it. */
 
+import { today } from "./format";
+
 const base = () => process.env.BACKEND_URL?.replace(/\/$/, "");
 
-async function get<T>(path: string): Promise<T | null> {
+async function get<T>(path: string, timeoutMs = 8000): Promise<T | null> {
   const url = base();
   if (!url) return null;
   try {
     const token = process.env.BACKEND_API_TOKEN;
     const res = await fetch(`${url}${path}`, {
       cache: "no-store",
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: token ? { "x-api-key": token } : undefined,
     });
     if (!res.ok) return null;
@@ -55,7 +57,10 @@ export interface IbkrPositions {
 }
 
 export const tradingConfigured = () => Boolean(base());
-export const tradingSummary = () => get<TradingSummary>("/api/summary");
+/** Computed on demand over there and often slow, so pages wait for it only briefly. */
+export const tradingSummary = () => get<TradingSummary>("/api/summary", 2500);
+/** Whether the Trading Agent answers and accepts our key, from an endpoint that is quick. */
+export const tradingAlive = async () => (await get<object>("/api/target/active", 5000)) !== null;
 interface TargetHolding { symbol: string; name: string; market?: string; weight: number; assetClass?: string; kind?: string }
 interface TargetPeriod { cagr?: number; vol?: number; sharpe?: number }
 interface TradingTarget {
@@ -117,7 +122,10 @@ export async function usdIls(): Promise<number | null> {
 
 /** Latest share price in dollars from the Trading Agent, with the day it is from. */
 export async function sharePrice(symbol: string): Promise<{ price: number; asOf: string } | null> {
-  const r = await get<{ price?: number; asOf?: string }>(`/api/quote/${encodeURIComponent(symbol)}`);
-  const day = String(r?.asOf ?? "").slice(0, 10);
-  return r?.price && r.price > 0 && /^\d{4}-\d{2}-\d{2}$/.test(day) ? { price: r.price, asOf: day } : null;
+  const r = await get<{ price?: number; asOf?: string }>(`/api/quote/${encodeURIComponent(symbol)}`, 25_000);
+  if (!r?.price || !(r.price > 0)) return null;
+  // Only a stored close carries its date; a live quote is from now.
+  if (!r.asOf) return { price: r.price, asOf: today() };
+  const day = r.asOf.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? { price: r.price, asOf: day } : null;
 }

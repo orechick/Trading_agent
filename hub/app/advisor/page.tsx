@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { currentMonth, ils, monthLabel } from "@/lib/format";
 import { capacity, netWorth } from "@/lib/queries";
-import { tradingConfigured, tradingOptimization, tradingSummary } from "@/lib/backend";
+import { tradingAlive, tradingConfigured, tradingOptimization, tradingSummary } from "@/lib/backend";
 import { Chip, Empty, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
 import { saveSettings } from "@/lib/actions";
@@ -9,7 +9,7 @@ import { saveSettings } from "@/lib/actions";
 const TAX_KINDS = ["hishtalmut", "gemel_invest", "gemel", "pension"];
 
 export default async function AdvisorPage() {
-  const [cap, nw, summary, optimization] = await Promise.all([capacity(), netWorth(), tradingSummary(), tradingOptimization()]);
+  const [cap, nw, summary, optimization, alive] = await Promise.all([capacity(), netWorth(), tradingSummary(), tradingOptimization(), tradingAlive()]);
   const monthsLeft = 12 - Number(currentMonth().slice(5)) + 1;
   const dashboardUrl = process.env.TRADING_DASHBOARD_URL;
 
@@ -120,7 +120,7 @@ export default async function AdvisorPage() {
             </div>
           </>
         ) : (
-          <Empty>{summary ? "ה-Trading Agent מחובר, אך עדיין לא הורצה בו אופטימיזציה. הריצו אופטימיזציה שם כדי לראות כאן חלוקה לפי נכסים." : "ה-Trading Agent לא זמין כרגע."}</Empty>
+          <Empty>{alive ? "ה-Trading Agent מחובר, אך עדיין לא הורצה בו אופטימיזציה. הריצו אופטימיזציה שם כדי לראות כאן חלוקה לפי נכסים." : "ה-Trading Agent לא זמין כרגע."}</Empty>
         )}
         <p className="mt-3 text-xs text-muted">
           ה-Trading Agent יכול למשוך את התמונה הזו בעצמו מ-<span className="num">GET /api/bridge/capacity</span> (עם BRIDGE_TOKEN), כדי להתאים את גודל התיק לתזרים האמיתי של {monthLabel(currentMonth())}.
