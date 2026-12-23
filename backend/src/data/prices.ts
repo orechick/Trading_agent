@@ -1,4 +1,4 @@
-import { q, q1 } from "../db.js";
+import { getSetting, q, q1, setSetting } from "../db.js";
 import { getProviders, allProviders, type Bar, type LiveQuote } from "./providers.js";
 import { listAssets, FX_SYMBOL, type Asset } from "./universe.js";
 
@@ -129,6 +129,42 @@ export async function refreshPrices(symbols?: string[], opts: { years?: number; 
   };
   await Promise.all(Array.from({ length: Math.min(opts.concurrency ?? 40, list.length) }, worker));
   return out;
+}
+
+/**
+ * Yahoo sometimes leaves out one day. For the symbols given, ask the keyed provider for sessions missing inside
+ * the last two weeks and store only those, scaled to our own series. SPY goes first: if it has no bar for a day
+ * either, the exchange was closed and nobody else is asked.
+ */
+export async function fillGaps(symbols: string[], days = 14, budgetMs = 5 * 60_000) {
+  const others = getProviders().filter((p) => !["yfinance", "yahoo", "ecb"].includes(p.name)), list = [...new Set(symbols)].filter((s) => !s.endsWith(".TA") && !s.includes("="));
+  if (!others.length || !list.length) return { filled: 0, asked: 0 };
+  const from = addDays(today(), -days), rows = await q<{ symbol: string; date: string; close: number }>(`SELECT symbol, date::text AS date, close::float8 AS close FROM prices WHERE symbol = ANY($1) AND date >= $2::date ORDER BY date`, [list, from]);
+  const closed = new Set(await getSetting<string[]>("closed_days", [])), deadline = Date.now() + budgetMs;
+  let filled = 0, asked = 0;
+  for (const s of list) {
+    if (Date.now() > deadline) break;
+    const have = new Map(rows.filter((r) => r.symbol === s).map((r) => [r.date, r.close])), known = [...have.keys()];
+    if (known.length < 2) continue;
+    const gaps: string[] = [];
+    for (let d = addDays(known[0], 1); d < known[known.length - 1]; d = addDays(d, 1)) { const w = new Date(d + "T00:00:00Z").getUTCDay(); if (w !== 0 && w !== 6 && !have.has(d) && !closed.has(d)) gaps.push(d); }
+    if (!gaps.length) continue;
+    for (const p of others.filter((x) => x.supports?.(s) ?? true)) {
+      try {
+        asked++;
+        const bars = new Map((await p.history(s, known[0])).map((b) => [b.date, b.close])), add: { date: string; close: number }[] = [];
+        for (const g of gaps) {
+          const near = known.filter((d) => d < g && bars.has(d)).pop(), c = bars.get(g);
+          if (c != null && near) add.push({ date: g, close: (c * have.get(near)!) / bars.get(near)! });
+          else if (c == null && near && s === "SPY") closed.add(g);
+        }
+        if (add.length) { await storeBars(s, add, p.name, false); filled += add.length; }
+        break;
+      } catch { /* next provider */ }
+    }
+  }
+  await setSetting("closed_days", [...closed].filter((d) => d >= from));
+  return { filled, asked };
 }
 
 export interface PriceMatrix {

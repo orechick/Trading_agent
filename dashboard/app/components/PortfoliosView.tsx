@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, arr, dateTime, errMsg, num, pct, usd } from "@/lib/engine";
-import { Badge, Empty, EquityChart, ErrorBox, muted, PALETTE, rowBorder, signColor, Spinner, Table, Td, Th } from "./ui";
+import { api, arr, dateStr, dateTime, errMsg, notifyOn, num, pct, usd } from "@/lib/engine";
+import { Badge, Empty, EquityChart, ErrorBox, Fresh, muted, PALETTE, rowBorder, signColor, Spinner, Switch, Table, Td, Th } from "./ui";
 import { Modal, Sym } from "./SymbolSheet";
+import { useDelete } from "./Safety";
 
 export const Periods = ({ value, onChange }: { value: number; onChange: (y: number) => void }) => (
   <div className="inline-flex gap-1" role="group" aria-label="Period">{[1, 3, 5, 10].map((y) => <button key={y} aria-pressed={value === y} onClick={() => onChange(y)} className="text-xs font-semibold px-2.5 py-1 rounded-lg" style={value === y ? { background: "var(--accent)", color: "#fff" } : { background: "rgba(255,255,255,0.05)", color: "var(--text-secondary)" }}>{y}Y</button>)}</div>
@@ -14,6 +15,13 @@ function Spark({ v }: { v: number[] }) {
   return <svg width="84" height="28" viewBox="0 0 84 28" aria-hidden="true"><polyline fill="none" stroke={up ? "var(--green)" : "var(--red)"} strokeWidth="1.5" points={v.map((x, i) => `${(i / (v.length - 1)) * 84},${26 - ((x - lo) / (hi - lo || 1)) * 24}`).join(" ")} /></svg>;
 }
 const SEEN = "feedSeen";
+const signed = (x: number) => { const r = Math.round(x) || 0; return `${r > 0 ? "+" : ""}${usd(r)}`; };
+
+function NotifySwitch() {
+  const [on, setOn] = useState(notifyOn), able = typeof Notification !== "undefined", blocked = able && Notification.permission === "denied";
+  const set = async (x: boolean) => { if (x && Notification.permission !== "granted") await Notification.requestPermission(); try { localStorage.setItem("notify", x ? "1" : "0"); } catch { /* private window */ } setOn(notifyOn()); };
+  return <Switch testid="notify" label="Notify me when the daily portfolio arrives" on={on} onChange={set} disabled={!able || blocked} hint={!able ? "This browser does not support notices" : blocked ? "Blocked in your browser’s site settings" : "While the app is open"} />;
+}
 
 export default function PortfoliosView({ onOpen, onNew, onOptimize, refresh }: { onOpen: (id: number) => void; onNew: () => void; onOptimize: () => void; refresh: number }) {
   const [view, setView] = useState<"active" | "archive">("active"), [d, setD] = useState<any>(null), [feed, setFeed] = useState<any>(null), [paper, setPaper] = useState<any>(null);
@@ -21,18 +29,18 @@ export default function PortfoliosView({ onOpen, onNew, onOptimize, refresh }: {
   const load = useCallback(async () => { setErr(null); try { setD(await api(`portfolios?view=${view}`)); } catch (e) { setErr(errMsg(e)); } }, [view]);
   useEffect(() => { setD(null); load(); }, [load, refresh]);
   useEffect(() => { api("portfolios/feed").then(setFeed).catch(() => {}); api("paper").then(setPaper).catch(() => {}); try { setSeen(Number(localStorage.getItem(SEEN) ?? 0)); } catch { /* private window */ } }, [refresh]);
+  const remove = useDelete();
   const act = async (id: number, what: "archive" | "restore" | "delete", name: string) => {
-    if (what === "delete" && !window.confirm(`Delete "${name}"? It will not appear in the archive.`)) return;
-    try { await api(what === "delete" ? `portfolios/${id}` : `portfolios/${id}/${what}`, { method: what === "delete" ? "DELETE" : "POST" }); setPicked((p) => p.filter((x) => x !== id)); await load(); } catch (e) { setErr(errMsg(e)); }
+    try { if (what === "delete") { if (!(await remove(id, name, load))) return; } else await api(`portfolios/${id}/${what}`, { method: "POST" }); setPicked((p) => p.filter((x) => x !== id)); await load(); } catch (e) { setErr(errMsg(e)); }
   };
   const save = async (b: object) => { try { await api("portfolios/settings", { method: "PUT", body: b }); await load(); } catch (e) { setErr(errMsg(e)); } };
   const compare = async (years = d?.settings?.periodYears ?? 3) => { setCmp({ years, loading: true }); try { setCmp(await api(`portfolios/compare?ids=${picked.join(",")}&years=${years}`)); } catch (e) { setCmp(null); setErr(errMsg(e)); } };
-  const latest = arr(feed?.items)[0], nav = arr(paper?.nav), first = nav[0]?.nav, last = nav[nav.length - 1]?.nav, set = d?.settings;
+  const latest = arr(feed?.items)[0], nav = arr(paper?.nav), money = paper?.money, set = d?.settings;
   const today = latest && latest.id > seen ? latest : null;
   return (
     <div className="space-y-4 fade-in">
       <div className="flex items-center gap-2 flex-wrap">
-        <h1 className="text-lg font-extrabold">Portfolios</h1>
+        <h1 className="text-lg font-extrabold">Portfolios</h1><Fresh at={d?.updatedAt} />
         <div className="ml-auto flex gap-2"><button onClick={onNew} className="btn-outline text-xs" data-testid="new-portfolio">+ Build my own</button><button onClick={onOptimize} className="btn-primary text-xs">Find the best</button></div>
       </div>
 
@@ -53,9 +61,9 @@ export default function PortfoliosView({ onOpen, onNew, onOptimize, refresh }: {
         {picked.length > 1 && <button onClick={() => compare()} className="btn-primary text-xs" data-testid="compare">Compare {picked.length}</button>}
       </div>
       {showSet && set && <div className="card !p-4 text-xs flex gap-5 flex-wrap items-center">
-        <label className="flex gap-2 items-center"><input type="checkbox" checked={set.autoArchive} onChange={(e) => save({ autoArchive: e.target.checked })} /> Archive weak daily portfolios</label>
+        <Switch label="Archive weak daily portfolios" on={set.autoArchive} onChange={(x) => save({ autoArchive: x })} />
         <label className="flex gap-2 items-center">Keep up to <select value={set.maxActive} onChange={(e) => save({ maxActive: Number(e.target.value) })} style={{ background: "var(--bg-subtle)", border: "1px solid var(--border)", borderRadius: 6, padding: 4 }}>{[...new Set([5, 10, 15, 25, set.maxActive])].sort((a, b) => a - b).map((n) => <option key={n}>{n}</option>)}</select></label>
-        {typeof Notification !== "undefined" && Notification.permission !== "granted" && <button className="underline" onClick={() => Notification.requestPermission().then(() => setShowSet(false))}>Notify me while the app is open</button>}
+        <NotifySwitch />
         <span style={muted}>Weak = trails a plain SPY/BND mix over the chosen period. Pinned ones always stay.</span>
       </div>}
 
@@ -72,18 +80,20 @@ export default function PortfoliosView({ onOpen, onNew, onOptimize, refresh }: {
               </div>
               <div className="hidden sm:block"><Spark v={p.score?.spark} /></div>
               <div className="text-right shrink-0"><p className="mono font-bold text-sm" style={{ color: signColor(p.score?.cagr) }}>{pct(p.score?.cagr, 1, true)}</p><p className="text-[10px]" style={muted}>a year, {set?.periodYears}Y</p></div>
-              <div className="text-right shrink-0 w-14"><p className="mono font-bold text-sm" style={{ color: p.live?.days ? signColor(p.live.ret) : "var(--text-muted)" }}>{p.live?.days ? pct(p.live.ret, 1, true) : "—"}</p><p className="text-[10px]" style={muted}>since saved</p></div>
+              <div className="text-right shrink-0 w-20" data-testid="since"><p className="mono font-bold text-sm" style={{ color: p.live.days ? signColor(p.live.ret) : "var(--text-muted)" }}>{p.live.days ? pct(p.live.ret, 2, true) : "0.00%"}</p><p className="text-[10px]" style={muted}>since saved</p></div>
             </div>
+            <p className="text-[11px] mt-2" style={muted} data-testid="since-line">{p.live.days ? <>{usd(p.live.value)} <span style={{ color: signColor(p.live.gain) }}>{signed(p.live.gain)}</span> in {p.live.days} {p.live.days === 1 ? "session" : "sessions"} · SPY/BND {pct(p.live.benchmark, 2, true)}{p.live.best && <> · best <Sym s={p.live.best.symbol} /> {signed(p.live.best.gain)}</>}{p.live.worst && <> · worst <Sym s={p.live.worst.symbol} /> {signed(p.live.worst.gain)}</>}</> : <>{usd(p.live.value)} · counts from the close of {dateStr(p.live.start)}, first result after the next close</>}</p>
             <div className="flex items-center gap-3 mt-2 text-[11px]" style={muted} onClick={(e) => e.stopPropagation()}>
-              {p.archiveReason && <span className="mr-auto">{p.archiveReason}</span>}
-              <span className="ml-auto flex gap-3">{view === "active" ? <button className="hover:underline" onClick={() => act(p.id, "archive", p.name)}>Archive</button> : <button className="hover:underline" style={{ color: "var(--accent-light)" }} onClick={() => act(p.id, "restore", p.name)}>Restore</button>}<button className="hover:underline" onClick={() => act(p.id, "delete", p.name)}>Delete</button></span>
+              {p.archiveReason && <span className="mx-auto">{p.archiveReason}</span>}
+              <button className="hover:underline" data-testid={`delete-${p.id}`} style={{ order: -1 }} onClick={() => act(p.id, "delete", p.name)}>Delete</button><span className="ml-auto">{view === "active" ? <button className="hover:underline" onClick={() => act(p.id, "archive", p.name)}>Archive</button> : <button className="hover:underline" style={{ color: "var(--accent-light)" }} onClick={() => act(p.id, "restore", p.name)}>Restore</button>}</span>
             </div>
           </div>
         ))}</div>
       )}
 
-      {last != null && <div className="card !p-4 text-xs flex items-center gap-4 flex-wrap"><b>Autopilot</b><span style={muted}>paper money, follows the daily portfolio</span><span className="mono font-bold ml-auto">{usd(last)}</span><span className="mono font-bold" style={{ color: signColor(last / first - 1) }}>{pct(last / first - 1, 2, true)}</span><Spark v={nav.map((n: any) => Number(n.nav))} /></div>}
-      {feed?.lastRun && <p className="text-[11px]" style={muted}>{feed.running ? "Today’s run is in progress." : `Last daily run: ${dateTime(feed.lastRun.finished_at ?? feed.lastRun.started_at)}${feed.lastRun.status === "done" ? "" : ` (${feed.lastRun.status}${feed.lastRun.error ? `: ${feed.lastRun.error}` : ""})`}`} Runs every weekday after the US close. Claude reviews the result, or Gemini if Claude’s review does not arrive.</p>}
+      {money && <div className="card !p-4 text-xs" data-testid="autopilot"><div className="flex items-center gap-x-4 gap-y-1 flex-wrap"><b>Autopilot</b><span style={muted}>paper money, follows the daily portfolio</span><span className="mono font-bold ml-auto">{usd(money.value)}</span><span className="mono font-bold" style={{ color: signColor(money.ret) }}>{pct(money.ret, 2, true)}</span><Spark v={nav.map((n: any) => Number(n.nav))} /></div>
+        <p className="mt-1" style={muted}>Started with {usd(money.invested)} · market {signed(money.market)} · trading costs {signed(-money.costs)} · <Fresh at={paper.updatedAt} day={money.priceDate} /></p></div>}
+      {feed?.lastRun && <p className="text-[11px]" style={muted}>{feed.running ? "Today’s run is in progress." : `Last daily run: ${dateTime(feed.lastRun.finished_at ?? feed.lastRun.started_at)}${feed.lastRun.status === "done" ? "" : ` (${feed.lastRun.status}${feed.lastRun.error ? `: ${feed.lastRun.error}` : ""})`}.`} Runs every weekday after the US close. Claude reviews the result, or Gemini if Claude’s review does not arrive.</p>}
 
       {cmp && <Modal wide title="Compare" onClose={() => setCmp(null)}>{cmp.loading ? <div className="py-10 text-center"><Spinner /></div> : <div className="space-y-4" data-testid="compare-view">
         <Periods value={cmp.years} onChange={compare} />

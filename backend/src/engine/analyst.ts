@@ -5,6 +5,7 @@
  * A Claude session writes it (see reviews.ts); when none arrives in time, the model below does.
  */
 import { q } from "../db.js";
+import { cleanNews } from "../data/newsFilter.js";
 import type { PriceMatrix } from "../data/prices.js";
 import { companyFilings, getFundamentals, type RecentFiling } from "../services/fundamentals.js";
 import { applyAdjustments, type Review } from "./committee.js";
@@ -31,8 +32,9 @@ export async function gatherEvidence(symbols: string[], m: PriceMatrix, days = 4
   const news = await q<any>(
     `SELECT symbol, title, url, source, score, published FROM (
        SELECT *, row_number() OVER (PARTITION BY symbol ORDER BY confidence * abs(score) DESC, published DESC) AS rn FROM signals
-       WHERE symbol = ANY($1) AND title IS NOT NULL AND published > now() - ($2 || ' days')::interval) t WHERE rn <= 5 ORDER BY symbol, published DESC`, [symbols, String(days)]);
-  for (const x of news) add({ symbol: x.symbol, kind: "news", text: `${x.source}: ${String(x.title).slice(0, 220)}`, url: x.url, date: new Date(x.published).toISOString().slice(0, 10) });
+       WHERE symbol = ANY($1) AND title IS NOT NULL AND published > now() - ($2 || ' days')::interval) t WHERE rn <= 15 ORDER BY symbol, rn`, [symbols, String(days)]);
+  const count: Record<string, number> = {};
+  for (const x of cleanNews<any>(news)) if ((count[x.symbol] = (count[x.symbol] ?? 0) + 1) <= 5) add({ symbol: x.symbol, kind: "news", text: `${x.publisher}: ${String(x.title).slice(0, 220)}`, url: x.url, date: new Date(x.published).toISOString().slice(0, 10) });
   const stocks = symbols.filter((s) => m.assets[s]?.kind === "stock"), todo = [...stocks], found: { s: string; filings: RecentFiling[]; accounts: string | null }[] = [];
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let s = todo.shift(); s; s = todo.shift()) {

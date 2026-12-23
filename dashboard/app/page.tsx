@@ -1,30 +1,30 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, arr } from "@/lib/engine";
-import BacktestView from "./components/BacktestView";
+import { api, arr, notifyOn } from "@/lib/engine";
 import Guide from "./components/Guide";
 import IdeasView from "./components/IdeasView";
 import MarketView from "./components/MarketView";
 import OptimizeView from "./components/OptimizeView";
 import PortfolioDetail from "./components/PortfolioDetail";
 import PortfoliosView from "./components/PortfoliosView";
+import { SafetyProvider } from "./components/Safety";
 import { SymbolProvider } from "./components/SymbolSheet";
 import WeightEditor from "./components/WeightEditor";
 
 const TABS = [
   { id: "portfolios", label: "Portfolios", icon: "M21 12a9 9 0 1 1-9-9M21 3v9h-9" },
-  { id: "optimize", label: "Optimize", icon: "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" },
+  { id: "build", label: "Build", icon: "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" },
   { id: "ideas", label: "Ideas", icon: "M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V16h8v-1.3A7 7 0 0 0 12 2z" },
   { id: "market", label: "Market", icon: "M3 3v18h18M9 17V9m4 8V5m4 12v-4" },
-  { id: "backtest", label: "Backtest", icon: "M22 12h-4l-3 9L9 3l-3 9H2" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
-/** The address bar holds where you are (#optimize, #portfolio/12), so the browser's back button works. */
+/** The address bar holds where you are (#build, #portfolio/12), so the browser's back button works. */
 function read(): { tab: Tab; id: number | null } {
   const [a, b] = window.location.hash.slice(1).split("/");
   if (a === "portfolio" && Number(b) > 0) return { tab: "portfolios", id: Number(b) };
+  if (a === "optimize" || a === "backtest") return { tab: "build", id: null };   // old links
   return { tab: TABS.find((t) => t.id === a)?.id ?? "portfolios", id: null };
 }
 
@@ -43,7 +43,7 @@ export default function Dashboard() {
       try {
         setOk((await api("health"))?.status === "ok");
         const top = arr((await api("portfolios/feed"))?.items)[0];
-        if (last !== null && top && top.id > last) { setRefresh((x) => x + 1); if (typeof Notification !== "undefined" && Notification.permission === "granted") try { new Notification("New daily portfolio", { body: `${top.detail.name}: ${top.detail.strategy ?? ""}` }); } catch { /* not supported on this device */ } }
+        if (last !== null && top && top.id > last) { setRefresh((x) => x + 1); if (notifyOn()) try { new Notification("New daily portfolio", { body: `${top.detail.name}: ${top.detail.strategy ?? ""}` }); } catch { /* not supported on this device */ } }
         last = top?.id ?? 0;
       } catch { setOk(false); }
     };
@@ -57,7 +57,7 @@ export default function Dashboard() {
       {mobile && <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={t.icon} /></svg>}<span className={mobile ? "text-[10px] font-semibold" : ""}>{t.label}</span>
     </button>));
   return (
-    <SymbolProvider onAdd={(s) => setDraft((d) => ({ ...(d ?? {}), [s]: 0.1 }))}>
+    <SafetyProvider><SymbolProvider onAdd={(s) => setDraft((d) => ({ ...(d ?? {}), [s]: 0.1 }))}>
       <div className="min-h-screen flex flex-col">
         <header className="sticky top-0 z-50 border-b" style={{ background: "var(--bg-nav)", borderColor: "var(--border)", backdropFilter: "blur(12px)" }}>
           <div className="max-w-5xl mx-auto px-4 flex items-center h-12 gap-3">
@@ -67,12 +67,12 @@ export default function Dashboard() {
           </div>
         </header>
         <main className="flex-1 max-w-5xl mx-auto w-full px-4 py-5 pb-24 md:pb-8">
-          {at.id ? <PortfolioDetail key={at.id} id={at.id} onBack={() => go("portfolios")} onOpen={open} /> : at.tab === "portfolios" ? <PortfoliosView refresh={refresh} onOpen={open} onNew={() => setDraft({})} onOptimize={() => go("optimize")} /> : at.tab === "optimize" ? <OptimizeView onOpen={open} /> : at.tab === "ideas" ? <IdeasView onOpen={open} /> : at.tab === "market" ? <MarketView /> : <BacktestView />}
+          {at.id ? <PortfolioDetail key={at.id} id={at.id} onBack={() => go("portfolios")} onOpen={open} /> : at.tab === "portfolios" ? <PortfoliosView refresh={refresh} onOpen={open} onNew={() => setDraft({})} onOptimize={() => go("build")} /> : at.tab === "build" ? <OptimizeView onOpen={open} /> : at.tab === "ideas" ? <IdeasView onOpen={open} /> : <MarketView />}
         </main>
         <nav className="md:hidden fixed bottom-0 inset-x-0 z-50 border-t flex justify-around h-14 items-center" style={{ background: "var(--bg-subtle)", borderColor: "var(--border)" }}>{nav(true)}</nav>
       </div>
       {draft && <WeightEditor key={Object.keys(draft).join()} title="New portfolio" weights={draft} onClose={() => setDraft(null)} onSaved={(id) => { setDraft(null); open(id); }} />}
       {guide && <Guide onClose={() => setGuide(false)} />}
-    </SymbolProvider>
+    </SymbolProvider></SafetyProvider>
   );
 }

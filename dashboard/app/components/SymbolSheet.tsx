@@ -104,7 +104,7 @@ function Sheet({ symbol, onClose, onAdd }: { symbol: string; onClose: () => void
           {!brief ? <span style={muted}><Spinner /> Briefing…</span> : brief.error ? <span style={muted}>{String(brief.error)}</span> : <>{brief.answer}
             <span className="block mt-1" style={muted}>{brief.mode === "search" ? "From live Google Search" : "From stored data"}{arr(brief.sources).filter((s: any) => s?.uri).slice(0, 4).map((s: any, i: number) => <a key={i} href={s.uri} target="_blank" rel="noreferrer" className="underline ml-2">{s.title || "source"}</a>)}</span></>}
         </div>
-        {arr(d?.news).map((n: any, i: number) => <a key={i} href={n.url || undefined} target="_blank" rel="noreferrer" className="block text-xs hover:underline" style={{ color: "var(--text-secondary)" }}><span style={{ color: signColor(n.score) }}>●</span> {n.title} <span style={muted}>· {n.source}</span></a>)}
+        {arr(d?.news).map((n: any, i: number) => <a key={i} href={n.url || undefined} target="_blank" rel="noreferrer" className="block text-xs hover:underline" style={{ color: "var(--text-secondary)" }}><span style={{ color: signColor(n.score) }}>●</span> {n.title} <span style={muted}>· {n.kind === "News" ? n.publisher : `${n.kind} post`}</span></a>)}
       </div>
     </Modal>
   );

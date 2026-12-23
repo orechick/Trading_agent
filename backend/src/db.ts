@@ -260,6 +260,7 @@ ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
 ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS archive_reason TEXT;
 ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS overview JSONB;
+ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS draft BOOLEAN NOT NULL DEFAULT FALSE;   -- a search result nobody has tracked yet
 UPDATE signals SET title = replace(replace(replace(replace(replace(title, '&quot;', '"'), '&#39;', ''''), '&lt;', '<'), '&gt;', '>'), '&amp;', '&') WHERE title ~ '&(quot|#39|lt|gt|amp);';
 CREATE TABLE IF NOT EXISTS review_packets (            -- one per daily portfolio: what the reviewer gets, and who answered
   target_id    INT PRIMARY KEY REFERENCES portfolio_targets(id) ON DELETE CASCADE,

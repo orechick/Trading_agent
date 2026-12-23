@@ -12,8 +12,10 @@ import { DEFAULT_PROFILE, evalDays, getProfile, paperState, proposeStrategies, s
 import { buildProposal, cycleRunning, describeTarget, runCycle } from "../engine/cycle.js";
 import { BridgeError, deliverReview, reviewPacket, reviewPortfolio, reviewSource } from "../engine/reviews.js";
 import { requireBridgeToken } from "../auth.js";
+import { paperMoney, pricesUpdatedAt, trackedSymbols } from "../engine/valuation.js";
+import { cleanNews } from "../data/newsFilter.js";
 import { cleanMaxStock, cleanMix, mixKey } from "../engine/regions.js";
-import { comparePortfolios, createPortfolio, getBook, listBook, PERIODS, portfolioPerformance, portfolioRow, saveBook, setArchived } from "../engine/portfolios.js";
+import { comparePortfolios, createPortfolio, deletePortfolio, getBook, hideDraft, listBook, PERIODS, portfolioPerformance, portfolioRow, saveBook, setArchived, trackDraft, undoDelete } from "../engine/portfolios.js";
 import { addMix, addPick, adoptMix, listBoard, listPicks, removeMix, removePick } from "../engine/ideas.js";
 import { analyzePortfolio, writeOverview } from "../engine/analysis.js";
 import { companyDirectory, getFundamentals } from "../services/fundamentals.js";
@@ -199,11 +201,12 @@ engine.post("/api/target/:id/approve", h(async (req, res) => {
 engine.post("/api/target/:id/plan", h(async (req, res) => {
   const t = await describeTarget(`WHERE id = $1`, [clampInt(req.params.id, 0, 1e9, 0)]);
   if (!t) return res.status(404).json({ error: "Target not found" });
-  const allocations = t.holdings.filter((x) => x.priceUsd != null && Math.floor(x.shares ?? 0) >= 1).map((x) => ({
+  const plan = t.holdings.map((x) => ({ ...x, shares: x.priceUsd ? (x.weight * t.capitalUsd) / x.priceUsd : null }));   // orders buy the target, not the drifted holding
+  const allocations = plan.filter((x) => x.priceUsd != null && Math.floor(x.shares ?? 0) >= 1).map((x) => ({
     ticker: x.symbol, name: x.name, market: x.market, weight: Math.round(x.weight * 1000) / 10, currentPrice: Math.round(x.priceUsd! * 100) / 100,
     shares: Math.floor(x.shares!), dollarAmount: Math.floor(x.shares!) * x.priceUsd!, holdPeriod: `${t.horizonDays}d`, rationale: `Target ${t.id}: ${t.explain?.strategy?.name ?? t.strategyKey}`,
   }));
-  const skipped = t.holdings.filter((x) => !(x.priceUsd != null && Math.floor(x.shares ?? 0) >= 1)).map((x) => x.symbol);
+  const skipped = plan.filter((x) => !(x.priceUsd != null && Math.floor(x.shares ?? 0) >= 1)).map((x) => x.symbol);
   res.json({ plan: generateExecutionPlan(allocations as any, req.body?.currentPositions ?? {}, t.capitalUsd), skipped, note: "Prices are USD-equivalent latest closes. Review every order before approving; whole shares only." });
 }));
 
@@ -249,7 +252,9 @@ async function optimize(b: any, j: OptimizeJob) {
     seen.add(r.family);
     alternatives.push({ strategyKey: r.key, name: r.name, riskLevel: p.level.riskLevel, metrics: r.metrics, weights: currentWeights(full, spec, pool, p.level.riskLevel, profile.mix, profile.maxStock) });
   }
-  return { target: await describeTarget(`WHERE id = $1`, [p.targetId]), alternatives, unseen: p.level.unseen ?? null, matched: p.level.matched ?? null, scenariosReused: reused };
+  const target = await describeTarget(`WHERE id = $1`, [p.targetId]);
+  await hideDraft(p.targetId);   // nothing is kept until the investor tracks it
+  return { target, tracked: false, tested: result.strategiesTested, learnUntil: result.learnUntil ?? null, rank: p.level.unseenRank ?? null, alternatives, unseen: p.level.unseen ?? null, matched: p.level.matched ?? null, scenariosReused: reused };
 }
 
 engine.post("/api/optimize", h(async (req, res) => startJob("optimize", !!req.body?.wait, res, (j) => optimize(req.body ?? {}, j))));
@@ -305,8 +310,13 @@ engine.patch("/api/portfolios/:id", h(async (req, res) => {
 }));
 engine.post("/api/portfolios/:id/archive", h(async (req, res) => ((await setArchived(idOf(req), true)) ? res.json({ ok: true }) : gone(res))));
 engine.post("/api/portfolios/:id/restore", h(async (req, res) => ((await setArchived(idOf(req), false)) ? res.json({ ok: true }) : gone(res))));
-/** Hidden from every list; the row stays so that forecasts made from it can still be graded. */
-engine.delete("/api/portfolios/:id", h(async (req, res) => ((await q(`UPDATE portfolio_targets SET deleted_at = now(), status = CASE WHEN status = 'active' THEN 'superseded' ELSE status END WHERE id = $1 AND deleted_at IS NULL RETURNING id`, [idOf(req)])).length ? res.json({ ok: true }) : gone(res))));
+engine.post("/api/portfolios/:id/track", h(async (req, res) => {
+  const id = idOf(req); if (!(await trackDraft(id))) return gone(res);
+  if (jobs.optimize?.result?.target?.id === id) jobs.optimize.result.tracked = true;
+  res.json({ id });
+}));
+engine.delete("/api/portfolios/:id", h(async (req, res) => { const r = await deletePortfolio(idOf(req)); return r ? res.json({ ok: true, ...r }) : gone(res); }));
+engine.post("/api/portfolios/:id/undelete", h(async (req, res) => ((await undoDelete(idOf(req), !!req.body?.wasActive)) ? res.json({ ok: true }) : gone(res))));
 engine.get("/api/portfolios/:id/performance", h(async (req, res) => { const r = await portfolioRow(idOf(req)); return r ? res.json(await portfolioPerformance(r, yearsOf(req.query.years, (await getBook()).periodYears))) : gone(res); }));
 engine.get("/api/portfolios/:id/analysis", h(async (req, res) => { const a = await analyzePortfolio(idOf(req)); return a ? res.json(a) : gone(res); }));
 engine.post("/api/portfolios/:id/overview", h(async (req, res) => { const o = await writeOverview(idOf(req), !!req.body?.force); return o ? res.json(o) : gone(res); }));
@@ -329,13 +339,13 @@ engine.get("/api/symbol/:symbol", h(async (req, res) => {
   if (!exchange) { try { exchange = (await companyDirectory()).get(symbol)?.exchange || null; } catch { /* the page falls back to search links */ } }
   const chg = (n: number) => (px[n] ? px[0].close / px[n].close - 1 : null);
   res.json({ symbol, name: a?.name ?? symbol, kind: a?.kind ?? null, sector: a ? sectorOf(a) : null, currency: a?.currency ?? null, exchange, price: px[0]?.close ?? null, priceDate: px[0]?.date ?? null, history: symbol.endsWith(".TA") ? px.map((x) => ({ date: x.date, value: x.close })).reverse() : [], change: { day: chg(1), month: chg(21), year: chg(252) },
-    news: await q(`SELECT title, url, source, score, published FROM signals WHERE symbol = $1 AND title IS NOT NULL ORDER BY published DESC LIMIT 5`, [symbol]), fundamentals: a ? await getFundamentals(symbol, a.kind) : null });
+    news: cleanNews(await q<any>(`SELECT title, url, source, score, published FROM signals WHERE symbol = $1 AND title IS NOT NULL ORDER BY (source IN ('stocktwits', 'reddit')), published DESC LIMIT 40`, [symbol])).slice(0, 5), fundamentals: a ? await getFundamentals(symbol, a.kind) : null });
 }));
 
 // ---------- paper portfolio and learning ----------
 engine.get("/api/paper", h(async (_req, res) => {
   const [state, nav, trades] = await Promise.all([paperState(), q(`SELECT date, nav, cash FROM paper_nav ORDER BY date`), q(`SELECT symbol, side, shares, price, cost, target_id, ts FROM paper_trades ORDER BY id DESC LIMIT 60`)]);
-  res.json({ state, nav, trades });
+  res.json({ state, nav, trades, money: await paperMoney(), updatedAt: await pricesUpdatedAt() });
 }));
 engine.get("/api/learning", h(async (_req, res) => {
   const [log, weights, graded, pending, tilt, bias] = await Promise.all([
@@ -416,21 +426,19 @@ engine.get("/api/market/browse", h(async (req, res) => {
   });
 }));
 
+/** News on what the investor follows, without adverts, abuse and repeats. Social posts only on request. */
 engine.get("/api/market/news", h(async (req, res) => {
-  const limit = clampInt(req.query.limit, 1, 30, 10);
-  // Pull from signals table (news-type signals) or reports
-  const articles = await q<any>(
-    `SELECT symbol AS ticker, title, url, source, score AS sentiment, published AS "publishedAt"
-     FROM signals WHERE title IS NOT NULL AND published > now() - interval '7 days'
-     ORDER BY published DESC LIMIT $1`, [limit]
-  );
-  // Group tickers per article title
-  const byTitle = new Map<string, any>();
-  for (const a of articles) {
-    if (!byTitle.has(a.title)) byTitle.set(a.title, { ...a, tickers: [a.ticker].filter(Boolean) });
-    else byTitle.get(a.title)!.tickers.push(a.ticker);
-  }
-  res.json({ articles: [...byTitle.values()].slice(0, limit) });
+  const limit = clampInt(req.query.limit, 1, 60, 30), social = req.query.social === "1", tracked = await trackedSymbols(), symbols = req.query.scope === "all" ? null : tracked;
+  const rows = await q<any>(
+    `SELECT symbol, title, url, source, score, published FROM signals
+     WHERE title IS NOT NULL AND published > now() - interval '7 days' AND ($1::text[] IS NULL OR symbol = ANY($1)) AND ($2 OR source NOT IN ('stocktwits', 'reddit'))
+     ORDER BY published DESC LIMIT 1500`, [symbols, social]);
+  const by = new Map<string, any>();
+  for (const r of cleanNews(rows)) by.set(r.title, { title: r.title, publisher: r.publisher, kind: r.kind, url: r.url, sentiment: r.score, publishedAt: r.published, tickers: [] });
+  for (const r of rows) { const [c] = cleanNews([r]); const x = c && by.get(c.title); if (x && !x.tickers.includes(r.symbol)) x.tickers.push(r.symbol); }
+  // one busy company should not fill the page
+  const seen: Record<string, number> = {}, articles = [...by.values()].filter((a) => (seen[a.tickers[0]] = (seen[a.tickers[0]] ?? 0) + 1) <= 4).slice(0, limit);
+  res.json({ articles, following: tracked.length });
 }));
 
 // ---------- calibration compare (daily auto-calibration) ----------

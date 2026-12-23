@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, arr, dateStr, errMsg, num } from "@/lib/engine";
-import { Empty, ErrorBox, inputStyle, muted, signColor, Spinner } from "./ui";
+import { Empty, ErrorBox, inputStyle, muted, signColor, Spinner, Switch } from "./ui";
 import { Star, Sym, useSymbols } from "./SymbolSheet";
 
 const SECTORS = ["All", "Starred", "Funds", "Israel", "Technology", "Communication", "Healthcare", "Financials", "Consumer", "Industrials", "Energy", "Materials", "Utilities", "Real Estate"];
@@ -22,7 +22,8 @@ export default function MarketView() {
     setBusy(false);
   }, [query, sector, starKey]);
   useEffect(() => { const t = setTimeout(() => load(1), 200); return () => clearTimeout(t); }, [load]);
-  useEffect(() => { api("market/news?limit=30").then((d) => setNews(arr(d?.articles))).catch(() => setNews([])); }, []);
+  const [all, setAll] = useState(false), [social, setSocial] = useState(false);
+  useEffect(() => { let on = true; setNews(null); api(`market/news?limit=30${all ? "&scope=all" : ""}${social ? "&social=1" : ""}`).then((d) => on && setNews(arr(d?.articles))).catch(() => on && setNews([])); return () => { on = false; }; }, [all, social]);
   return (
     <div className="space-y-4 fade-in">
       <h1 className="text-lg font-extrabold">Market <span className="text-xs font-normal" style={muted}>{total || ""}</span></h1>
@@ -38,8 +39,10 @@ export default function MarketView() {
           </div>))}</div>}
         {rows.length < total && rows.length > 0 && <button onClick={() => load(page + 1)} disabled={busy} className="w-full py-3 text-xs font-semibold" style={{ color: "var(--accent-light)" }}>{busy ? <Spinner /> : "More"}</button>}
       </div>
-      <h2 className="text-sm font-bold">News</h2>
-      {!news ? <Spinner /> : news.length === 0 ? <Empty>No news in the last week.</Empty> : <div className="space-y-2">{news.map((n, i) => <div key={i} className="flex gap-2 text-xs"><span style={{ color: signColor(n.sentiment) }}>●</span><span className="flex-1 min-w-0"><a href={n.url || undefined} target="_blank" rel="noreferrer" className="hover:underline" style={{ color: "var(--text-secondary)" }}>{n.title}</a> <span style={muted}>· {n.source} · {dateStr(n.publishedAt)}</span></span>{arr<string>(n.tickers).slice(0, 2).map((t) => <Sym key={t} s={t} />)}</div>)}</div>}
+      <div className="flex items-center gap-x-4 gap-y-2 flex-wrap"><h2 className="text-sm font-bold">News</h2>
+        <div className="inline-flex gap-1 text-xs">{[false, true].map((v) => <button key={String(v)} aria-pressed={all === v} data-testid={v ? "news-all" : "news-mine"} onClick={() => setAll(v)} className="px-2.5 py-1 rounded-lg font-semibold" style={all === v ? { background: "rgba(255,255,255,0.1)" } : muted}>{v ? "Everything" : "My portfolios"}</button>)}</div>
+        <span className="ml-auto"><Switch testid="social" label="Social posts" on={social} onChange={setSocial} /></span></div>
+      {!news ? <Spinner /> : news.length === 0 ? <Empty>{all ? "No news in the last week." : "No news on your holdings in the last week."}</Empty> : <div className="space-y-3" data-testid="news">{news.map((n) => <div key={n.title} className="flex gap-2 text-xs"><span style={{ color: signColor(n.sentiment) }}>●</span><div className="flex-1 min-w-0"><a href={n.url || undefined} target="_blank" rel="noreferrer" className="hover:underline" style={{ color: "var(--text)", overflowWrap: "anywhere" }}>{n.title}</a><p className="mt-0.5 flex items-center gap-2 flex-wrap text-[11px]" style={muted}><span className="px-1.5 rounded" data-testid="source" style={n.kind === "News" ? { background: "rgba(255,255,255,0.06)" } : { background: "rgba(245,158,11,0.12)", color: "#f59e0b" }}>{n.kind === "News" ? n.publisher : `${n.kind} post`}</span>{dateStr(n.publishedAt)}{arr<string>(n.tickers).slice(0, 4).map((t) => <Sym key={t} s={t} />)}</p></div></div>)}</div>}
     </div>
   );
 }

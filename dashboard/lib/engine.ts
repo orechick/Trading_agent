@@ -49,3 +49,13 @@ export const horizonLabel = (days: unknown) => {
   const h = HORIZONS.find((x) => x.days === days);
   return h ? h.label : days >= 365 ? `${(days / 365).toFixed(1)}y` : `${days}d`;
 };
+
+/** "4 min ago", for freshness labels. */
+export function ago(x: unknown): string {
+  const t = typeof x === "string" ? Date.parse(x) : NaN;
+  if (isNaN(t)) return "";
+  const m = Math.max(0, Math.round((Date.now() - t) / 60_000));
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+}
+/** Notices are on when the browser allows them and they were not switched off here. */
+export const notifyOn = () => { try { return typeof Notification !== "undefined" && Notification.permission === "granted" && localStorage.getItem("notify") !== "0"; } catch { return false; } };

@@ -1,6 +1,7 @@
 "use client";
 
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { ago, dateStr } from "@/lib/engine";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 export const muted: CSSProperties = { color: "var(--text-muted)" };
@@ -54,6 +55,20 @@ export function Stat({ label, value, color, hint }: { label: string; value: Reac
       {hint && <p className="text-[10px]" style={muted}>{hint}</p>}
     </div>
   );
+}
+
+/** How old the figures beside it are: when prices were last fetched, and the day they close. */
+export function Fresh({ at, day }: { at?: string | null; day?: string | null }) {
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 60_000); return () => clearInterval(t); }, []);
+  if (!at && !day) return null;
+  return <span className="text-[10px] whitespace-nowrap" style={muted} data-testid="fresh">{at ? `updated ${ago(at)}` : ""}{at && day ? " · " : ""}{day ? `close of ${dateStr(day)}` : ""}</span>;
+}
+
+export function Switch({ on, onChange, label, disabled, hint, testid }: { on: boolean; onChange: (x: boolean) => void; label: string; disabled?: boolean; hint?: string; testid?: string }) {
+  return <button type="button" role="switch" aria-checked={on} data-testid={testid} disabled={disabled} onClick={() => onChange(!on)} className="flex items-center gap-2 text-xs text-left" style={disabled ? { opacity: 0.5 } : undefined}>
+    <span className="relative shrink-0 rounded-full transition-colors" style={{ width: 34, height: 20, background: on ? "var(--accent)" : "rgba(255,255,255,0.15)" }}><span className="absolute rounded-full transition-all" style={{ width: 16, height: 16, top: 2, left: on ? 16 : 2, background: "#fff" }} /></span>
+    <span>{label}{hint && <span className="block text-[10px]" style={muted}>{hint}</span>}</span></button>;
 }
 
 export function Badge({ children, tone = "neutral" }: { children: ReactNode; tone?: "green" | "red" | "neutral" | "accent" | "yellow" }) {

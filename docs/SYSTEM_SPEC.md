@@ -293,3 +293,15 @@ User workflow: [USER_GUIDE_HE.md](USER_GUIDE_HE.md). Evidence: [research/LITERAT
 **Results are not comparable with v4.** `min_variance`, `max_utility`, `equal_weight` and `inverse_vol` now screen large universes first (at most 40 names for the last two), so a proposal can be held with a small account.
 
 **Limits:** backtests of today's weights use hindsight; browser notifications need the app to be open; TASE charts are drawn from stored prices because the TradingView embed does not serve them.
+
+## v6 — one flow, one calculation (2026-12-23)
+
+| Area | What |
+|---|---|
+| Money | `engine/valuation.ts` is the only place that values portfolios and the autopilot. A saved portfolio is bought once at the close of the day it was saved and held; each holding's contribution is its weight times its return, so they add up to the total. The autopilot trades, so its figure is start + market − costs |
+| Freshness | `updatedAt` is the last successful price fetch; `priceDate` is the median close date of the holdings |
+| Missing days | `fillGaps` asks the keyed provider for sessions Yahoo left out in the last two weeks, for SPY, BND and followed symbols only |
+| News | `data/newsFilter.ts` drops abuse, adverts, trade calls, empty posts and repeats, and names the publisher. `GET /api/market/news?scope=all&social=1`; the default is followed symbols and publishers only. The daily review reads the same filtered list |
+| Tabs | Portfolios, Build, Ideas, Market. Build replaces Optimize and Backtest (old links still open it). A result is a draft (`portfolio_targets.draft`) until `POST /api/portfolios/:id/track` |
+| Delete | Confirmation, then undo for up to an hour through `POST /api/portfolios/:id/undelete` |
+| Language | The interface is English only |

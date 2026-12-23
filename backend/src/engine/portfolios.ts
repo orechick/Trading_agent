@@ -8,6 +8,7 @@ import { listAssets, normalizeSymbol } from "../data/universe.js";
 import { computeMetrics, type Metrics } from "./metrics.js";
 import { downsample, indexOnOrAfter } from "./backtest.js";
 import { capitalUsd, getProfile } from "./learning.js";
+import { pricesUpdatedAt, valuePortfolios, type Money } from "./valuation.js";
 
 export interface BookSettings { periodYears: number; autoArchive: boolean; maxActive: number }
 const DEFAULT_BOOK: BookSettings = { periodYears: 3, autoArchive: true, maxActive: 15 };
@@ -71,11 +72,19 @@ export function sinceSaved(m: PriceMatrix, weights: Record<string, number>, save
   let from = -1; for (let i = 0; i < m.dates.length && m.dates[i] <= savedOn; i++) from = i;
   if (from < 0) return null;
   const c = fixedCurve(m, weights, from, false);
-  if (!c) return { start: m.dates[from], days: 0, ret: 0, benchmark: 0, equity: [] as { date: string; value: number }[], drift: {} as Record<string, number> };
+  if (!c) return { start: m.dates[from], days: 0, ret: 0, benchmark: 0, equity: [] as { date: string; value: number }[], drift: {} as Record<string, number>, holdings: [] as { symbol: string; weight: number; ret: number; contribution: number }[] };
   const b = fixedCurve(m, matchedBenchmark(m, weights), from, false);
   const T = m.dates.length - 1, nav = c.equity[c.equity.length - 1], drift: Record<string, number> = {};
   for (const [s, w] of Object.entries(weights)) { const a = m.prices[s]?.[from], z = m.prices[s]?.[T] ?? null; if (a != null && z != null) drift[s] = (w * z) / a / nav; }
-  return { start: c.dates[0], days: c.dates.length - 1, ret: nav - 1, benchmark: b ? b.equity[b.equity.length - 1] - 1 : null, equity: downsample(c.dates, c.equity, 120), drift };
+  // bought once and held, so each holding's share of the result is its weight times its own return, and they add up to the total
+  const total = Object.values(weights).reduce((x, y) => x + y, 0), k = Math.min(1, total) / (c.coverage * total);
+  const holdings = Object.entries(weights).filter(([s, w]) => w > 0 && m.prices[s]?.[from] != null).map(([symbol, w]) => {
+    const p = m.prices[symbol]; let z = p[from]!; for (let t = from + 1; t <= T && p[t] != null; t++) z = p[t]!;
+    const ret = z / p[from]! - 1; return { symbol, weight: w * k, ret, contribution: w * k * ret };
+  });
+  // the calendar moves on when any market trades; without a new price for these holdings there is no result yet
+  const days = holdings.some((h) => h.ret !== 0) ? c.dates.length - 1 : 0;
+  return { holdings, start: c.dates[0], days, ret: nav - 1, benchmark: b ? b.equity[b.equity.length - 1] - 1 : null, equity: downsample(c.dates, c.equity, 120), drift };
 }
 
 const matrixFor = async (years: number, symbols: Iterable<string>) => loadMatrix({ start: addDays(today(), -Math.round(years * 365.25) - 20), symbols: [...new Set([...symbols, "SPY", "BND"])], includeInactive: true });
@@ -84,25 +93,25 @@ export interface BookRow {
   id: number; name: string; origin: string; status: string; pinned: boolean; reviewer: string | null; note: string | null; strategy: string; riskLevel: number; createdAt: string;
   archivedAt: string | null; archiveReason: string | null; parentId: number | null; top: { symbol: string; weight: number }[]; holdings: number;
   score: { cagr: number; sharpe: number; vol: number; maxDrawdown: number; benchmarkCagr: number | null; coverage: number; spark: number[] } | null;
-  live: { ret: number; benchmark: number | null; days: number } | null;
+  live: Omit<Money, "holdings"> & { best: Money["holdings"][number] | null; worst: Money["holdings"][number] | null };
 }
 
-export async function listBook(view: "active" | "archive" = "active", years?: number): Promise<{ settings: BookSettings; portfolios: BookRow[]; counts: { active: number; archive: number } }> {
+export async function listBook(view: "active" | "archive" = "active", years?: number): Promise<{ settings: BookSettings; portfolios: BookRow[]; counts: { active: number; archive: number }; updatedAt: string | null }> {
   const settings = await getBook(), y = years ?? settings.periodYears;
   const rows = await q<any>(`SELECT * FROM portfolio_targets WHERE deleted_at IS NULL AND archived_at IS ${view === "archive" ? "NOT NULL" : "NULL"} ORDER BY id DESC LIMIT 100`);
   const counts = (await q1<any>(`SELECT count(*) FILTER (WHERE archived_at IS NULL)::int AS active, count(*) FILTER (WHERE archived_at IS NOT NULL)::int AS archive FROM portfolio_targets WHERE deleted_at IS NULL`))!;
-  const m = rows.length ? await matrixFor(y, rows.flatMap((r) => Object.keys(r.weights))) : null;
+  const m = rows.length ? await matrixFor(y, rows.flatMap((r) => Object.keys(r.weights))) : null, money = await valuePortfolios(rows);
   const portfolios = rows.map((r): BookRow => {
-    const s = m && backtestFixed(m, r.weights, y), l = m && sinceSaved(m, r.weights, new Date(r.created_at).toISOString().slice(0, 10));
+    const s = m && backtestFixed(m, r.weights, y), { holdings: parts, ...live } = money.get(r.id)!, ranked = [...parts].sort((a, b) => b.contribution - a.contribution);
     const w = Object.entries(r.weights as Record<string, number>).sort((a, b) => b[1] - a[1]);
     return {
       id: r.id, name: r.name ?? defaultName(r), origin: r.origin, status: r.status, pinned: r.pinned, reviewer: r.explain?.analyst?.provider ?? null, note: r.note, strategy: r.explain?.strategy?.name ?? r.strategy_key, riskLevel: r.risk_level,
       createdAt: r.created_at, archivedAt: r.archived_at, archiveReason: r.archive_reason, parentId: r.parent_id, top: w.slice(0, 5).map(([symbol, weight]) => ({ symbol, weight })), holdings: w.length,
       score: s ? { cagr: s.metrics.cagr, sharpe: s.metrics.sharpe, vol: s.metrics.vol, maxDrawdown: s.metrics.maxDrawdown, benchmarkCagr: s.benchmark?.cagr ?? null, coverage: s.coverage, spark: thin(s.equity.map((e) => e.value), 40) } : null,
-      live: l ? { ret: l.ret, benchmark: l.benchmark, days: l.days } : null,
+      live: { ...live, best: ranked[0]?.contribution > 0 ? ranked[0] : null, worst: ranked[ranked.length - 1]?.contribution < 0 ? ranked[ranked.length - 1] : null },
     };
   });
-  return { settings, portfolios, counts };
+  return { settings, portfolios, counts, updatedAt: await pricesUpdatedAt() };
 }
 const thin = (v: number[], n: number) => (v.length <= n ? v : Array.from({ length: n }, (_, i) => v[Math.round((i * (v.length - 1)) / (n - 1))]));
 export const defaultName = (r: any) => `${r.origin === "daily" ? "Daily" : "Portfolio"} ${new Date(r.created_at).toISOString().slice(0, 10)}`;
@@ -137,6 +146,23 @@ export async function createPortfolio(b: any): Promise<number> {
   // an edited copy of your own mix replaces it; system portfolios stay as they were
   if (parent?.origin === "custom" && b.replace !== false) await setArchived(parent.id, true, "Replaced by an edited version");
   return row!.id;
+}
+
+/** Deleting hides a portfolio from every list; the row stays, so it can be undone and its forecasts can still be graded. */
+export async function deletePortfolio(id: number): Promise<{ wasActive: boolean } | null> {
+  const r = await q1<{ was: string }>(`UPDATE portfolio_targets t SET deleted_at = now(), status = CASE WHEN t.status = 'active' THEN 'superseded' ELSE t.status END FROM (SELECT id, status AS was FROM portfolio_targets WHERE id = $1 FOR UPDATE) o WHERE t.id = o.id AND t.deleted_at IS NULL RETURNING o.was`, [id]);
+  return r ? { wasActive: r.was === "active" } : null;
+}
+/** Bring a deleted portfolio back as it was, for an hour. If it was the chosen one it is chosen again, unless another took its place. */
+export async function undoDelete(id: number, wasActive = false): Promise<boolean> {
+  return (await q(`UPDATE portfolio_targets SET deleted_at = NULL, status = CASE WHEN $2 AND NOT EXISTS (SELECT 1 FROM portfolio_targets WHERE status = 'active' AND deleted_at IS NULL) THEN 'active' ELSE status END
+                   WHERE id = $1 AND NOT draft AND deleted_at > now() - interval '1 hour' RETURNING id`, [id, wasActive])).length > 0;
+}
+/** A search result is kept out of the lists until the investor tracks it, and counts from that day. */
+export const hideDraft = (id: number) => q(`UPDATE portfolio_targets SET deleted_at = now(), draft = TRUE WHERE id = $1`, [id]);
+export async function trackDraft(id: number): Promise<boolean> {
+  await q(`UPDATE portfolio_targets SET deleted_at = NULL, draft = FALSE, created_at = now(), pinned = TRUE WHERE id = $1 AND draft`, [id]);
+  return !!(await q1(`SELECT 1 FROM portfolio_targets WHERE id = $1 AND deleted_at IS NULL`, [id]));
 }
 
 export async function setArchived(id: number, archived: boolean, reason = "Archived by you"): Promise<boolean> {
@@ -187,5 +213,5 @@ export async function comparePortfolios(ids: number[], years: number) {
 export async function portfolioRow(id: number) { return q1<any>(`SELECT * FROM portfolio_targets WHERE id = $1 AND deleted_at IS NULL`, [id]); }
 export async function portfolioPerformance(r: any, years: number) {
   const m = await matrixFor(years, Object.keys(r.weights));
-  return { years, backtest: backtestFixed(m, r.weights, years), live: sinceSaved(m, r.weights, new Date(r.created_at).toISOString().slice(0, 10)) };
+  return { years, backtest: backtestFixed(m, r.weights, years) };
 }

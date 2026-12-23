@@ -6,7 +6,7 @@
  * Nothing here places a real order; approving a proposal only marks it as the active target.
  */
 import { q, q1, getSetting, setSetting, prune } from "../db.js";
-import { addDays, lastExpectedSession, latestUsdPrices, loadMatrix, refreshPrices, refreshQueue, today } from "../data/prices.js";
+import { addDays, fillGaps, lastExpectedSession, latestUsdPrices, loadMatrix, refreshPrices, refreshQueue, today } from "../data/prices.js";
 import { sectorOf } from "../data/universe.js";
 import { capStocks, enforceMix } from "./regions.js";
 import { applyTilt, collectSignals, currentViews } from "./signals.js";
@@ -15,6 +15,7 @@ import { generateReport } from "./report.js";
 import { capitalUsd, evalDays, evaluateDueForecasts, getProfile, markPaper, proposeStrategies, rebalancePaper, recordForecasts, reviewCandidates, sweepOptions, TILT_KEY, type ForecastInput, type Profile } from "./learning.js";
 import { archiveWeak, defaultName, recordDaily, setArchived } from "./portfolios.js";
 import { openReview } from "./reviews.js";
+import { pricesUpdatedAt, trackedSymbols, valuePortfolios } from "./valuation.js";
 import { currentWeights, loadPool, runScenarios, type ScenarioResult } from "./scenarios.js";
 
 /** The nightly run waits this long for prices and then works with what it has; the rest arrives through the day. */
@@ -108,6 +109,7 @@ async function cycle(opts: CycleOptions) {
       const failed = res.filter((r) => !r.ok);
       steps.prices = { waiting: queue.length - res.length, firstError: failed[0]?.error?.slice(0, 200), symbols: res.length, updated: res.filter((r) => r.ok && !r.skipped).length, upToDate: res.filter((r) => r.skipped).length, failed: failed.slice(0, 60).map((f) => ({ symbol: f.symbol, error: f.error?.slice(0, 160) })), failedCount: failed.length };
     }
+    if (opts.refresh !== false) { try { steps.gaps = await fillGaps(["SPY", "BND", ...(await trackedSymbols())]); } catch (e) { steps.gaps = { error: String(e) }; } }
     if (opts.signals !== false) { try { steps.signals = await collectSignals(); } catch (e) { steps.signals = { error: String(e) }; } }
     steps.learning = await evaluateDueForecasts();
 
@@ -160,6 +162,7 @@ export async function intradayRefresh() {
   if (running) return { skipped: "cycle running" };
   const queue = await refreshQueue(), res = await refreshPrices(queue, { budgetMs: 90 * 60_000 });
   const bad = res.filter((r) => !r.ok);
+  await fillGaps(["SPY", "BND", ...(await trackedSymbols())]).catch((e) => console.warn("[prices] gap filling failed:", e));
   return { queued: queue.length, updated: res.filter((r) => r.ok && !r.skipped).length, failed: bad.length, firstError: bad[0]?.error?.slice(0, 240), paperNav: await markPaper() };
 }
 
@@ -167,16 +170,16 @@ export async function intradayRefresh() {
 export async function describeTarget(where = `ORDER BY id DESC LIMIT 1`, params: unknown[] = []) {
   const t = await q1<any>(`SELECT * FROM (SELECT * FROM portfolio_targets WHERE deleted_at IS NULL) t ${where}`, params);
   if (!t) return null;
-  const symbols = Object.keys(t.weights);
+  const symbols = Object.keys(t.weights), money = (await valuePortfolios([t])).get(t.id)!;
   const assets = Object.fromEntries((await q<any>(`SELECT symbol, name, market, kind, asset_class, currency FROM assets WHERE symbol = ANY($1)`, [symbols])).map((a) => [a.symbol, a]));
-  const px = await latestUsdPrices(symbols);
+  const px = await latestUsdPrices(symbols), part = new Map(money.holdings.map((h) => [h.symbol, h]));
   const holdings = symbols.map((s) => {
-    const w = t.weights[s], usd = w * t.capital_usd;
+    const w = t.weights[s], h = part.get(s)!;
     return { symbol: s, name: assets[s]?.name ?? s, market: assets[s]?.market, kind: assets[s]?.kind, assetClass: assets[s]?.asset_class, sector: assets[s] ? sectorOf(assets[s]) : "Unknown",
-      weight: w, baseWeight: t.base_weights[s] ?? 0, usd, priceUsd: px[s]?.price ?? null, priceDate: px[s]?.date ?? null, shares: px[s] ? usd / px[s].price : null };
+      weight: w, baseWeight: t.base_weights[s] ?? 0, usd: h.value, ret: h.ret, gain: h.gain, contribution: h.contribution, priceUsd: px[s]?.price ?? null, priceDate: px[s]?.date ?? null, shares: px[s] ? h.value / px[s].price : null };
   }).sort((a, b) => b.weight - a.weight);
   const reviews = await q(`SELECT provider, model, score, verdict, concerns, adjustments, reasoning, created_at FROM llm_reviews WHERE target_id = $1 ORDER BY id`, [t.id]);
-  return { id: t.id, status: t.status, riskLevel: t.risk_level, horizonDays: t.horizon_days, capitalUsd: t.capital_usd, strategyKey: t.strategy_key,
+  return { id: t.id, status: t.status, riskLevel: t.risk_level, horizonDays: t.horizon_days, capitalUsd: t.capital_usd, money: { ...money, updatedAt: await pricesUpdatedAt() }, strategyKey: t.strategy_key,
     createdAt: t.created_at, activatedAt: t.activated_at, runId: t.run_id, metrics: t.metrics, forecast: t.forecast, explain: t.explain, holdings, reviews,
     weights: t.weights as Record<string, number>, name: (t.name ?? defaultName(t)) as string, origin: t.origin as string, pinned: t.pinned as boolean, note: t.note as string | null, parentId: t.parent_id as number | null,
     archivedAt: t.archived_at as string | null, archiveReason: t.archive_reason as string | null, overview: t.overview };

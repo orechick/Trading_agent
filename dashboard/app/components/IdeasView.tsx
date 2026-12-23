@@ -1,5 +1,6 @@
 "use client";
 
+import { useSafety } from "./Safety";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, arr, dateStr, errMsg, pct } from "@/lib/engine";
 import { Badge, Empty, ErrorBox, inputStyle, muted, rowBorder, signColor, Spinner, Table, Td, Th } from "./ui";
@@ -20,7 +21,8 @@ function Mixes({ onOpen }: { onOpen: (id: number) => void }) {
   const load = useCallback(() => { setErr(null); return api("board").then(setD).catch((e) => setErr(errMsg(e))); }, []);
   useEffect(() => { load(); }, [load]);
   const adopt = async (id: number) => { setBusy(id); setErr(null); try { onOpen((await api(`board/${id}/adopt`, { method: "POST" })).portfolioId); } catch (e) { setErr(errMsg(e)); setBusy(null); } };
-  const remove = async (r: any) => { if (!window.confirm(`Remove "${r.name}" from the board?`)) return; try { await api(`board/${r.id}`, { method: "DELETE" }); await load(); } catch (e) { setErr(errMsg(e)); } };
+  const { ask } = useSafety();
+  const remove = async (r: any) => { if (!(await ask({ title: `Remove “${r.name}”?`, body: "It leaves the board. A portfolio you already track from it stays.", action: "Remove" }))) return; try { await api(`board/${r.id}`, { method: "DELETE" }); await load(); } catch (e) { setErr(errMsg(e)); } };
   // ranks are recounted over what is shown
   let n = 0; const rows = arr(d?.rows).filter((r: any) => all || r.kind === "candidate").map((r: any) => ({ ...r, place: r.rank ? ++n : null }));
   return <div className="space-y-3">
@@ -63,7 +65,8 @@ function Picks() {
   const [d, setD] = useState<any>(null), [err, setErr] = useState<string | null>(null), [add, setAdd] = useState(false);
   const load = useCallback(() => { setErr(null); return api("picks").then(setD).catch((e) => setErr(errMsg(e))); }, []);
   useEffect(() => { load(); }, [load]);
-  const remove = async (p: any) => { if (!window.confirm(`Remove this ${p.symbol} recommendation? It will no longer count in the hit rate.`)) return; try { await api(`picks/${p.id}`, { method: "DELETE" }); await load(); } catch (e) { setErr(errMsg(e)); } };
+  const { ask } = useSafety();
+  const remove = async (p: any) => { if (!(await ask({ title: `Remove this ${p.symbol} recommendation?`, body: "It will no longer count in the hit rate.", action: "Remove" }))) return; try { await api(`picks/${p.id}`, { method: "DELETE" }); await load(); } catch (e) { setErr(errMsg(e)); } };
   const months = arr<number>(d?.months), who = (x: any) => [x.analyst, x.firm].filter(Boolean).join(", ");
   return <div className="space-y-4">
     <div className="flex items-center text-xs">{d?.asOf && <span style={muted}>Prices to {d.asOf}</span>}<button className="btn-primary text-xs ml-auto" data-testid="add-pick" onClick={() => setAdd(true)}>+ Log recommendation</button></div>

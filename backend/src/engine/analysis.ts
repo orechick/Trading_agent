@@ -1,4 +1,5 @@
 /** Everything shown when a portfolio is opened: spread, risk, news, accounts, hedge cost and a written overview. */
+import { cleanNews } from "../data/newsFilter.js";
 import { q } from "../db.js";
 import { addDays, latestUsdPrices, loadMatrix, today } from "../data/prices.js";
 import { sectorOf, type Asset } from "../data/universe.js";
@@ -63,13 +64,14 @@ export async function analyzePortfolio(id: number) {
     };
     if (spy >= 0 && beta != null) hedge = hedgeQuote(m.prices.SPY[T] as number, beta, row.capital_usd, sd[spy] * Math.sqrt(252));
   }
-  const [px, news, funds] = await Promise.all([
+  const [px, stored, funds] = await Promise.all([
     latestUsdPrices(symbols),
     q<any>(`SELECT symbol, title, url, source, score, confidence, published FROM (
               SELECT *, row_number() OVER (PARTITION BY symbol ORDER BY confidence * abs(score) DESC, published DESC) AS rn FROM signals
-              WHERE symbol = ANY($1) AND title IS NOT NULL AND published > now() - interval '21 days') t WHERE rn <= 4 ORDER BY published DESC LIMIT 60`, [symbols]),
+              WHERE symbol = ANY($1) AND title IS NOT NULL AND published > now() - interval '21 days') t WHERE rn <= 12 ORDER BY published DESC`, [symbols]),
     (async () => { const out: Fundamentals[] = [], todo = [...symbols]; await Promise.all(Array.from({ length: 4 }, async () => { for (let s = todo.shift(); s; s = todo.shift()) out.push(await getFundamentals(s, m.assets[s]?.kind)); })); return out; })(),
   ]);
+  const count: Record<string, number> = {}, news = cleanNews(stored).filter((n) => (count[n.symbol] = (count[n.symbol] ?? 0) + 1) <= 4).slice(0, 60);
   const byF = new Map(funds.map((f) => [f.symbol, f]));
   const securities = symbols.sort((a, b) => weights[b] - weights[a]).map((s) => {
     const f = byF.get(s)!, a = m.assets[s], local = s.endsWith(".TA") ? null : px[s]?.price ?? null, usdAccounts = f.currency === "USD" || !f.available;
