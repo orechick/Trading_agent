@@ -20,7 +20,7 @@ export function moveMix(m: Mix, k: keyof Mix, v: number): Mix {
 
 function Slide({ label, value, min, max, shown, onChange, hint }: { label: string; value: number; min: number; max: number; shown: string; onChange: (v: number) => void; hint?: string }) {
   return <label className="block text-xs font-semibold"><span className="flex justify-between gap-2"><span>{label}</span><span className="mono" style={{ color: "var(--accent-light)" }}>{shown}</span></span>
-    <input type="range" aria-label={label} min={min} max={max} value={value} onChange={(e) => onChange(+e.target.value)} className="w-full mt-1.5" style={{ accentColor: "var(--accent)" }} />{hint && <span className="block font-normal text-[10px]" style={muted}>{hint}</span>}</label>;
+    <input type="range" aria-label={label} min={min} max={max} value={value} onChange={(e) => onChange(+e.target.value)} className="w-full mt-1.5" style={{ accentColor: "var(--accent)" }} />{hint && <span className="block font-normal text-[11px]" style={muted}>{hint}</span>}</label>;
 }
 const REGION = [["us", "United States"], ["il", "Israel"], ["world", "Rest of world"]] as const;
 
@@ -44,6 +44,6 @@ export function ForwardTable({ rows }: { rows: any[] }) {
   return <div data-testid="forward"><Table><thead><tr style={rowBorder}><Th>Held for</Th><Th right>Average</Th><Th right>SPY/BND</Th><Th right>Gained</Th><Th right>Worst</Th></tr></thead><tbody>
     {arr(rows).map((r: any) => <tr key={r.label} style={rowBorder}><Td color="var(--text)">{r.label}{r.starts > 0 && r.independent < 3 && <span title="Fewer than three separate periods fit in the test" style={{ color: "var(--yellow)" }}> *</span>}</Td>
       {r.starts > 0 ? <><Td right mono color={signColor(r.avg)}>{pct(r.avg, 1, true)}</Td><Td right mono>{pct(r.benchmark, 1, true)}</Td><Td right mono>{pct(r.positive, 0)}</Td><Td right mono color={signColor(r.worst)}>{pct(r.worst, 1, true)}</Td></>
-        : <td colSpan={4} className="px-2 py-2 text-right text-[11px]" style={muted}>choose an earlier year</td>}</tr>)}</tbody></Table>
-    <p className="text-[11px] mt-2" style={muted}>Averaged over every possible start day. SPY/BND holds the same share of stocks. <span style={{ color: "var(--yellow)" }}>*</span> Too few separate periods to rely on.</p></div>;
+        : <td colSpan={4} className="px-3 py-2.5 text-right text-[12px]" style={muted}>choose an earlier year</td>}</tr>)}</tbody></Table>
+    <p className="text-[12px] mt-2" style={muted}>Averaged over every possible start day. SPY/BND holds the same share of stocks. <span style={{ color: "var(--yellow)" }}>*</span> Too few separate periods to rely on.</p></div>;
 }

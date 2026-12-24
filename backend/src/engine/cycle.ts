@@ -126,8 +126,9 @@ async function cycle(opts: CycleOptions) {
     const proposal = await buildProposal(result, profile, { committee: opts.committee, origin: "daily" });
     steps.proposal = { targetId: proposal.targetId, riskLevel: proposal.level.riskLevel, strategy: proposal.level.best.name, committee: proposal.committee.status, consensusScore: proposal.committee.consensusScore };
 
-    // one daily portfolio per day: an earlier run of the same day gives way unless it was pinned or chosen
-    for (const d of await q<{ id: number }>(`SELECT id FROM portfolio_targets WHERE origin IN ('daily', 'reviewed') AND id <> $1 AND parent_id IS DISTINCT FROM $1 AND created_at::date = current_date AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [proposal.targetId]))
+    // one daily portfolio per day: an earlier run of the same day gives way, with its review, unless it was pinned or chosen.
+    // A review can be written after midnight, so it goes by the day of its portfolio, not its own
+    for (const d of await q<{ id: number }>(`SELECT id FROM portfolio_targets WHERE id <> $1 AND parent_id IS DISTINCT FROM $1 AND ((origin = 'daily' AND created_at::date = current_date) OR (origin = 'reviewed' AND parent_id IN (SELECT id FROM portfolio_targets WHERE origin = 'daily' AND created_at::date = current_date))) AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [proposal.targetId]))
       await setArchived(d.id, true, "Replaced by a later run on the same day");
     const archived = await archiveWeak([proposal.targetId]);
     await recordDaily(proposal.targetId, archived);

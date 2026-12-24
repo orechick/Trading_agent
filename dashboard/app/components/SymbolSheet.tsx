@@ -40,10 +40,23 @@ export function SymbolProvider({ children, onAdd }: { children: ReactNode; onAdd
   );
 }
 
-/** A ticker that opens its page, wherever it appears. */
-export function Sym({ s, className = "" }: { s: string; className?: string }) {
+const noLogo = new Set<string>(), TINTS = ["#7c5cfc", "#0ea5e9", "#10b981", "#f59e0b", "#ec4899", "#14b8a6", "#f97316", "#6366f1"];
+/** The company's logo; its first letters while there is none. */
+export function Logo({ s, size = 18 }: { s: string; size?: number }) {
+  const [state, setState] = useState<"wait" | "ok" | "none">(noLogo.has(s) ? "none" : "wait"), img = useRef<HTMLImageElement>(null);
+  const tint = TINTS[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % TINTS.length], r = Math.round(size * 0.28);
+  useEffect(() => { const i = img.current; if (i?.complete) setState(i.naturalWidth ? "ok" : "none"); }, []);   // loaded before React took over
+  return <span aria-hidden="true" className="relative inline-flex shrink-0 items-center justify-center overflow-hidden align-middle font-semibold" style={{ width: size, height: size, borderRadius: r, fontSize: Math.round(size * 0.42), lineHeight: 1, letterSpacing: 0, background: state === "ok" ? "#fff" : `${tint}33`, color: tint }}>
+    {state !== "ok" && s.replace(/\.TA$/, "").slice(0, size > 22 ? 2 : 1)}
+    {/* eslint-disable-next-line @next/next/no-img-element */}
+    {state !== "none" && <img ref={img} src={`/api/logo/${encodeURIComponent(s)}`} alt="" loading="lazy" decoding="async" onLoad={() => setState("ok")} onError={() => { noLogo.add(s); setState("none"); }} className="absolute inset-0 w-full h-full object-contain" style={{ opacity: state === "ok" ? 1 : 0 }} />}
+  </span>;
+}
+
+/** A ticker with its logo that opens its page, wherever it appears. */
+export function Sym({ s, className = "", logo = true }: { s: string; className?: string; logo?: boolean }) {
   const { open } = useSymbols();
-  return <button type="button" data-testid={`sym-${s}`} onClick={(e) => { e.stopPropagation(); open(s); }} className={`mono font-bold hover:underline text-left ${className}`} style={{ color: "var(--text)" }}>{s}</button>;
+  return <button type="button" data-testid={`sym-${s}`} onClick={(e) => { e.stopPropagation(); open(s); }} className={`mono font-semibold hover:underline text-left inline-flex items-center gap-1.5 align-middle whitespace-nowrap ${className}`} style={{ color: "var(--text)" }}>{logo && <Logo s={s} />}{s}</button>;
 }
 
 export function Star({ s }: { s: string }) {
@@ -81,7 +94,7 @@ function Sheet({ symbol, onClose, onAdd }: { symbol: string; onClose: () => void
   }, [symbol]);
   const il = symbol.endsWith(".TA"), f = d?.fundamentals, cur = d?.currency === "ILA" ? "₪" : d?.currency === "ILS" ? "₪" : "$";
   return (
-    <Modal wide onClose={onClose} title={<span className="flex items-center gap-2 flex-wrap"><Star s={symbol} /><span className="mono">{symbol}</span><span className="text-xs font-normal truncate" style={muted}>{d?.name}</span></span>}>
+    <Modal wide onClose={onClose} title={<span className="flex items-center gap-2 flex-wrap"><Star s={symbol} /><Logo s={symbol} size={28} /><span className="mono">{symbol}</span><span className="text-xs font-normal truncate" style={muted}>{d?.name}</span></span>}>
       <div className="space-y-4" data-testid="symbol-sheet">
         <div className="flex gap-2 flex-wrap">
           {symbolLinks(symbol, d?.exchange, d?.kind).map((l) => <a key={l.name} href={l.url} target="_blank" rel="noreferrer" className="btn-outline text-xs">{l.name} ↗</a>)}

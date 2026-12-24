@@ -6,7 +6,7 @@ import { Badge, EquityChart, ErrorBox, inputStyle, muted, PALETTE, signColor, Sp
 import { Sym } from "./SymbolSheet";
 import { ForwardTable, fromProfile, SearchControls, START, toBody, type Search } from "./SearchControls";
 
-const Step = ({ n, children }: { n: number; children: React.ReactNode }) => <h2 className="text-sm font-bold flex items-center gap-2"><span className="w-5 h-5 rounded-full text-[11px] flex items-center justify-center" style={{ background: "var(--accent-glow)", color: "var(--accent-light)" }}>{n}</span>{children}</h2>;
+const Step = ({ n, children }: { n: number; children: React.ReactNode }) => <h2 className="text-sm font-semibold flex items-center gap-2"><span className="w-5 h-5 rounded-full text-[12px] flex items-center justify-center" style={{ background: "var(--accent-glow)", color: "var(--accent-light)" }}>{n}</span>{children}</h2>;
 
 /** One flow: set the limits, see the backtest on days the choice never saw, track what you like. */
 export default function OptimizeView({ onOpen }: { onOpen: (id: number) => void }) {
@@ -41,7 +41,7 @@ export default function OptimizeView({ onOpen }: { onOpen: (id: number) => void 
   const cards = r ? [{ id: r.target.id, name: r.target.explain?.strategy?.name, metrics: r.target.metrics, weights: r.target.weights, score: r.target.explain?.committee?.consensusScore, forward: arr(r.target.explain?.forward) }, ...arr(r.alternatives)] : [];
   return (
     <div className="space-y-4 fade-in">
-      <h1 className="text-lg font-extrabold">Build a portfolio</h1>
+      <h1 className="text-2xl font-semibold">Build a portfolio</h1>
       <Step n={1}>Set your limits</Step>
       <div className="card space-y-4">
         <SearchControls value={s} onChange={setS} years={range} />
@@ -53,7 +53,7 @@ export default function OptimizeView({ onOpen }: { onOpen: (id: number) => void 
         </div>
         <button onClick={run} disabled={busy} data-testid="run-optimize" className="btn-primary w-full" style={busy ? { opacity: 0.6 } : undefined}>{busy ? <><Spinner /> {job.stage}</> : "Run backtest"}</button>
         {busy && <div className="h-1 rounded-full" style={{ background: "rgba(255,255,255,0.06)" }}><div className="h-1 rounded-full transition-all" style={{ width: `${Math.round(job.progress * 100)}%`, background: "var(--accent)" }} /></div>}
-        <p className="text-[11px] text-center" style={muted}>The daily portfolio uses these settings too.</p>
+        <p className="text-[12px] text-center" style={muted}>The daily portfolio uses these settings too.</p>
       </div>
       <ErrorBox error={err} />
       {cards.length > 0 && <>
@@ -61,14 +61,14 @@ export default function OptimizeView({ onOpen }: { onOpen: (id: number) => void 
         <p className="text-xs" style={muted}>{year ? `Chosen on prices to the end of ${year}, then tested on the years after.` : "Tested on a period that played no part in choosing."} {r.tested > 1 ? `${r.tested} strategies compared.` : ""}{r.rank ? ` #1 came ${r.rank.rank} of ${r.rank.of} afterwards.` : ""}</p>
       </>}
       {cards.map((c, i) => { const m = c.metrics?.test, id = kept[i] ?? (i === 0 && r.tracked ? c.id : null); return <div key={`${i}${c.name}`} className="card space-y-3" data-testid={`result-${i + 1}`}>
-        <div className="flex items-center gap-3 flex-wrap"><Badge tone={i ? "neutral" : "accent"}>#{i + 1}</Badge><span className="text-sm font-bold min-w-0">{c.name}</span>{c.score != null && <span className="text-xs" style={muted}>models {c.score}/10</span>}</div>
+        <div className="flex items-center gap-3 flex-wrap"><Badge tone={i ? "neutral" : "accent"}>#{i + 1}</Badge><span className="text-sm font-semibold min-w-0">{c.name}</span>{c.score != null && <span className="text-xs" style={muted}>models {c.score}/10</span>}</div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2"><Stat label="Return / year" value={pct(m?.cagr)} color={signColor(m?.cagr)} hint={i === 0 && r.matched?.metrics ? `SPY/BND ${pct(r.matched.metrics.cagr)}` : undefined} /><Stat label="Sharpe" value={num(m?.sharpe)} /><Stat label="Volatility" value={pct(m?.vol)} /><Stat label="Worst drop" value={pct(m?.maxDrawdown)} color="var(--red)" /></div>
         {i === 0 && arr(r.unseen?.equity).length > 1 && <EquityChart height={240} series={[{ name: "Strategy", color: PALETTE[0], points: arr(r.unseen.equity) }, { name: "SPY/BND, same risk mix", color: "#64748b", points: arr(r.matched?.equity) }]} />}
         {i === 0 && c.forward.length > 0 && <details className="text-xs" open><summary className="cursor-pointer font-semibold mb-1">Average result by holding period</summary><ForwardTable rows={c.forward} /></details>}
         <div className="flex gap-x-3 gap-y-1 flex-wrap text-xs">{Object.entries(c.weights as Record<string, number>).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([x, w]) => <span key={x}><Sym s={x} /> <span style={muted}>{pct(w, 0)}</span></span>)}</div>
         {id ? <button className="btn-outline text-xs w-full" data-testid={`open-${i + 1}`} onClick={() => onOpen(id)}>Tracked ✓ Open</button> : <button className={`${i ? "btn-outline" : "btn-primary"} text-xs w-full`} data-testid={`track-${i + 1}`} disabled={saving === i} onClick={() => track(c, i)}>{saving === i ? <Spinner /> : "Track this portfolio"}</button>}
       </div>; })}
-      {cards.length > 0 && <p className="text-[11px]" style={muted}>Only companies that are in the indexes today are tested, so real results would have been lower. Nothing is saved until you press Track.</p>}
+      {cards.length > 0 && <p className="text-[12px]" style={muted}>Only companies that are in the indexes today are tested, so real results would have been lower. Nothing is saved until you press Track.</p>}
     </div>
   );
 }

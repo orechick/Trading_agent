@@ -33,7 +33,7 @@ export default function LoginPage() {
         </div>
         {error && <p className="text-xs" role="alert" style={{ color: "var(--red)" }}>{error}</p>}
         <button type="submit" disabled={busy || !password} className="btn-primary w-full" style={busy || !password ? { opacity: 0.5 } : undefined}>{busy ? "Signing in…" : "Sign in"}</button>
-        <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-muted)" }}>The password is the DASHBOARD_PASSWORD variable on the dashboard service in Railway.</p>
+        <p className="text-[12px] leading-relaxed" style={{ color: "var(--text-muted)" }}>The password is the DASHBOARD_PASSWORD variable on the dashboard service in Railway.</p>
       </form>
     </main>
   );

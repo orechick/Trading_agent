@@ -37,8 +37,8 @@ export function Section({ title, subtitle, right, children }: { title: string; s
     <div className="card">
       <div className="flex items-start justify-between gap-3 mb-4 flex-wrap">
         <div>
-          <h3 className="text-sm font-bold">{title}</h3>
-          {subtitle && <p className="text-[11px] mt-0.5 leading-relaxed" style={muted}>{subtitle}</p>}
+          <h3 className="text-sm font-semibold">{title}</h3>
+          {subtitle && <p className="text-[12px] mt-0.5 leading-relaxed" style={muted}>{subtitle}</p>}
         </div>
         {right}
       </div>
@@ -51,8 +51,8 @@ export function Stat({ label, value, color, hint }: { label: string; value: Reac
   return (
     <div>
       <p className="stat-label">{label}</p>
-      <p className="text-lg font-bold mono" style={{ color: color ?? "var(--text)" }}>{value}</p>
-      {hint && <p className="text-[10px]" style={muted}>{hint}</p>}
+      <p className="text-xl font-semibold mono tracking-tight" style={{ color: color ?? "var(--text)" }}>{value}</p>
+      {hint && <p className="text-[11px]" style={muted}>{hint}</p>}
     </div>
   );
 }
@@ -62,13 +62,13 @@ export function Fresh({ at, day }: { at?: string | null; day?: string | null }) 
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 60_000); return () => clearInterval(t); }, []);
   if (!at && !day) return null;
-  return <span className="text-[10px] whitespace-nowrap" style={muted} data-testid="fresh">{at ? `updated ${ago(at)}` : ""}{at && day ? " · " : ""}{day ? `close of ${dateStr(day)}` : ""}</span>;
+  return <span className="text-[11px] whitespace-nowrap" style={muted} data-testid="fresh">{at ? `updated ${ago(at)}` : ""}{at && day ? " · " : ""}{day ? `close of ${dateStr(day)}` : ""}</span>;
 }
 
 export function Switch({ on, onChange, label, disabled, hint, testid }: { on: boolean; onChange: (x: boolean) => void; label: string; disabled?: boolean; hint?: string; testid?: string }) {
   return <button type="button" role="switch" aria-checked={on} data-testid={testid} disabled={disabled} onClick={() => onChange(!on)} className="flex items-center gap-2 text-xs text-left" style={disabled ? { opacity: 0.5 } : undefined}>
     <span className="relative shrink-0 rounded-full transition-colors" style={{ width: 34, height: 20, background: on ? "var(--accent)" : "rgba(255,255,255,0.15)" }}><span className="absolute rounded-full transition-all" style={{ width: 16, height: 16, top: 2, left: on ? 16 : 2, background: "#fff" }} /></span>
-    <span>{label}{hint && <span className="block text-[10px]" style={muted}>{hint}</span>}</span></button>;
+    <span>{label}{hint && <span className="block text-[11px]" style={muted}>{hint}</span>}</span></button>;
 }
 
 export function Badge({ children, tone = "neutral" }: { children: ReactNode; tone?: "green" | "red" | "neutral" | "accent" | "yellow" }) {
@@ -77,20 +77,20 @@ export function Badge({ children, tone = "neutral" }: { children: ReactNode; ton
   const s: CSSProperties = tone === "accent" ? { background: "var(--accent-glow)", color: "var(--accent-light)" }
     : tone === "yellow" ? { background: "rgba(245,158,11,0.12)", color: "#f59e0b" }
     : { background: "rgba(255,255,255,0.06)", color: "var(--text-secondary)" };
-  return <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={s}>{children}</span>;
+  return <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={s}>{children}</span>;
 }
 
 export const Th = ({ children, right }: { children?: ReactNode; right?: boolean }) => (
-  <th className={`px-2 py-2 text-[10px] uppercase font-semibold whitespace-nowrap ${right ? "text-right" : "text-left"}`} style={muted}>{children}</th>
+  <th className={`px-3 py-2.5 text-[12px] whitespace-nowrap ${right ? "text-right" : "text-left"}`} style={muted}>{children}</th>
 );
 export const Td = ({ children, right, mono, color, title }: { children?: ReactNode; right?: boolean; mono?: boolean; color?: string; title?: string }) => (
-  <td title={title} className={`px-2 py-2 text-xs ${right ? "text-right" : "text-left"} ${mono ? "mono" : ""}`} style={{ color: color ?? "var(--text-secondary)" }}>{children}</td>
+  <td title={title} className={`px-3 py-2.5 text-xs ${right ? "text-right" : "text-left"} ${mono ? "mono" : ""}`} style={{ color: color ?? "var(--text-secondary)" }}>{children}</td>
 );
 export function Table({ children }: { children: ReactNode }) {
   return <div className="overflow-x-auto"><table className="w-full">{children}</table></div>;
 }
 export const rowBorder: CSSProperties = { borderBottom: "1px solid var(--border)" };
-export const inputStyle: CSSProperties = { background: "rgba(255,255,255,0.04)", border: "1px solid var(--border)", color: "var(--text)", borderRadius: 8, padding: "6px 10px", fontSize: 12 };
+export const inputStyle: CSSProperties = { background: "rgba(255,255,255,0.04)", border: "1px solid var(--border)", color: "var(--text)", borderRadius: 10, padding: "8px 12px", fontSize: 13 };
 
 export const signColor = (x: unknown) => (typeof x !== "number" || !Number.isFinite(x) ? "var(--text-muted)" : x >= 0 ? "var(--green)" : "var(--red)");
 
@@ -168,7 +168,7 @@ export function RobustnessBlock({ r, method }: { r: any; method?: string }) {
         <Stat label="Edge kept out of sample" value={fmtPct(r.retention, 0)} hint="typical share of the backtest edge" />
         <Stat label="Return after that haircut" value={fmtPct(r.adjustedCagr)} hint="a more cautious yearly figure" />
       </div>
-      <p className="text-[11px] mt-3 leading-relaxed" style={muted}>
+      <p className="text-[12px] mt-3 leading-relaxed" style={muted}>
         {r.trials} strategies were compared at this risk level (about {r.effectiveTrials} independent ones, since many move together). The best of that many would show a Sharpe of about {typeof r.expectedMaxSharpe === "number" ? r.expectedMaxSharpe.toFixed(2) : "—"} by chance alone; this one shows {typeof r.sharpe === "number" ? r.sharpe.toFixed(2) : "—"}. These checks use only the past and present segments.
       </p>
     </div>
@@ -188,7 +188,7 @@ export function InvestorBlock({ v, preTaxCagr }: { v: any; preTaxCagr?: number }
         <Stat label="In shekels" value={v.ils ? fmtPct(v.ils.cagr) : "—"} hint={v.ils ? `USD/ILS moved ${fmtPct(v.ils.fxChange, 0)}` : "exchange rate not stored"} />
         <Stat label="Worst drop in shekels" value={v.ils ? fmtPct(v.ils.maxDrawdown) : "—"} color="var(--red)" />
       </div>
-      <p className="text-[11px] mt-3 leading-relaxed" style={muted}>
+      <p className="text-[12px] mt-3 leading-relaxed" style={muted}>
         Tax is charged on gains realised at each monthly rebalance, losses offset gains and carry forward, and trading costs are deductible. Gains not yet sold would still owe about {fmtPct(v.deferredTax)} of the final value. Dividend tax and the Israeli inflation adjustment are not modelled. The shekel figures are before tax.
       </p>
     </div>

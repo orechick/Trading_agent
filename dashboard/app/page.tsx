@@ -54,14 +54,14 @@ export default function Dashboard() {
   if (!at) return null;
   const nav = (mobile: boolean) => TABS.map((t) => (
     <button key={t.id} data-testid={`${mobile ? "m-" : ""}tab-${t.id}`} aria-current={at.tab === t.id ? "page" : undefined} onClick={() => go(t.id)} className={mobile ? "flex flex-col items-center gap-0.5 py-1 px-2" : "px-3 py-1.5 rounded-lg text-xs font-semibold"} style={mobile ? { color: at.tab === t.id ? "var(--accent-light)" : "var(--text-muted)" } : at.tab === t.id ? { background: "var(--accent)", color: "#fff" } : { color: "var(--text-secondary)" }}>
-      {mobile && <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={t.icon} /></svg>}<span className={mobile ? "text-[10px] font-semibold" : ""}>{t.label}</span>
+      {mobile && <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={t.icon} /></svg>}<span className={mobile ? "text-[11px] font-semibold" : ""}>{t.label}</span>
     </button>));
   return (
     <SafetyProvider><SymbolProvider onAdd={(s) => setDraft((d) => ({ ...(d ?? {}), [s]: 0.1 }))}>
       <div className="min-h-screen flex flex-col">
         <header className="sticky top-0 z-50 border-b" style={{ background: "var(--bg-nav)", borderColor: "var(--border)", backdropFilter: "blur(12px)" }}>
           <div className="max-w-5xl mx-auto px-4 flex items-center h-12 gap-3">
-            <span className="text-sm font-bold">AutoTrader</span>
+            <span className="text-sm font-semibold">AutoTrader</span>
             <nav className="hidden md:flex gap-1 mx-auto">{nav(false)}</nav>
             <span className="ml-auto md:ml-0 flex items-center gap-3"><span title={ok ? "Connected" : ok === false ? "Server unreachable" : "Checking"} className="w-2 h-2 rounded-full" style={{ background: ok ? "var(--green)" : ok === false ? "var(--red)" : "var(--text-muted)" }} /><button aria-label="How it works" data-testid="guide-btn" onClick={() => setGuide(true)} className="w-7 h-7 rounded-full text-xs font-bold" style={{ background: "var(--accent-glow)", color: "var(--accent-light)" }}>?</button></span>
           </div>

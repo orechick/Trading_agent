@@ -29,7 +29,7 @@ export default function SymbolBrief() {
         <div><label className="stat-label" htmlFor="brief-symbol">Symbol</label><br />
           <input id="brief-symbol" value={symbol} onChange={(e) => setSymbol(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ask()} placeholder="NVDA" style={{ ...inputStyle, width: 120 }} className="mono mt-1" /></div>
         <button onClick={() => ask()} disabled={busy || !symbol.trim()} className="btn-primary flex items-center gap-2" data-testid="brief-btn" style={busy || !symbol.trim() ? { opacity: 0.6 } : undefined}>{busy ? <><Spinner /> Looking…</> : "Get briefing"}</button>
-        {["SPY", "NVDA", "AAPL", "GLD"].map((s) => <button key={s} onClick={() => { setSymbol(s); ask(s); }} className="btn-outline text-[11px]">{s}</button>)}
+        {["SPY", "NVDA", "AAPL", "GLD"].map((s) => <button key={s} onClick={() => { setSymbol(s); ask(s); }} className="btn-outline text-[12px]">{s}</button>)}
       </div>
       <div className="mt-4 space-y-3" data-testid="brief-result">
         <ErrorBox error={error} />
@@ -38,14 +38,14 @@ export default function SymbolBrief() {
           <>
             <div className="text-xs leading-relaxed whitespace-pre-wrap" style={{ color: "var(--text-secondary)", wordBreak: "break-word" }}>{res.answer}</div>
             {sources.length > 0 && (
-              <div className="text-[11px] space-y-1">
+              <div className="text-[12px] space-y-1">
                 <p className="stat-label">Sources</p>
                 {sources.slice(0, 8).map((s: any, i: number) => <a key={i} href={s.uri} target="_blank" rel="noreferrer" className="block underline" style={{ color: "var(--accent-light)" }}>{s.title || s.uri}</a>)}
               </div>
             )}
           </>
         ) : !busy && !error ? <Empty>Enter a symbol from the universe, or pick one above.</Empty> : null}
-        {res && <p className="text-[10px]" style={muted}>{res.mode === "search" ? "Answered with live Google Search." : res.mode === "stored" ? "Answered from stored data." : ""}</p>}
+        {res && <p className="text-[11px]" style={muted}>{res.mode === "search" ? "Answered with live Google Search." : res.mode === "stored" ? "Answered from stored data." : ""}</p>}
       </div>
     </Section>
   );

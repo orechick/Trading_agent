@@ -20,6 +20,7 @@ export function sourceOf(title: string, source: string): Shown {
 export function isNoise(title: string, source: string): boolean {
   if (PROFANITY.test(title)) return true;
   if (!(source in KIND)) return false;                      // publishers are only checked for language
+  if (/\bdicks?\b(?!['’])/i.test(title)) return true;           // a shop and a first name in headlines, abuse in posts
   const words = title.replace(/https?:\/\/\S+/g, " ").replace(/\$[A-Za-z.]+/g, " ").match(/[A-Za-z]{2,}/g) ?? [];
   if (words.length < 8) return true;                         // "MU going up" is not information
   if ((title.match(/\$[A-Za-z]{1,6}\b/g) ?? []).length > 4) return true;

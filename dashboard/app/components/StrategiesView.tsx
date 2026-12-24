@@ -92,23 +92,23 @@ export default function StrategiesView() {
                 </div>
                 <div className="flex items-center gap-1.5">
                   {isML && <Badge tone="accent">ML</Badge>}
-                  <span className="text-[10px] mono" style={{ color: "var(--text-muted)" }}>{items.length}</span>
+                  <span className="text-[11px] mono" style={{ color: "var(--text-muted)" }}>{items.length}</span>
                 </div>
               </div>
               <div className="space-y-1">
                 {items.slice(0, 4).map((s) => (
-                  <div key={s.id} className="flex items-center justify-between py-1 text-[11px]"
+                  <div key={s.id} className="flex items-center justify-between py-1 text-[12px]"
                     style={{ borderBottom: "1px solid var(--border)" }}>
                     <span className="truncate" style={{ color: "var(--text-secondary)", maxWidth: "70%" }}>
                       {s.label ?? s.id}
                     </span>
                     {s.riskLevel && (
-                      <span className="mono text-[10px]" style={{ color: "var(--text-muted)" }}>R{s.riskLevel}</span>
+                      <span className="mono text-[11px]" style={{ color: "var(--text-muted)" }}>R{s.riskLevel}</span>
                     )}
                   </div>
                 ))}
                 {items.length > 4 && (
-                  <p className="text-[10px] pt-1" style={{ color: "var(--text-muted)" }}>+{items.length - 4} more</p>
+                  <p className="text-[11px] pt-1" style={{ color: "var(--text-muted)" }}>+{items.length - 4} more</p>
                 )}
               </div>
             </div>
@@ -121,7 +121,7 @@ export default function StrategiesView() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}>
           <div className="card w-full max-w-lg" style={{ background: "var(--bg-card)" }}>
             <div className="flex items-center justify-between mb-4">
-              <span className="text-sm font-bold">Import Strategy</span>
+              <span className="text-sm font-semibold">Import Strategy</span>
               <button onClick={() => { setShowImport(false); setImportErr(""); }}
                 className="text-xs" style={{ color: "var(--text-muted)" }}>Close</button>
             </div>
@@ -129,7 +129,7 @@ export default function StrategiesView() {
               placeholder='{"family":"momentum","label":"My Strategy","params":{}}'
               rows={6} className="w-full rounded-xl text-xs mono p-3 mb-3"
               style={{ background: "rgba(0,0,0,0.3)", border: "1px solid var(--border)", color: "var(--text)", resize: "vertical" }} />
-            {importErr && <p className="text-[11px] mb-2" style={{ color: "var(--red)" }}>{importErr}</p>}
+            {importErr && <p className="text-[12px] mb-2" style={{ color: "var(--red)" }}>{importErr}</p>}
             <button onClick={handleImport} className="btn-primary w-full py-2 text-xs">Import</button>
           </div>
         </div>

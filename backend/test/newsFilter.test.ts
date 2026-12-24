@@ -3,7 +3,7 @@ import { cleanNews, isNoise, sourceOf } from "../src/data/newsFilter.js";
 
 describe("news filter", () => {
   it("drops abuse, adverts, trade calls and posts that say nothing", () => {
-    for (const t of ["$MU Buy back my A$$.", "$AMD back to $100", "This stock is total bullshit and everyone here knows it by now",
+    for (const t of ["$MU Buy back my A$$.", "$AMD back to $100", "$SMCI what a useless dick slumping his way through life. I wish more for you", "This stock is total bullshit and everyone here knows it by now",
       "$DELL Share Price: $355.48 Contract Selected: Jan 15, 2027 $360 Calls Buy Zone: $17.76 – $21.95 Target Zone: $32.73",
       "Join our Discord for daily picks on the best growing technology companies today", "$A $B $C $D $E all of these companies are going to report good numbers next week"]) expect(isNoise(t, "stocktwits"), t).toBe(true);
   });

@@ -92,7 +92,7 @@ export default function DashboardView({ onNavigate }: Props) {
               <Table>
                 <tbody>{holdings.slice(0, 7).map((h) => <tr key={h.symbol} style={rowBorder}><Td mono color="var(--text)">{h.symbol}</Td><Td>{String(h.name ?? "").slice(0, 26)}</Td><Td right mono>{pct(h.weight)}</Td></tr>)}</tbody>
               </Table>
-              {holdings.length > 7 && <p className="text-[10px] mt-1" style={muted}>+ {holdings.length - 7} more</p>}
+              {holdings.length > 7 && <p className="text-[11px] mt-1" style={muted}>+ {holdings.length - 7} more</p>}
             </div>
           </div>
         ) : (
@@ -122,8 +122,8 @@ export default function DashboardView({ onNavigate }: Props) {
                     <span className="text-xs font-semibold">{i.name}</span>
                     <Badge tone={i.type === "buy_signal" ? "green" : i.type === "sell_signal" ? "red" : "neutral"}>{String(i.type ?? "").replace("_", " ")}</Badge>
                   </div>
-                  <p className="text-[11px] mt-1 mono" style={muted}>Value {num(i.currentValue)} · trigger {i.condition} {num(i.triggerValue)} · source {i.source}</p>
-                  {i.action && <p className="text-[11px] mt-1" style={{ color: "var(--text-secondary)" }}>Suggested: {i.action}</p>}
+                  <p className="text-[12px] mt-1 mono" style={muted}>Value {num(i.currentValue)} · trigger {i.condition} {num(i.triggerValue)} · source {i.source}</p>
+                  {i.action && <p className="text-[12px] mt-1" style={{ color: "var(--text-secondary)" }}>Suggested: {i.action}</p>}
                 </div>
               ))}
             </div>
@@ -138,7 +138,7 @@ export default function DashboardView({ onNavigate }: Props) {
               <div className="space-y-2 mt-4">
                 {news.map((n, i) => (
                   <a key={i} href={n.link} target="_blank" rel="noreferrer" className="block text-xs hover:underline" style={{ color: "var(--text-secondary)" }}>
-                    {n.title} <span className="text-[10px]" style={muted}>· {n.source}{n.pubDate ? ` · ${timeAgo(n.pubDate)}` : ""}</span>
+                    {n.title} <span className="text-[11px]" style={muted}>· {n.source}{n.pubDate ? ` · ${timeAgo(n.pubDate)}` : ""}</span>
                   </a>
                 ))}
                 {!news.length && <p className="text-xs" style={muted}>No headlines available.</p>}
@@ -154,7 +154,7 @@ export default function DashboardView({ onNavigate }: Props) {
           { label: "Learning", sub: "What the engine learned", v: "learning" }, { label: "Orders", sub: pending ? `${pending} awaiting review` : "Review & approve", v: "orders" },
         ].map((a) => (
           <button key={a.v} onClick={() => onNavigate?.(a.v)} className="card text-left hover:opacity-90" style={{ padding: "14px 18px" }}>
-            <p className="text-sm font-bold">{a.label}</p><p className="text-[11px]" style={muted}>{a.sub}</p>
+            <p className="text-sm font-semibold">{a.label}</p><p className="text-[12px]" style={muted}>{a.sub}</p>
           </button>
         ))}
       </div>

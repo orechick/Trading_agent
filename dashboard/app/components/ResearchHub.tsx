@@ -233,7 +233,7 @@ export default function ResearchHub(_props: Partial<ResearchHubProps> = {}) {
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-1.5 flex-wrap">
                       <span
-                        className="badge text-[10px]"
+                        className="badge text-[11px]"
                         style={{
                           background: `${sourceColor(item.source)}18`,
                           color: sourceColor(item.source),
@@ -242,18 +242,18 @@ export default function ResearchHub(_props: Partial<ResearchHubProps> = {}) {
                         {item.source}
                       </span>
                       {item.subreddit && (
-                        <span className="badge-neutral text-[10px]">
+                        <span className="badge-neutral text-[11px]">
                           r/{item.subreddit}
                         </span>
                       )}
                       {item.arxivCategory && (
-                        <span className="badge-neutral text-[10px]">
+                        <span className="badge-neutral text-[11px]">
                           {item.arxivCategory}
                         </span>
                       )}
                       {item.publisher && (
                         <span
-                          className="text-[10px]"
+                          className="text-[11px]"
                           style={{ color: "var(--text-muted)" }}
                         >
                           {item.publisher}
@@ -261,7 +261,7 @@ export default function ResearchHub(_props: Partial<ResearchHubProps> = {}) {
                       )}
                       {item.pubDate && (
                         <span
-                          className="text-[10px]"
+                          className="text-[11px]"
                           style={{ color: "var(--text-muted)" }}
                         >
                           {timeAgo(item.pubDate)}
@@ -310,7 +310,7 @@ export default function ResearchHub(_props: Partial<ResearchHubProps> = {}) {
                     )}
                     {item.upvotes != null && (
                       <span
-                        className="text-[10px] mono"
+                        className="text-[11px] mono"
                         style={{ color: "var(--text-muted)" }}
                       >
                         {item.upvotes}pts
@@ -348,7 +348,7 @@ export default function ResearchHub(_props: Partial<ResearchHubProps> = {}) {
                 <button
                   key={s}
                   onClick={() => setChartSymbol(s)}
-                  className="rounded-md px-2 py-1 text-[10px] font-bold transition-all"
+                  className="rounded-md px-2 py-1 text-[11px] font-bold transition-all"
                   style={{
                     background:
                       chartSymbol === s ? "var(--accent)" : "var(--bg-subtle)",
@@ -370,7 +370,7 @@ export default function ResearchHub(_props: Partial<ResearchHubProps> = {}) {
                   }
                 }}
                 placeholder="Symbol…"
-                className="flex-1 min-w-[70px] rounded-md px-2 py-1 text-[10px] mono"
+                className="flex-1 min-w-[70px] rounded-md px-2 py-1 text-[11px] mono"
                 style={{
                   background: "var(--bg-subtle)",
                   border: "1px solid var(--border)",

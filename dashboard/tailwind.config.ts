@@ -8,6 +8,7 @@ const config: Config = {
   darkMode: "media",
   theme: {
     extend: {
+      fontSize: { xs: ["13px", "19px"], sm: ["15px", "22px"] },
       colors: {
         brand: {
           50: "#eef2ff",

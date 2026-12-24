@@ -62,7 +62,7 @@ function Sweep() {
         <div><label className="stat-label" htmlFor="sw-end">End date (optional)</label><br /><input id="sw-end" type="date" value={end} onChange={(e) => setEnd(e.target.value)} style={inputStyle} className="mono mt-1" /></div>
         <div>
           <label className="stat-label">Horizon</label>
-          <div className="flex gap-1 mt-1">{HORIZONS.map((h) => <button key={h.days} onClick={() => setHorizonDays(h.days)} className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold"
+          <div className="flex gap-1 mt-1">{HORIZONS.map((h) => <button key={h.days} onClick={() => setHorizonDays(h.days)} className="px-2.5 py-1.5 rounded-lg text-[12px] font-bold"
             style={horizonDays === h.days ? { background: "var(--accent)", color: "#fff" } : { background: "rgba(255,255,255,0.04)", color: "var(--text-muted)" }}>{h.label}</button>)}</div>
         </div>
         <button onClick={run} disabled={running} className="btn-primary flex items-center gap-2" data-testid="sweep-btn" style={running ? { opacity: 0.6 } : undefined}>{running ? <><Spinner /> Running… {secs}s</> : "Run sweep"}</button>
@@ -111,11 +111,11 @@ function Sweep() {
               )}
             </tbody>
           </Table>
-          <p className="text-[11px]" style={muted}>Click a risk level for its weights, runners-up and equity curve. “Weak / typical / strong” are the 10th / 50th / 90th percentile of historical {horizonLabel(result.horizonDays)} returns.</p>
+          <p className="text-[12px]" style={muted}>Click a risk level for its weights, runners-up and equity curve. “Weak / typical / strong” are the 10th / 50th / 90th percentile of historical {horizonLabel(result.horizonDays)} returns.</p>
 
           {sel && (
             <div className="rounded-xl p-4 space-y-4" style={{ background: "rgba(255,255,255,0.03)", border: "1px solid var(--border)" }}>
-              <p className="text-sm font-bold">Risk level {sel.riskLevel} — {sel.best?.name}</p>
+              <p className="text-sm font-semibold">Risk level {sel.riskLevel} — {sel.best?.name}</p>
               <EquityChart series={[
                 { name: sel.best?.name ?? "Strategy", color: "#7c5cfc", points: arr(sel.equity) },
                 ...(bench ? [{ name: `${bench.symbol} buy & hold`, color: "#64748b", points: arr<any>(bench.equity) }] : []),

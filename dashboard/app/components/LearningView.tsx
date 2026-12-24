@@ -34,8 +34,8 @@ function LogEntry({ e }: { e: any }) {
       <div className="w-1.5 h-1.5 rounded-full mt-1.5 shrink-0" style={{ background: "var(--accent)" }} />
       <div className="min-w-0">
         <p className="text-xs font-semibold" style={{ color: "var(--text)" }}>{title}</p>
-        <div className="text-[11px] leading-relaxed space-y-0.5" style={{ color: "var(--text-secondary)", wordBreak: "break-word" }}>{body}</div>
-        <p className="text-[10px]" style={muted}>{dateTime(e.ts)}</p>
+        <div className="text-[12px] leading-relaxed space-y-0.5" style={{ color: "var(--text-secondary)", wordBreak: "break-word" }}>{body}</div>
+        <p className="text-[11px]" style={muted}>{dateTime(e.ts)}</p>
       </div>
     </div>
   );
@@ -64,7 +64,7 @@ function Reports() {
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
           <div className="space-y-1" style={{ maxHeight: 420, overflowY: "auto" }}>
             {reports.map((r) => <button key={r.id} onClick={() => setOpen(r.id)} className="block w-full text-left rounded-lg px-3 py-2 text-xs"
-              style={open === r.id ? { background: "rgba(124,92,252,0.12)", color: "var(--text)" } : { color: "var(--text-muted)" }}>{dateTime(r.created_at)}<br /><span className="text-[10px]">{r.kind}</span></button>)}
+              style={open === r.id ? { background: "rgba(124,92,252,0.12)", color: "var(--text)" } : { color: "var(--text-muted)" }}>{dateTime(r.created_at)}<br /><span className="text-[11px]">{r.kind}</span></button>)}
           </div>
           <div className="lg:col-span-3 text-xs leading-relaxed space-y-1" data-testid="report-body" style={{ color: "var(--text-secondary)", wordBreak: "break-word" }}>
             {String(cur?.body ?? "").split("\n").map((line, i) => line.startsWith("## ")
@@ -100,7 +100,7 @@ function MlModel() {
                 </div>
               ))}
             </div>
-            <p className="text-[11px] mt-3 leading-relaxed" style={muted}>Green: a higher value has gone with beating peers the following month. Red: with lagging them. Small numbers are normal — next-month returns are mostly noise.</p>
+            <p className="text-[12px] mt-3 leading-relaxed" style={muted}>Green: a higher value has gone with beating peers the following month. Red: with lagging them. Small numbers are normal — next-month returns are mostly noise.</p>
           </div>
           <div>
             <p className="stat-label mb-2">Predicted ranking for the coming month</p>
@@ -154,19 +154,19 @@ function Console() {
     <Section title="Research console" subtitle="Ask the database directly. Read-only: one SELECT statement, 8-second limit, first 500 rows."
       right={<button onClick={() => setShowSchema((x) => !x)} className="btn-outline">{showSchema ? "Hide tables" : "Show tables"}</button>}>
       <div className="flex flex-wrap gap-1.5 mb-3">
-        {arr<any>(schema?.examples).map((ex, i) => <button key={i} onClick={() => setQuery(ex.query)} className="text-[11px] px-2.5 py-1 rounded-full" style={{ background: "rgba(255,255,255,0.05)", color: "var(--text-secondary)" }} data-testid={`sql-example-${i}`}>{ex.title}</button>)}
+        {arr<any>(schema?.examples).map((ex, i) => <button key={i} onClick={() => setQuery(ex.query)} className="text-[12px] px-2.5 py-1 rounded-full" style={{ background: "rgba(255,255,255,0.05)", color: "var(--text-secondary)" }} data-testid={`sql-example-${i}`}>{ex.title}</button>)}
       </div>
       {showSchema && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3 p-3 rounded-lg" style={{ background: "rgba(255,255,255,0.02)", border: "1px solid var(--border)" }}>
           {Object.entries((schema?.tables ?? {}) as Record<string, any[]>).map(([t, c]) => (
-            <div key={t}><p className="text-xs font-bold mono" style={{ color: "var(--accent-light)" }}>{t}</p>{arr<any>(c).map((x) => <p key={x.column} className="text-[10px] mono" style={muted}>{x.column} <span style={{ opacity: 0.6 }}>{x.type}</span></p>)}</div>
+            <div key={t}><p className="text-xs font-bold mono" style={{ color: "var(--accent-light)" }}>{t}</p>{arr<any>(c).map((x) => <p key={x.column} className="text-[11px] mono" style={muted}>{x.column} <span style={{ opacity: 0.6 }}>{x.type}</span></p>)}</div>
           ))}
         </div>
       )}
       <textarea value={query} onChange={(e) => setQuery(e.target.value)} rows={4} spellCheck={false} data-testid="sql-input" className="w-full mono" style={{ ...inputStyle, resize: "vertical" }} placeholder="SELECT ..." />
       <div className="flex items-center gap-3 mt-2 mb-3">
         <button onClick={run} disabled={busy || !query.trim()} className="btn-primary flex items-center gap-2" data-testid="sql-run" style={busy || !query.trim() ? { opacity: 0.6 } : undefined}>{busy ? <><Spinner /> Running…</> : "Run query"}</button>
-        {res && <span className="text-[11px]" style={muted} data-testid="sql-rowcount">{num(res.rowCount, 0)} row(s){res.truncated ? " — truncated at 500" : ""}</span>}
+        {res && <span className="text-[12px]" style={muted} data-testid="sql-rowcount">{num(res.rowCount, 0)} row(s){res.truncated ? " — truncated at 500" : ""}</span>}
       </div>
       <ErrorBox error={error} />
       {res && (rows.length ? (

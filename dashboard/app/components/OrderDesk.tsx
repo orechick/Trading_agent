@@ -386,7 +386,7 @@ export default function OrderDesk(_props: Partial<OrderDeskProps> = {}) {
                       </span>
                     </div>
                     <p
-                      className="text-[11px] mt-0.5 truncate"
+                      className="text-[12px] mt-0.5 truncate"
                       style={{ color: "var(--text-secondary)" }}
                     >
                       {order.rationale}
@@ -560,7 +560,7 @@ export default function OrderDesk(_props: Partial<OrderDeskProps> = {}) {
                   </code>
                   <button
                     onClick={() => copyCommand(idx, cmd)}
-                    className="text-[10px] font-semibold px-2 py-1 rounded transition-all"
+                    className="text-[11px] font-semibold px-2 py-1 rounded transition-all"
                     style={{
                       background:
                         copied === idx

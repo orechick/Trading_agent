@@ -221,7 +221,7 @@ export default function Settings() {
                 <tr key={a.symbol} style={{ ...rowBorder, opacity: a.active === false ? 0.45 : 1 }}>
                   <Td mono color="var(--text)">{a.symbol}</Td><Td>{a.name}</Td><Td>{a.market}</Td><Td>{a.kind}</Td><Td>{a.asset_class}</Td>
                   <Td right mono color={a.history ? undefined : "var(--yellow)"}>{a.history ? num(a.history.rows, 0) : "none"}</Td><Td mono>{dateStr(a.history?.first)}</Td><Td mono>{dateStr(a.history?.last)}</Td>
-                  <Td right>{a.active === false ? <span style={muted}>removed</span> : <button onClick={() => remove(a.symbol)} className="text-[11px] underline" style={{ color: "var(--red)" }}>Remove</button>}</Td>
+                  <Td right>{a.active === false ? <span style={muted}>removed</span> : <button onClick={() => remove(a.symbol)} className="text-[12px] underline" style={{ color: "var(--red)" }}>Remove</button>}</Td>
                 </tr>
               ))}</tbody>
             </Table>
