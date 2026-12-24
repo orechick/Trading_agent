@@ -13,6 +13,7 @@ import { INCOME_KINDS } from "./income";
 import { COMMON } from "./rules";
 import { extractDocument } from "./ocr";
 import { findMatches } from "./matches";
+import { applyReading, createConnectorToken } from "./connector";
 import { ibkrAccount, sharePrice } from "./backend";
 import { KINDS, LIQUID_KINDS, flexConfigured, isSymbol, syncFlex, writeSnapshot } from "./investments";
 
@@ -741,5 +742,33 @@ export async function saveTaxSettings(f: FormData) {
   if (vat != null && vat >= 0 && vat < 50) await setSetting("vat_rate", vat);
   if (adv != null && adv >= 0 && adv < 60) await setSetting("advance_rate", adv);
   if (bl != null && bl >= 0 && bl < 40) await setSetting("bl_rate", bl);
+  done();
+}
+
+// ---------- account connections ----------
+/** Returns the new code; it is shown once and only its hash is stored. */
+export async function newConnectorToken(_prev: string | null, f: FormData): Promise<string | null> {
+  await guard();
+  const code = await createConnectorToken(str(f, "name").slice(0, 60) || "המחשב שלי");
+  done();
+  return code;
+}
+
+export async function revokeConnectorToken(f: FormData) {
+  await guard();
+  await q("DELETE FROM connector_tokens WHERE id = $1", [intOrNull(f, "id")]);
+  done();
+}
+
+export async function acceptReading(_prev: string | null, f: FormData): Promise<string | null> {
+  await guard();
+  const error = await applyReading(intOrNull(f, "id"));
+  done();
+  return error;
+}
+
+export async function rejectReading(f: FormData) {
+  await guard();
+  await q("UPDATE connector_readings SET status = 'rejected' WHERE id = $1 AND status = 'held'", [intOrNull(f, "id")]);
   done();
 }

@@ -52,7 +52,7 @@ export async function dataSources(): Promise<Source[]> {
   const pension = group(["pension", "gemel", "hishtalmut", "gemel_invest", "savings_policy"]);
   // Fund balances are published for the previous month end, so data up to two months old is normal.
   add("pension", "פנסיה, גמל והשתלמות", `${pension.length} חשבונות · חודשי`, pension.length ? oldest(pension.map((a) => a.as_of)) : null, 65, 125,
-    "לעדכן מהאזור האישי של קלי או מדוח מסלקה, ב״עדכון כל החשבונות מדוח אחד״ בדף ההשקעות");
+    "לחבר את האתר ב״חיבור חשבונות״ בהגדרות, או לעדכן מדוח מסלקה בדף ההשקעות");
   const ibi = group(["brokerage"], /ibi/i);
   if (ibi.length) add("ibi", "תיק IBI", "דוח חודשי במייל", oldest(ibi.map((a) => a.as_of)), 50, 80, "לא הגיע דוח חדש מ-IBI. לבדוק את המייל, כולל ספאם");
   const ibkr = group(["brokerage"], /ibkr|interactive/i);

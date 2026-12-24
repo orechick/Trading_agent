@@ -293,6 +293,28 @@ CREATE TABLE IF NOT EXISTS hub.link_rejections (
   PRIMARY KEY (document_id, transaction_id)
 );
 
+-- Codes for the balance connector and browser agents. Only a hash is kept; a code can add balances and nothing else.
+CREATE TABLE IF NOT EXISTS hub.connector_tokens (
+  id serial PRIMARY KEY,
+  name text NOT NULL,
+  hash text NOT NULL UNIQUE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  last_used_at timestamptz
+);
+
+-- Every number a connector sent. "held" ones differ too much from the last value and wait for the user.
+CREATE TABLE IF NOT EXISTS hub.connector_readings (
+  id serial PRIMARY KEY,
+  account_id integer NOT NULL REFERENCES hub.investment_accounts(id) ON DELETE CASCADE,
+  field text NOT NULL CHECK (field IN ('value', 'shares')),
+  value numeric(18,4) NOT NULL,
+  previous numeric(18,4),
+  as_of date NOT NULL,
+  site text NOT NULL DEFAULT '',
+  status text NOT NULL CHECK (status IN ('saved', 'held', 'rejected')),
+  read_at timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS hub.alert_snoozes (
   key text PRIMARY KEY,
   until date NOT NULL

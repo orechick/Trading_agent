@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { Alert, AlertAction } from "@/lib/alerts";
-import { addPlanItems, confirmMatch, pullFlex, renewDocument, setBudget, snoozeAlert, syncNow } from "@/lib/actions";
+import { acceptReading, addPlanItems, confirmMatch, pullFlex, renewDocument, setBudget, snoozeAlert, syncNow } from "@/lib/actions";
 import { ActionForm } from "./ActionForm";
 import { Submit } from "./Submit";
 
@@ -13,6 +13,7 @@ export function AlertButton({ action: a }: { action: AlertAction }) {
     case "flex": return <ActionForm action={pullFlex}>{go}</ActionForm>;
     case "match": return <form action={confirmMatch}><input type="hidden" name="id" value={a.docId} /><input type="hidden" name="transaction_id" value={a.txId} />{go}</form>;
     case "plan": return <form action={addPlanItems}><input type="hidden" name="items" value={a.items} />{go}</form>;
+    case "reading": return <ActionForm action={acceptReading}><input type="hidden" name="id" value={a.id} />{go}</ActionForm>;
     case "renew": return <form action={renewDocument}><input type="hidden" name="id" value={a.docId} />{go}</form>;
     case "budget": return <form action={setBudget}><input type="hidden" name="category" value={a.category} /><input type="hidden" name="monthly" value={a.monthly} />{go}</form>;
   }

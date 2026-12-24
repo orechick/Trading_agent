@@ -21,7 +21,7 @@ const SECTIONS: Section[] = [
   { label: "השקעות", icon: "invest", pages: [["/investments", "נכסים"], ["/advisor", "יועץ"]] },
   { label: "עסק", icon: "business", pages: [["/business", "העסק של איילת"], ["/documents", "מסמכים"]] },
 ];
-const SETTINGS: Section = { label: "הגדרות", icon: "settings", pages: [["/settings", "הגדרות"]] };
+const SETTINGS: Section = { label: "הגדרות", icon: "settings", pages: [["/settings", "הגדרות"], ["/connections", "חיבור חשבונות"]] };
 
 const matches = (path: string, href: string) => (href === "/" ? path === "/" : path === href || path.startsWith(`${href}/`));
 const isActive = (path: string, s: Section) => s.pages.some(([href]) => matches(path, href));

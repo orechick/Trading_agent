@@ -7,6 +7,9 @@ export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
   if (pathname === "/api/health" || pathname === "/login") return NextResponse.next();
 
+  // Checks its own, much narrower code: see lib/connector.ts.
+  if (pathname === "/api/connector") return NextResponse.next();
+
   if (pathname.startsWith("/api/bridge") || pathname.startsWith("/api/cron")) {
     const token = process.env.BRIDGE_TOKEN;
     const given = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";

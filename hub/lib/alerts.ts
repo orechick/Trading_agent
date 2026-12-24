@@ -4,6 +4,7 @@ import { ageDays, dataSources, type Source } from "./freshness";
 import { budgetRows, largeExpenses, seasonalSpikes } from "./insights";
 import { findMatches } from "./matches";
 import { flexConfigured } from "./investments";
+import { heldReadings, readingLabel } from "./connector";
 import { taxKind } from "./tax";
 
 export type AlertAction =
@@ -12,6 +13,7 @@ export type AlertAction =
   | { kind: "flex"; label: string }
   | { kind: "match"; label: string; docId: number; txId: string }
   | { kind: "plan"; label: string; items: string }
+  | { kind: "reading"; label: string; id: number }
   | { kind: "renew"; label: string; docId: number }
   | { kind: "budget"; label: string; category: string; monthly: number };
 
@@ -44,7 +46,7 @@ const iso = (s: string) => `\u2068${s}\u2069`;
 
 /** Everything that needs the user, most urgent first, without what they postponed. */
 export async function loadAlerts(now: string): Promise<Alert[]> {
-  const [biz, matches, unlinked, expiring, budgets, large, spikes, sources, snoozed] = await Promise.all([
+  const [biz, matches, unlinked, expiring, budgets, large, spikes, sources, snoozed, held] = await Promise.all([
     q<{ business_name: string }>(
       `SELECT t.business_name FROM transactions t JOIN tx_meta m USING (transaction_id)
        WHERE m.is_business AND NOT t.is_excluded AND t.cashflow_month >= $1
@@ -61,6 +63,7 @@ export async function loadAlerts(now: string): Promise<Alert[]> {
     seasonalSpikes(1),
     dataSources(),
     q<{ key: string }>("SELECT key FROM alert_snoozes WHERE until > current_date"),
+    heldReadings(),
   ]);
   const out: Alert[] = [];
   for (const s of sources) {
@@ -68,6 +71,12 @@ export async function loadAlerts(now: string): Promise<Alert[]> {
     if (!action) continue;
     const text = s.level === "missing" ? `${iso(s.name)}: אין נתון` : s.level === "ok" ? `${iso(s.name)}: הנתון הוא אומדן` : `${iso(s.name)}: לא עודכן כבר ${ageDays(s.asOf!)} ימים`;
     out.push({ key: `source:${s.key}:${s.level}`, group: "נתונים", text, detail: s.action, href: "/settings#freshness", tone: s.level === "stale" ? "neg" : s.level === "ok" ? "muted" : "warn", action });
+  }
+  for (const r of held) {
+    out.push({
+      key: `reading:${r.id}`, group: "נתונים", text: `${iso(r.account)}: נקרא ${readingLabel(r, r.value)} במקום ${readingLabel(r, r.previous ?? 0)}`,
+      detail: `השינוי חריג, לכן המספר לא נשמר. נקרא מ-${r.site || "חיבור חשבונות"}`, href: "/connections", tone: "neg", action: { kind: "reading", label: "המספר נכון, שמור", id: r.id },
+    });
   }
   for (const d of expiring) {
     const past = ageDays(d.expires_on) > 0;
