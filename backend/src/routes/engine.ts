@@ -12,7 +12,7 @@ import { DEFAULT_PROFILE, evalDays, getProfile, paperState, proposeStrategies, s
 import { buildProposal, cycleRunning, describeTarget, runCycle } from "../engine/cycle.js";
 import { BridgeError, deliverReview, reviewPacket, reviewPortfolio, reviewSource } from "../engine/reviews.js";
 import { requireBridgeToken } from "../auth.js";
-import { paperMoney, pricesUpdatedAt, trackedSymbols } from "../engine/valuation.js";
+import { paperMoney, pricesUpdatedAt, trackedSymbols, race } from "../engine/valuation.js";
 import { cleanNews } from "../data/newsFilter.js";
 import { cleanMaxStock, cleanMix, mixKey } from "../engine/regions.js";
 import { comparePortfolios, createPortfolio, deletePortfolio, getBook, hideDraft, listBook, PERIODS, portfolioPerformance, portfolioRow, saveBook, setArchived, trackDraft, undoDelete } from "../engine/portfolios.js";
@@ -21,6 +21,9 @@ import { analyzePortfolio, writeOverview } from "../engine/analysis.js";
 import { companyDirectory, getFundamentals } from "../services/fundamentals.js";
 import { generateExecutionPlan } from "../services/execution.js";
 
+import { buyList } from "../engine/buylist.js";
+import { followed } from "../engine/switching.js";
+import { addDevice, listAlerts, markSeen, notify, pushKey, removeDevice } from "../engine/watch.js";
 export const engine = Router();
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
@@ -260,7 +263,7 @@ async function optimize(b: any, j: OptimizeJob) {
   }
   const target = await describeTarget(`WHERE id = $1`, [p.targetId]);
   await hideDraft(p.targetId);   // nothing is kept until the investor tracks it
-  return { target, tracked: false, tested: result.strategiesTested, learnUntil: result.learnUntil ?? null, rank: p.level.unseenRank ?? null, alternatives, unseen: p.level.unseen ?? null, matched: p.level.matched ?? null, scenariosReused: reused };
+  return { target, tracked: false, tested: result.strategiesTested, learnUntil: result.learnUntil ?? null, rank: p.level.unseenRank ?? null, alternatives, spy: result.benchmark?.unseen ?? null, unseen: p.level.unseen ?? null, matched: p.level.matched ?? null, scenariosReused: reused };
 }
 
 engine.post("/api/optimize", h(async (req, res) => startJob("optimize", !!req.body?.wait, res, (j) => optimize(req.body ?? {}, j))));
@@ -284,7 +287,7 @@ engine.get("/api/backtest/forward/status", h(async (_req, res) => res.json({ job
 
 engine.get("/api/methods", h(async (_req, res) => {
   const pool = await loadPool(), n: Record<string, number> = {}; for (const s of pool) if (s.origin !== "ensemble") n[s.family] = (n[s.family] ?? 0) + 1;
-  res.json({ methods: Object.entries(n).map(([family, count]) => ({ family, label: FAMILY_LABELS[family as Family] ?? family, count, isNew: ["pso", "cem", "schur_hrp", "ml_ensemble"].includes(family) })) });
+  res.json({ methods: Object.entries(n).map(([family, count]) => ({ family, label: FAMILY_LABELS[family as Family] ?? family, count, isNew: ["jump_regime", "rank_boost", "sharpe_net", "ml_adaptive"].includes(family) })) });
 }));
 
 // ---------- portfolio book ----------
@@ -307,6 +310,17 @@ engine.get("/api/portfolios/compare", h(async (req, res) => {
 engine.get("/api/portfolios/feed", h(async (_req, res) => res.json({ items: await q(`SELECT id, detail, ts FROM learning_log WHERE kind = 'daily_portfolio' ORDER BY id DESC LIMIT 14`),
   lastRun: await q1(`SELECT status, started_at, finished_at, summary->>'error' AS error FROM runs WHERE kind = 'cycle' ORDER BY id DESC LIMIT 1`), running: cycleRunning() })));
 engine.post("/api/portfolios", h(async (req, res) => { const id = await createPortfolio(req.body ?? {}); res.status(201).json(await describeTarget(`WHERE id = $1`, [id])); }));
+engine.get("/api/race", h(async (_req, res) => res.json(await race())));
+engine.get("/api/following", h(async (_req, res) => { const f = await followed(); res.json({ following: f && !f.dropped ? { id: f.id, name: f.name, strategy: f.strategyName, since: f.since } : null }); }));
+const amount = (v: unknown) => (v !== undefined && Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.min(Number(v), 1e9) : undefined);
+engine.get("/api/portfolios/:id/buylist", h(async (req, res) => { const r = await portfolioRow(clampInt(req.params.id, 0, 1e9, 0)); return r ? res.json(await buyList(r.weights, { usd: amount(req.query.usd), ils: amount(req.query.ils) })) : gone(res); }));
+
+// ---------- alerts and notifications ----------
+engine.get("/api/holdings/alerts", h(async (_req, res) => res.json(await listAlerts())));
+engine.post("/api/holdings/alerts/seen", h(async (_req, res) => { await markSeen(); res.json({ ok: true }); }));
+engine.get("/api/push/key", h(async (_req, res) => res.json({ key: await pushKey() })));
+engine.post("/api/push/devices", h(async (req, res) => { await addDevice(req.body); const sent = await notify("Notifications are on", "You will hear about drops, reports and changes of your portfolio.", "home"); res.status(201).json({ ok: true, sent }); }));
+engine.post("/api/push/devices/remove", h(async (req, res) => { await removeDevice(String(req.body?.endpoint ?? "")); res.json({ ok: true }); }));
 const gone = (res: Response) => res.status(404).json({ error: "Portfolio not found" });
 engine.get("/api/portfolios/:id", h(async (req, res) => { const t = await describeTarget(`WHERE id = $1`, [idOf(req)]); return t ? res.json(t) : gone(res); }));
 engine.patch("/api/portfolios/:id", h(async (req, res) => {
@@ -412,6 +426,9 @@ engine.get("/api/market/browse", h(async (req, res) => {
   const only = typeof req.query.symbols === "string" ? new Set(req.query.symbols.toUpperCase().split(",").slice(0, 200)) : null;
   let filtered = (await listAssets()).filter((a) => !only || only.has(a.symbol));
   if (qStr) filtered = filtered.filter((a) => a.symbol.includes(qStr) || (a.name ?? "").toUpperCase().includes(qStr));
+  // the ticker itself first, then tickers and names that start with the text, then the rest
+  const near = (a: { symbol: string; name?: string | null }) => { const s = a.symbol.replace(/\.TA$/, ""), n = (a.name ?? "").toUpperCase(); return s === qStr || a.symbol === qStr ? 0 : a.symbol.startsWith(qStr) ? 1 : n.startsWith(qStr) ? 2 : 3; };
+  if (qStr) filtered = [...filtered].sort((a, b) => near(a) - near(b));
   if (sector) filtered = filtered.filter((a) => (sector === "Israel" ? a.market === "IL" : sector === "Funds" ? a.kind === "etf" : a.kind !== "etf" && sectorOf(a) === sector));
 
   const paged = filtered.slice(offset, offset + limit);

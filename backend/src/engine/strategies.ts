@@ -3,18 +3,21 @@
  * on a rebalance date, return long-only target weights. No strategy sees future data.
  */
 import type { Asset } from "../data/universe.js";
+import { adaptiveScores, bullMarket, LEARNER_HISTORY, netScores, rankScores } from "./learners.js";
 import { cemWeights, ensembleScores, psoWeights, schurWeights, screen } from "./optimizers.js";
 
 export type Family =
   | "equal_weight" | "fixed_mix" | "inverse_vol" | "risk_parity" | "min_variance"
   | "max_utility" | "momentum" | "dual_momentum" | "trend" | "blend" | "ml_ridge"
-  | "pso" | "cem" | "schur_hrp" | "ml_ensemble";
+  | "pso" | "cem" | "schur_hrp" | "ml_ensemble"
+  | "jump_regime" | "rank_boost" | "sharpe_net" | "ml_adaptive";
 
 /** Plain names for the method picker. */
 export const FAMILY_LABELS: Record<Family, string> = {
   equal_weight: "Equal weight", fixed_mix: "Fixed mix", inverse_vol: "Inverse volatility", risk_parity: "Risk parity", min_variance: "Minimum variance",
   max_utility: "Mean-variance", momentum: "Momentum", dual_momentum: "Dual momentum", trend: "Trend filter", blend: "Blend", ml_ridge: "Machine learning: ridge",
   pso: "Particle swarm (PSO)", cem: "Cross-entropy method (CEM)", schur_hrp: "Hierarchical risk parity (Schur)", ml_ensemble: "Machine learning: ensemble",
+  jump_regime: "Bull/bear regimes (jump model)", rank_boost: "Learning to rank (LambdaMART)", sharpe_net: "Neural network (LSTM on Sharpe)", ml_adaptive: "Self-selecting model (ATOMS)",
 };
 
 export interface StrategySpec {
@@ -32,10 +35,16 @@ export interface Window {
   assets: Asset[];
   /** prices[t][i] over the lookback window, oldest first; last row is the rebalance date. */
   prices: number[][];
+  /** Date of each row; models refitted per quarter or half-year use it to find where that period began. */
+  dates?: string[];
+  /** The whole index history, for market regimes; it is only ever read up to the window's last date. */
+  market?: { dates: string[]; prices: number[]; since?: string };
+  /** Fitted models kept between rebalances of one price matrix. */
+  models?: Map<string, unknown>;
 }
 
 /** Tactical families may legitimately sit in bonds/cash, so the risk floor is not forced on them. */
-export const TACTICAL: Family[] = ["dual_momentum", "trend"];
+export const TACTICAL: Family[] = ["dual_momentum", "trend", "jump_regime"];
 
 // ---------- small numeric helpers ----------
 const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
@@ -120,6 +129,7 @@ export function requiredHistory(spec: StrategySpec): number {
   const p = spec.params;
   if (spec.family === "trend") return (p.sma ?? 200) + 5;
   if (spec.family === "equal_weight" || spec.family === "fixed_mix") return 30;
+  if (spec.family === "rank_boost" || spec.family === "sharpe_net" || spec.family === "ml_adaptive") return LEARNER_HISTORY + 5;
   if (spec.family === "ml_ridge" || spec.family === "ml_ensemble") return ML_FEATURE_LOOKBACK + (p.horizon ?? 21) + (p.train ?? 378) + 5;
   return (p.lookback ?? 126) + (p.skip ?? 0) + 5;
 }
@@ -283,6 +293,22 @@ export function computeWeights(spec: StrategySpec, w: Window): number[] {
       return capAndNormalize(raw, cap).map((x) => x * share);
     }
 
+    case "jump_regime": {   // the good regime holds the chosen rule, the bad one leaves everything to the bond sleeve
+      if (!bullMarket(w, p)) return new Array(n).fill(0);
+      return p.classWeights ? fixedMix(w, p.classWeights, w.assets.map(() => true)) : computeWeights({ ...spec, family: "momentum" }, w);
+    }
+
+    case "rank_boost": case "sharpe_net": case "ml_adaptive": {
+      const idx = mask.map((m, i) => (m && w.assets[i].asset_class !== "bond" ? i : -1)).filter((i) => i >= 0);
+      if (idx.length < 2 || w.prices.length < requiredHistory(spec) - 4) return new Array(n).fill(0);
+      const q = { ...p, key: spec.key }, scores = spec.family === "rank_boost" ? rankScores(w, idx, q) : spec.family === "sharpe_net" ? netScores(w, idx, q) : adaptiveScores(w, idx, q).scores;
+      if (Math.max(...scores) - Math.min(...scores) < 1e-12) return new Array(n).fill(0);   // nothing learned: stay defensive
+      const picks = idx.map((i, k) => ({ i, s: scores[k] })).sort((a, b) => b.s - a.s || a.i - b.i).slice(0, p.topK ?? 10), vol = volatilities(dailyReturns(w.prices, 126)), raw = new Array<number>(n).fill(0);
+      // the network was trained to size positions itself; the rankers only order them
+      for (const x of picks) raw[x.i] = spec.family === "sharpe_net" ? Math.exp(x.s - picks[0].s) : 1 / vol[x.i];
+      return capAndNormalize(raw, cap);
+    }
+
     case "ml_ridge": case "ml_ensemble": {
       const idx = screen(w, mask.map((m, i) => (m && w.assets[i].asset_class !== "bond" ? i : -1)).filter((i) => i >= 0), 150);
       if (idx.length < 4 || w.prices.length < requiredHistory(spec) - 4) return new Array(n).fill(0);
@@ -393,6 +419,13 @@ export function buildDefaultPool(): StrategySpec[] {
   }
   add("pso", "Particle Swarm max 7, no gradient · ETFs", { scope: "etf", lookback: 378, maxNames: 7, riskAversion: 4, gradient: false });   // control: the paper itself found plain PSO stronger at equal effort
   add("schur_hrp", "Hierarchical Risk Parity · ETFs", { scope: "etf", lookback: 252, gamma: 0 });
+  for (const [scope, topK] of [["etf", 5], ["all", 12]] as const) {
+    add("rank_boost", `Learning to Rank top ${topK} · ${scopeName(scope)}`, { scope, topK });
+    add("sharpe_net", `Sharpe Network top ${topK} · ${scopeName(scope)}`, { scope, topK });
+    add("ml_adaptive", `Self-Selecting Model top ${topK} · ${scopeName(scope)}`, { scope, topK });
+  }
+  add("jump_regime", "Regime Switching on Diversified Growth", { scope: "etf", classWeights: MIXES["Diversified Growth"], label: "Diversified Growth", penalty: 50 });
+  add("jump_regime", "Regime Switching on Momentum top 12 · ETFs+stocks", { scope: "all", lookback: 252, topK: 12, penalty: 50 });
   for (const sma of [150, 200]) for (const label of ["60/40", "Diversified Growth"])
     add("trend", `Trend Filter ${sma}d on ${label}`, { sma, classWeights: MIXES[label], label });
   return pool;
@@ -421,6 +454,10 @@ export function sanitizeSpec(raw: any, knownKeys: Set<string> = new Set()): Stra
       params = { scope, topK: Math.round(num(p.topK, 2, 20, 6)), alpha: num(p.alpha, 0.01, 100, 1), horizon: Math.round(num(p.horizon, 10, 42, 21)) }; break;
     case "ml_ensemble":
       params = { scope, topK: Math.round(num(p.topK, 2, 20, 8)), horizon: Math.round(num(p.horizon, 10, 42, 21)) }; break;
+    case "rank_boost": case "sharpe_net": case "ml_adaptive":
+      params = { scope, topK: Math.round(num(p.topK, 3, 20, 10)) }; break;
+    case "jump_regime":
+      params = { scope, lookback: Math.round(num(p.lookback, 63, 378, 252)), topK: Math.round(num(p.topK, 3, 20, 10)), penalty: Math.round(num(p.penalty, 5, 200, 50)) }; break;
     case "pso":
       params = { scope, lookback: Math.round(num(p.lookback, 252, 504, 378)), maxNames: Math.round(num(p.maxNames, 3, 25, 10)), riskAversion: num(p.riskAversion, 1, 20, 4) }; break;
     case "cem":
@@ -452,3 +489,8 @@ export function sanitizeSpec(raw: any, knownKeys: Set<string> = new Set()): Stra
 
 /** True when the rule may hold single stocks; the rest only ever need the fund columns. */
 export const usesStocks = (spec: StrategySpec) => spec.params.scope === "all";
+
+/** Strategy names in words: "Momentum 252d top 12 · ETFs+stocks" is "12-month Momentum top 12 · funds and stocks". */
+export const plainName = (s: string | null | undefined): string => (s ?? "")
+  .replace(/Ensemble: /g, "Blend of ").replace(/((?:Dual )?Momentum|Mean-Variance|Inverse Volatility|Risk Parity|Minimum Variance) (63|126|252)d/g, (_, n, d) => `${Number(d) / 21}-month ${n}`)
+  .replace(/Trend Filter (\d+)d/g, "$1-day Trend Filter").replace(/ λ(\d+)/g, (_, x) => (Number(x) < 5 ? ", bolder" : ", careful")).replace(/ γ[\d.]+/g, "").replace(/ETFs\+stocks/g, "funds and stocks").replace(/\bETFs\b/g, "funds");

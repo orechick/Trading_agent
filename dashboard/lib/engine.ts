@@ -59,3 +59,8 @@ export function ago(x: unknown): string {
 }
 /** Notices are on when the browser allows them and they were not switched off here. */
 export const notifyOn = () => { try { return typeof Notification !== "undefined" && Notification.permission === "granted" && localStorage.getItem("notify") !== "0"; } catch { return false; } };
+
+/** Strategy names in words: "Momentum 252d top 12 · ETFs+stocks" is "12-month Momentum top 12 · funds and stocks". */
+export const plainName = (s: string | null | undefined): string => (s ?? "")
+  .replace(/Ensemble: /g, "Blend of ").replace(/((?:Dual )?Momentum|Mean-Variance|Inverse Volatility|Risk Parity|Minimum Variance) (63|126|252)d/g, (_, n, d) => `${Number(d) / 21}-month ${n}`)
+  .replace(/Trend Filter (\d+)d/g, "$1-day Trend Filter").replace(/ λ(\d+)/g, (_, x) => (Number(x) < 5 ? ", bolder" : ", careful")).replace(/ γ[\d.]+/g, "").replace(/ETFs\+stocks/g, "funds and stocks").replace(/\bETFs\b/g, "funds");

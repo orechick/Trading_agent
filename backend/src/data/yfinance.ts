@@ -48,19 +48,25 @@ export function dropOpenSession(bars: Bar[], now = new Date()): Bar[] {
 type Reply = Record<string, { bars?: [string, number][]; error?: string }>;
 type Runner = (requests: { symbol: string; from: string }[]) => Promise<Reply>;
 
-const runPython: Runner = (requests) => new Promise((resolve, reject) => {
-  const p = spawn(python(), [SCRIPT], { stdio: ["pipe", "pipe", "pipe"], timeout: 180_000 });
-  let out = "", err = "";
-  p.stdout.on("data", (d) => { out += d; });
-  p.stderr.on("data", (d) => { err = (err + d).slice(-500); });
-  p.on("error", reject);
-  p.stdin.on("error", () => {});
-  p.on("close", (code) => {
-    if (code !== 0) return reject(new Error(`exit ${code}: ${err.trim().split("\n").pop() ?? ""}`));
-    try { resolve(JSON.parse(out)); } catch { reject(new Error("unreadable reply")); }
+function python3<T>(script: string, input: unknown): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(python(), [script], { stdio: ["pipe", "pipe", "pipe"], timeout: 180_000 });
+    let out = "", err = "";
+    p.stdout.on("data", (d) => { out += d; });
+    p.stderr.on("data", (d) => { err = (err + d).slice(-500); });
+    p.on("error", reject);
+    p.stdin.on("error", () => {});
+    p.on("close", (code) => {
+      if (code !== 0) return reject(new Error(`exit ${code}: ${err.trim().split("\n").pop() ?? ""}`));
+      try { resolve(JSON.parse(out)); } catch { reject(new Error("unreadable reply")); }
+    });
+    p.stdin.end(JSON.stringify(input));
   });
-  p.stdin.end(JSON.stringify(requests));
-});
+}
+const runPython: Runner = (requests) => python3<Reply>(SCRIPT, requests);
+/** The next day each company reports results, where Yahoo knows it. */
+export const earningsDates = (symbols: string[]): Promise<Record<string, string>> =>
+  existsSync(python()) && symbols.length ? python3(fileURLToPath(new URL("./yf_calendar.py", import.meta.url)), symbols) : Promise.resolve({});
 
 /** Requests made close together share one Python process, and only one process runs at a time. */
 export function makeYfinance(run: Runner = runPython, configured = () => existsSync(python())): PriceProvider {

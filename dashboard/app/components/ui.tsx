@@ -5,11 +5,24 @@ import { ago, dateStr } from "@/lib/engine";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 export const muted: CSSProperties = { color: "var(--text-muted)" };
-export const PALETTE = ["#7c5cfc", "#10b981", "#f59e0b", "#3b82f6", "#ef4444", "#14b8a6", "#ec4899", "#a3e635", "#f97316", "#8b5cf6", "#06b6d4", "#eab308", "#64748b", "#22c55e", "#e11d48", "#0ea5e9"];
-export const tooltipStyle = { background: "#14161f", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8, fontSize: 12, color: "#e5e7eb" };
+export const PALETTE = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "#14b8a6", "#ec4899", "#a3e635", "#f97316", "#8b5cf6", "#06b6d4", "#eab308", "var(--context)", "#22c55e", "#e11d48", "#0ea5e9"];
+export const tooltipStyle = { background: "var(--bg-card)", border: "1px solid var(--border-hover)", borderRadius: 12, fontSize: 12, color: "var(--text)", boxShadow: "var(--shadow)" };
 
 export function Spinner({ size = 14 }: { size?: number }) {
   return <span className="spinner inline-block align-middle" style={{ width: size, height: size, borderColor: "var(--accent)", borderTopColor: "transparent" }} />;
+}
+
+/** Grey shapes in the layout of what is coming, instead of a lonely spinner. */
+export const Skeleton = ({ rows = 3, height = 72 }: { rows?: number; height?: number }) => <div className="space-y-2" role="status" aria-label="Loading">{Array.from({ length: rows }, (_, i) => <div key={i} className="skeleton" style={{ height, borderRadius: 16 }} />)}</div>;
+/** Choose one of a few. */
+export function Seg<T extends string | number>({ value, options, onChange, label, testid }: { value: T; options: readonly (readonly [T, ReactNode])[]; onChange: (v: T) => void; label: string; testid?: (v: T) => string }) {
+  return <div className="seg" role="group" aria-label={label}>{options.map(([v, text]) => <button key={String(v)} type="button" data-testid={testid?.(v)} aria-pressed={value === v} onClick={() => onChange(v)}>{text}</button>)}</div>;
+}
+/** How a yearly return compares with simply holding SPY. */
+export function SpyBadge({ ret, spy, unit = " a year", testid }: { ret: unknown; spy: unknown; unit?: string; testid?: string }) {
+  if (typeof ret !== "number" || typeof spy !== "number") return null;
+  const g = ret - spy, even = Math.abs(g) < 0.0005;
+  return <span data-testid={testid} title={`SPY ${(spy * 100).toFixed(1)}%${unit}`} className="text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={even ? { background: "var(--fill)", color: "var(--text-secondary)" } : g > 0 ? { background: "var(--green-glow)", color: "var(--green)" } : { background: "var(--red-glow)", color: "var(--red)" }}>{even ? "Level with SPY" : `${g > 0 ? "▲ Ahead of" : "▼ Behind"} SPY ${Math.abs(g * 100).toFixed(1)} pts${unit}`}</span>;
 }
 
 export function ErrorBox({ error, onRetry }: { error: string | null; onRetry?: () => void }) {
@@ -67,7 +80,7 @@ export function Fresh({ at, day }: { at?: string | null; day?: string | null }) 
 
 export function Switch({ on, onChange, label, disabled, hint, testid }: { on: boolean; onChange: (x: boolean) => void; label: string; disabled?: boolean; hint?: string; testid?: string }) {
   return <button type="button" role="switch" aria-checked={on} data-testid={testid} disabled={disabled} onClick={() => onChange(!on)} className="flex items-center gap-2 text-xs text-left" style={disabled ? { opacity: 0.5 } : undefined}>
-    <span className="relative shrink-0 rounded-full transition-colors" style={{ width: 34, height: 20, background: on ? "var(--accent)" : "rgba(255,255,255,0.15)" }}><span className="absolute rounded-full transition-all" style={{ width: 16, height: 16, top: 2, left: on ? 16 : 2, background: "#fff" }} /></span>
+    <span className="relative shrink-0 rounded-full transition-colors" style={{ width: 34, height: 20, background: on ? "var(--accent)" : "var(--fill-strong)" }}><span className="absolute rounded-full transition-all" style={{ width: 16, height: 16, top: 2, left: on ? 16 : 2, background: "#fff" }} /></span>
     <span>{label}{hint && <span className="block text-[11px]" style={muted}>{hint}</span>}</span></button>;
 }
 
@@ -75,8 +88,8 @@ export function Badge({ children, tone = "neutral" }: { children: ReactNode; ton
   if (tone === "green") return <span className="badge-green">{children}</span>;
   if (tone === "red") return <span className="badge-red">{children}</span>;
   const s: CSSProperties = tone === "accent" ? { background: "var(--accent-glow)", color: "var(--accent-light)" }
-    : tone === "yellow" ? { background: "rgba(245,158,11,0.12)", color: "#f59e0b" }
-    : { background: "rgba(255,255,255,0.06)", color: "var(--text-secondary)" };
+    : tone === "yellow" ? { background: "var(--yellow-glow)", color: "var(--yellow)" }
+    : { background: "var(--fill)", color: "var(--text-secondary)" };
   return <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={s}>{children}</span>;
 }
 
@@ -90,9 +103,9 @@ export function Table({ children }: { children: ReactNode }) {
   return <div className="overflow-x-auto"><table className="w-full">{children}</table></div>;
 }
 export const rowBorder: CSSProperties = { borderBottom: "1px solid var(--border)" };
-export const inputStyle: CSSProperties = { background: "rgba(255,255,255,0.04)", border: "1px solid var(--border)", color: "var(--text)", borderRadius: 10, padding: "8px 12px", fontSize: 13 };
+export const inputStyle: CSSProperties = { background: "var(--fill)", border: "1px solid var(--border)", color: "var(--text)", borderRadius: 10, padding: "8px 12px", fontSize: 13 };
 
-export const signColor = (x: unknown) => (typeof x !== "number" || !Number.isFinite(x) ? "var(--text-muted)" : x >= 0 ? "var(--green)" : "var(--red)");
+export const signColor = (x: unknown) => (typeof x !== "number" || !Number.isFinite(x) || x === 0 ? "var(--text-muted)" : x > 0 ? "var(--green)" : "var(--red)");
 
 /** Equity curve(s), each rebased to 100 at its first point. */
 export function EquityChart({ series, height = 260 }: { series: { name: string; color: string; points: { date: string; value: number }[] }[]; height?: number }) {
@@ -112,12 +125,12 @@ export function EquityChart({ series, height = 260 }: { series: { name: string; 
     <div style={{ width: "100%", height }}>
       <ResponsiveContainer>
         <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-          <CartesianGrid stroke="rgba(255,255,255,0.05)" vertical={false} />
-          <XAxis dataKey="date" tick={{ fontSize: 10, fill: "#8b8fa3" }} minTickGap={50} tickFormatter={(d) => String(d).slice(0, 7)} />
-          <YAxis tick={{ fontSize: 10, fill: "#8b8fa3" }} width={44} domain={["auto", "auto"]} />
-          <Tooltip contentStyle={tooltipStyle} formatter={(v) => (typeof v === "number" ? v.toFixed(1) : String(v))} />
-          <Legend wrapperStyle={{ fontSize: 11 }} />
-          {valid.map((s) => <Line key={s.name} type="monotone" dataKey={s.name} stroke={s.color} dot={false} strokeWidth={1.8} connectNulls isAnimationActive={false} />)}
+          <CartesianGrid stroke="var(--border)" vertical={false} />
+          <XAxis dataKey="date" tick={{ fontSize: 11, fill: "var(--text-muted)" }} tickLine={false} axisLine={false} minTickGap={50} tickFormatter={(d) => new Date(`${String(d).slice(0, 10)}T00:00:00Z`).toLocaleDateString("en-GB", { month: "short", year: "2-digit", timeZone: "UTC" })} />
+          <YAxis tick={{ fontSize: 11, fill: "var(--text-muted)" }} tickLine={false} axisLine={false} width={44} domain={["auto", "auto"]} />
+          <Tooltip contentStyle={tooltipStyle} cursor={{ stroke: "var(--border-hover)" }} formatter={(v) => (typeof v === "number" ? v.toFixed(1) : String(v))} />
+          {valid.length > 1 && <Legend wrapperStyle={{ fontSize: 12 }} iconType="plainline" formatter={(v) => <span style={{ color: "var(--text-secondary)" }}>{v}</span>} />}
+          {valid.map((s) => <Line key={s.name} type="monotone" dataKey={s.name} stroke={s.color} dot={false} strokeWidth={2} connectNulls isAnimationActive={false} />)}
         </LineChart>
       </ResponsiveContainer>
     </div>
@@ -133,7 +146,7 @@ export function WeightsBars({ weights, names }: { weights: Record<string, number
       {rows.map(([s, w], i) => (
         <div key={s} className="flex items-center gap-2 text-xs" title={names?.[s] ?? s}>
           <span className="mono font-semibold w-20 shrink-0" style={{ color: "var(--text)" }}>{s}</span>
-          <div className="flex-1 h-2 rounded-full" style={{ background: "rgba(255,255,255,0.05)" }}>
+          <div className="flex-1 h-2 rounded-full" style={{ background: "var(--fill)" }}>
             <div className="h-2 rounded-full" style={{ width: `${(w / max) * 100}%`, background: PALETTE[i % PALETTE.length] }} />
           </div>
           <span className="mono w-14 text-right" style={{ color: "var(--text-secondary)" }}>{(w * 100).toFixed(1)}%</span>
@@ -157,7 +170,7 @@ const fmtPct = (x: unknown, d = 1) => (typeof x === "number" && Number.isFinite(
 export function RobustnessBlock({ r, method }: { r: any; method?: string }) {
   if (!r) return null;
   return (
-    <div className="rounded-xl p-4" style={{ background: "rgba(255,255,255,0.03)", border: "1px solid var(--border)" }} data-testid="robustness">
+    <div className="rounded-xl p-4" style={{ background: "var(--fill)", border: "1px solid var(--border)" }} data-testid="robustness">
       <div className="flex items-center gap-2 mb-3 flex-wrap">
         <p className="text-xs font-bold">Is this result luck?</p><VerdictBadge r={r} />
         {method === "ensemble" && <Badge tone="accent">Blend of the top three</Badge>}
@@ -179,7 +192,7 @@ export function RobustnessBlock({ r, method }: { r: any; method?: string }) {
 export function InvestorBlock({ v, preTaxCagr }: { v: any; preTaxCagr?: number }) {
   if (!v) return null;
   return (
-    <div className="rounded-xl p-4" style={{ background: "rgba(255,255,255,0.03)", border: "1px solid var(--border)" }} data-testid="investor-view">
+    <div className="rounded-xl p-4" style={{ background: "var(--fill)", border: "1px solid var(--border)" }} data-testid="investor-view">
       <p className="text-xs font-bold mb-3">What you would keep (whole backtest period)</p>
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
         <Stat label="Before tax" value={fmtPct(preTaxCagr)} hint="per year, in dollars" />

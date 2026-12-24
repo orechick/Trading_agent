@@ -8,11 +8,12 @@
 import { q, q1 } from "../db.js";
 import { addDays, latestUsdPrices, loadMatrix, type PriceMatrix } from "../data/prices.js";
 import { paperState } from "./learning.js";
-import { sinceSaved } from "./portfolios.js";
+import { followed } from "./switching.js";
+import { defaultName, fixedCurve, sinceSaved } from "./portfolios.js";
 
 export interface HoldingResult { symbol: string; weight: number; ret: number | null; contribution: number; gain: number; value: number }
 export interface Money {
-  invested: number; value: number; gain: number; ret: number; benchmark: number | null;
+  invested: number; value: number; gain: number; ret: number; benchmark: number | null; spy: number | null;
   /** Trading days since the starting close; 0 means no later close exists yet. */
   days: number; start: string | null; holdings: HoldingResult[]; priceDate: string | null;
 }
@@ -29,7 +30,7 @@ export function valueRow(m: PriceMatrix, r: { weights: Record<string, number>; c
   });
   const seen = Object.keys(r.weights).map((s) => dates[s]).filter(Boolean).sort();
   const ret = days ? l!.ret : 0;
-  return { invested, value: invested * (1 + ret), gain: invested * ret, ret, benchmark: days ? l!.benchmark : null, days, start: l?.start ?? null, holdings, priceDate: seen[seen.length >> 1] ?? null };
+  return { invested, value: invested * (1 + ret), gain: invested * ret, ret, benchmark: days ? l!.benchmark : null, spy: days ? l!.spy : null, days, start: l?.start ?? null, holdings, priceDate: seen[seen.length >> 1] ?? null };
 }
 
 /** Value saved portfolios. Each gets its own calendar, so a list and a single page give the same dates as well as the same money. */
@@ -49,11 +50,29 @@ export async function paperMoney() {
   if (!state) return null;
   const t = (await q1<{ net: number; cost: number }>(`SELECT coalesce(sum(CASE WHEN side = 'BUY' THEN shares * price ELSE -shares * price END), 0)::float8 AS net, coalesce(sum(cost), 0)::float8 AS cost FROM paper_trades`))!;
   const invested = Number(state.cash) + t.net + t.cost, gain = state.nav - invested;
+  const spy = await q1<{ a: number; z: number }>(`SELECT (SELECT close FROM prices WHERE symbol = 'SPY' AND date <= $1::timestamptz::date ORDER BY date DESC LIMIT 1)::float8 AS a, (SELECT close FROM prices WHERE symbol = 'SPY' ORDER BY date DESC LIMIT 1)::float8 AS z`, [state.startedAt]);
   const px = await latestUsdPrices(state.positions.map((p) => p.symbol)), dates = Object.values(px).map((p) => p.date).sort();
-  return { invested, value: state.nav, gain, ret: invested > 0 ? gain / invested : 0, costs: t.cost, market: gain + t.cost, startedAt: state.startedAt, priceDate: dates[dates.length >> 1] ?? null };
+  return { invested, value: state.nav, gain, ret: invested > 0 ? gain / invested : 0, spy: spy?.a && spy.z ? spy.z / spy.a - 1 : null, costs: t.cost, market: gain + t.cost, startedAt: state.startedAt, priceDate: dates[dates.length >> 1] ?? null };
 }
 
 /** Symbols the investor follows: everything in a tracked portfolio, and what the autopilot holds. */
 export async function trackedSymbols(): Promise<string[]> {
   return (await q<{ symbol: string }>(`SELECT DISTINCT jsonb_object_keys(weights) AS symbol FROM portfolio_targets WHERE archived_at IS NULL AND deleted_at IS NULL UNION SELECT symbol FROM paper_positions ORDER BY 1`)).map((r) => r.symbol);
+}
+
+/**
+ * Saved portfolios and SPY on one chart. Every line starts on the SPY line on the day it was saved, so the distance
+ * from SPY at the end is exactly how much better or worse it has done since then.
+ */
+export async function race(limit = 5) {
+  const f = await followed(), rows = await q<any>(`SELECT id, name, origin, weights, created_at, status, pinned FROM portfolio_targets WHERE archived_at IS NULL AND deleted_at IS NULL ORDER BY (id = $1) DESC, (status = 'active') DESC, pinned DESC, id DESC LIMIT $2`, [f?.id ?? 0, limit]);
+  const mixes = await q<any>(`SELECT id, name, weights, created_at FROM candidate_mixes WHERE deleted_at IS NULL ORDER BY id LIMIT 1`);
+  const all = [...rows.map((r) => ({ id: r.id as number | null, name: (r.name ?? defaultName(r)) as string, weights: r.weights, day: savedOn(r), followed: r.id === f?.id })), ...mixes.map((r) => ({ id: null, name: r.name as string, weights: r.weights, day: savedOn(r), followed: false }))];
+  if (!all.length) return { dates: [], series: [] };
+  const m = await loadMatrix({ start: addDays(all.map((a) => a.day).sort()[0], -10), symbols: [...new Set([...all.flatMap((a) => Object.keys(a.weights)), "SPY"])], includeInactive: true });
+  const start = (day: string) => { let i = -1; for (let t = 0; t < m.dates.length && m.dates[t] <= day; t++) i = t; return i; }, from = Math.min(...all.map((a) => start(a.day)).filter((i) => i >= 0)), spy = m.prices.SPY;
+  if (!Number.isFinite(from) || !spy?.[from]) return { dates: [], series: [] };
+  const line = m.dates.map((_, t) => (t < from ? null : (100 * spy[t]!) / spy[from]!)), last = m.dates.length - 1;
+  const series = all.flatMap((a) => { const i = start(a.day), c = i >= 0 ? fixedCurve(m, a.weights, i, false) : null; if (!c) return []; return [{ id: a.id, name: a.name, followed: a.followed, since: m.dates[i], ret: c.equity[c.equity.length - 1] - 1, gap: c.equity[c.equity.length - 1] - spy[last]! / spy[i]!, points: m.dates.slice(from).map((_, k) => (from + k < i ? null : line[i]! * c.equity[from + k - i])) }]; });
+  return { dates: m.dates.slice(from), series: [{ id: null, name: "SPY", followed: false, since: m.dates[from], ret: spy[last]! / spy[from]! - 1, gap: 0, points: line.slice(from) }, ...series] };
 }

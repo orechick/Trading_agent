@@ -22,7 +22,7 @@ export function SafetyProvider({ children }: { children: ReactNode }) {
     {children}
     {q && <Modal title={q.title} onClose={() => answer(false)}><p className="text-xs mb-4" style={{ color: "var(--text-secondary)" }}>{q.body}</p>
       <div className="flex justify-end gap-2"><button className="btn-outline text-xs" onClick={() => answer(false)}>Cancel</button><button data-testid="confirm" className="text-xs font-semibold px-4 py-2 rounded-lg" style={{ background: "var(--red)", color: "#fff" }} onClick={() => answer(true)}>{q.action}</button></div></Modal>}
-    {t && <div role="status" data-testid="toast" className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-[70] rounded-xl px-4 py-3 text-xs flex items-center gap-4 max-w-[92vw]" style={{ background: "var(--bg-card)", border: "1px solid var(--border-hover)", boxShadow: "0 8px 30px rgba(0,0,0,0.5)" }}><span>{t.text}</span>{t.undo && <button data-testid="undo" disabled={busy} className="font-bold" style={{ color: "var(--accent-light)" }} onClick={undo}>Undo</button>}</div>}
+    {t && <div role="status" data-testid="toast" className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-[70] rounded-2xl px-4 py-3 text-xs flex items-center gap-4 max-w-[92vw] sheet-in" style={{ background: "var(--bg-card)", border: "1px solid var(--border-hover)", boxShadow: "var(--shadow)" }}><span>{t.text}</span>{t.undo && <button data-testid="undo" disabled={busy} className="font-bold" style={{ color: "var(--accent-light)" }} onClick={undo}>Undo</button>}</div>}
   </Ctx.Provider>;
 }
 

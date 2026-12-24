@@ -207,6 +207,8 @@ const DSL = `Allowed strategy families and parameters (you may ONLY choose value
 - "cem" (cross-entropy search, tail-loss and drawdown limits first, return last): {scope, lookback: 252-504, maxNames: 3-25, riskLimit: 0.4-1.2 (share of an equal-weight mix's risk)}
 - "schur_hrp" (hierarchical risk parity bent toward minimum variance): {scope, lookback: 126-504, gamma: 0-1}
 - "ml_ensemble" (bagged ridge, lasso and trees on the same features): {scope, topK: 2-20, horizon: 10-42}
+- "rank_boost" (LambdaMART learning to rank) | "sharpe_net" (LSTM trained on the Sharpe ratio after costs) | "ml_adaptive" (picks its own model type and training window): {scope, topK: 3-20}
+- "jump_regime" (statistical jump model: momentum in good market regimes, bonds in bad ones): {scope, lookback: 63-378, topK: 3-20, penalty: 5-200 (higher means fewer switches)}
 - "blend": {components: [{key: "<existing strategy key>", weight}]}  (2-4 existing strategies)
 "scope":"all" includes individual stocks; "etf" is ETFs only.`;
 

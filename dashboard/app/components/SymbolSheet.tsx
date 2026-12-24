@@ -41,15 +41,25 @@ export function SymbolProvider({ children, onAdd }: { children: ReactNode; onAdd
 }
 
 const noLogo = new Set<string>(), TINTS = ["#7c5cfc", "#0ea5e9", "#10b981", "#f59e0b", "#ec4899", "#14b8a6", "#f97316", "#6366f1"];
+/** Many companies publish a white logo without a background. On a white tile it would vanish, so it gets a dark one. */
+function isWhite(img: HTMLImageElement): boolean {
+  try {
+    const c = document.createElement("canvas"); c.width = c.height = 24;
+    const g = c.getContext("2d")!; g.drawImage(img, 0, 0, 24, 24);
+    const d = g.getImageData(0, 0, 24, 24).data; let seen = 0, dark = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 40) { seen++; if (Math.min(d[i], d[i + 1], d[i + 2]) < 215) dark++; }
+    return seen > 0 && dark < seen * 0.06;
+  } catch { return false; }
+}
 /** The company's logo; its first letters while there is none. */
 export function Logo({ s, size = 18 }: { s: string; size?: number }) {
-  const [state, setState] = useState<"wait" | "ok" | "none">(noLogo.has(s) ? "none" : "wait"), img = useRef<HTMLImageElement>(null);
+  const [state, setState] = useState<"wait" | "ok" | "white" | "none">(noLogo.has(s) ? "none" : "wait"), img = useRef<HTMLImageElement>(null);
   const tint = TINTS[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % TINTS.length], r = Math.round(size * 0.28);
-  useEffect(() => { const i = img.current; if (i?.complete) setState(i.naturalWidth ? "ok" : "none"); }, []);   // loaded before React took over
-  return <span aria-hidden="true" className="relative inline-flex shrink-0 items-center justify-center overflow-hidden align-middle font-semibold" style={{ width: size, height: size, borderRadius: r, fontSize: Math.round(size * 0.42), lineHeight: 1, letterSpacing: 0, background: state === "ok" ? "#fff" : `${tint}33`, color: tint }}>
-    {state !== "ok" && s.replace(/\.TA$/, "").slice(0, size > 22 ? 2 : 1)}
+  useEffect(() => { const i = img.current; if (i?.complete) setState(!i.naturalWidth ? "none" : isWhite(i) ? "white" : "ok"); }, []);   // loaded before React took over
+  return <span aria-hidden="true" className="relative inline-flex shrink-0 items-center justify-center overflow-hidden align-middle font-semibold" style={{ width: size, height: size, borderRadius: r, fontSize: Math.round(size * 0.42), lineHeight: 1, letterSpacing: 0, background: state === "ok" ? "#fff" : state === "white" ? "#23232e" : `${tint}33`, color: tint }}>
+    {(state === "wait" || state === "none") && s.replace(/\.TA$/, "").slice(0, size > 22 ? 2 : 1)}
     {/* eslint-disable-next-line @next/next/no-img-element */}
-    {state !== "none" && <img ref={img} src={`/api/logo/${encodeURIComponent(s)}`} alt="" loading="lazy" decoding="async" onLoad={() => setState("ok")} onError={() => { noLogo.add(s); setState("none"); }} className="absolute inset-0 w-full h-full object-contain" style={{ opacity: state === "ok" ? 1 : 0 }} />}
+    {state !== "none" && <img ref={img} src={`/api/logo/${encodeURIComponent(s)}`} alt="" loading="lazy" decoding="async" onLoad={(e) => setState(isWhite(e.currentTarget) ? "white" : "ok")} onError={() => { noLogo.add(s); setState("none"); }} className="absolute inset-0 w-full h-full object-contain" style={{ opacity: state === "ok" || state === "white" ? 1 : 0, padding: state === "white" ? "12%" : 0 }} />}
   </span>;
 }
 
@@ -65,16 +75,17 @@ export function Star({ s }: { s: string }) {
 }
 
 export function Modal({ title, onClose, children, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean }) {
-  const ref = useRef<HTMLDivElement>(null), close = useRef(onClose); close.current = onClose;
+  const ref = useRef<HTMLDivElement>(null), close = useRef(onClose), [before] = useState(() => (typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null))); close.current = onClose;
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null, k = (e: KeyboardEvent) => e.key === "Escape" && close.current();
-    document.addEventListener("keydown", k); document.body.style.overflow = "hidden"; ref.current?.focus();
+    const k = (e: KeyboardEvent) => e.key === "Escape" && close.current();
+    document.addEventListener("keydown", k); document.body.style.overflow = "hidden"; if (!ref.current?.contains(document.activeElement)) ref.current?.focus();   // a field that asked for the cursor keeps it
     return () => { document.removeEventListener("keydown", k); document.body.style.overflow = ""; before?.focus?.(); };
-  }, []);
+  }, [before]);
   return (
-    <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center sm:p-4" style={{ background: "rgba(0,0,0,0.6)" }} onClick={onClose}>
-      <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" className={`w-full ${wide ? "sm:max-w-3xl" : "sm:max-w-lg"} max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-5 outline-none fade-in`} style={{ background: "var(--bg-card)", border: "1px solid var(--border-hover)" }} onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-start justify-between gap-3 mb-4"><div className="text-base font-bold min-w-0">{title}</div><button onClick={onClose} aria-label="Close" className="text-lg leading-none px-2 py-1" style={muted}>✕</button></div>
+    <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center sm:p-4" style={{ background: "rgba(0,0,0,0.5)", backdropFilter: "blur(3px)" }} onClick={onClose}>
+      <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" className={`w-full ${wide ? "sm:max-w-3xl" : "sm:max-w-lg"} max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 outline-none sheet-in`} style={{ background: "var(--bg-card)", border: "1px solid var(--border)", boxShadow: "var(--shadow)", paddingBottom: "max(20px, env(safe-area-inset-bottom))" }} onClick={(e) => e.stopPropagation()}>
+        <div className="sm:hidden mx-auto mb-3 h-1 w-9 rounded-full" style={{ background: "var(--fill-strong)" }} aria-hidden="true" />
+        <div className="flex items-start justify-between gap-3 mb-4"><div className="text-base font-semibold min-w-0">{title}</div><button onClick={onClose} aria-label="Close" className="text-lg leading-none px-2 py-1" style={muted}>✕</button></div>
         {children}
       </div>
     </div>
@@ -105,7 +116,7 @@ function Sheet({ symbol, onClose, onAdd }: { symbol: string; onClose: () => void
           <Stat label="Price" value={d?.price != null ? `${cur}${num(d.currency === "ILA" ? d.price / 100 : d.price)}` : "—"} hint={dateStr(d?.priceDate)} />
           {(["day", "month", "year"] as const).map((k) => <Stat key={k} label={k} value={pct(d?.change?.[k], 1, true)} color={signColor(d?.change?.[k])} />)}
         </div>
-        {il ? <EquityChart height={220} series={[{ name: symbol, color: "#7c5cfc", points: arr(d?.history) }]} /> : <TradingViewWidget symbol={symbol.replace("-", ".")} height={320} />}
+        {il ? <EquityChart height={220} series={[{ name: symbol, color: "var(--c1)", points: arr(d?.history) }]} /> : <TradingViewWidget symbol={symbol.replace("-", ".")} height={320} />}
         {f?.available ? (
           <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
             <Stat label="Revenue" value={big(f.revenue)} hint={f.currency} /><Stat label="Growth" value={pct(f.revenueGrowth, 0, true)} color={signColor(f.revenueGrowth)} /><Stat label="Net margin" value={pct(f.netMargin, 0)} />

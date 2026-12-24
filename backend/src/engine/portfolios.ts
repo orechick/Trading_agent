@@ -25,7 +25,7 @@ export async function saveBook(b: any): Promise<BookSettings> {
   return next;
 }
 
-export interface FixedResult { metrics: Metrics; equity: { date: string; value: number }[]; coverage: number; missing: string[]; benchmark: Metrics | null; benchmarkEquity: { date: string; value: number }[] }
+export interface FixedResult { metrics: Metrics; equity: { date: string; value: number }[]; coverage: number; missing: string[]; benchmark: Metrics | null; benchmarkEquity: { date: string; value: number }[]; spy: Metrics | null }
 
 /** Daily value of fixed weights, put back to target at the start of each month (10 bps on what is traded). */
 export function fixedCurve(m: PriceMatrix, weights: Record<string, number>, from: number, rebalance = true, costBps = 10): { dates: string[]; equity: number[]; coverage: number; missing: string[] } | null {
@@ -62,8 +62,8 @@ export function backtestFixed(m: PriceMatrix, weights: Record<string, number>, y
   const from = indexOnOrAfter(m.dates, addDays(m.dates[m.dates.length - 1], -Math.round(years * 365.25)));
   const c = fixedCurve(m, weights, from);
   if (!c || c.dates.length < 40) return null;
-  const b = fixedCurve(m, matchedBenchmark(m, weights), from);
-  return { metrics: computeMetrics(c.dates, c.equity), equity: downsample(c.dates, c.equity), coverage: c.coverage, missing: c.missing,
+  const b = fixedCurve(m, matchedBenchmark(m, weights), from), s = fixedCurve(m, { SPY: 1 }, from);
+  return { spy: s ? computeMetrics(s.dates, s.equity) : null, metrics: computeMetrics(c.dates, c.equity), equity: downsample(c.dates, c.equity), coverage: c.coverage, missing: c.missing,
     benchmark: b ? computeMetrics(b.dates, b.equity) : null, benchmarkEquity: b ? downsample(b.dates, b.equity) : [] };
 }
 
@@ -72,8 +72,8 @@ export function sinceSaved(m: PriceMatrix, weights: Record<string, number>, save
   let from = -1; for (let i = 0; i < m.dates.length && m.dates[i] <= savedOn; i++) from = i;
   if (from < 0) return null;
   const c = fixedCurve(m, weights, from, false);
-  if (!c) return { start: m.dates[from], days: 0, ret: 0, benchmark: 0, equity: [] as { date: string; value: number }[], drift: {} as Record<string, number>, holdings: [] as { symbol: string; weight: number; ret: number; contribution: number }[] };
-  const b = fixedCurve(m, matchedBenchmark(m, weights), from, false);
+  if (!c) return { start: m.dates[from], days: 0, ret: 0, benchmark: 0, spy: 0 as number | null, equity: [] as { date: string; value: number }[], drift: {} as Record<string, number>, holdings: [] as { symbol: string; weight: number; ret: number; contribution: number }[] };
+  const b = fixedCurve(m, matchedBenchmark(m, weights), from, false), spy = fixedCurve(m, { SPY: 1 }, from, false);
   const T = m.dates.length - 1, nav = c.equity[c.equity.length - 1], drift: Record<string, number> = {};
   for (const [s, w] of Object.entries(weights)) { const a = m.prices[s]?.[from], z = m.prices[s]?.[T] ?? null; if (a != null && z != null) drift[s] = (w * z) / a / nav; }
   // bought once and held, so each holding's share of the result is its weight times its own return, and they add up to the total
@@ -84,7 +84,7 @@ export function sinceSaved(m: PriceMatrix, weights: Record<string, number>, save
   });
   // the calendar moves on when any market trades; without a new price for these holdings there is no result yet
   const days = holdings.some((h) => h.ret !== 0) ? c.dates.length - 1 : 0;
-  return { holdings, start: c.dates[0], days, ret: nav - 1, benchmark: b ? b.equity[b.equity.length - 1] - 1 : null, equity: downsample(c.dates, c.equity, 120), drift };
+  return { holdings, start: c.dates[0], days, ret: nav - 1, benchmark: b ? b.equity[b.equity.length - 1] - 1 : null, spy: spy ? spy.equity[spy.equity.length - 1] - 1 : null, equity: downsample(c.dates, c.equity, 120), drift };
 }
 
 const matrixFor = async (years: number, symbols: Iterable<string>) => loadMatrix({ start: addDays(today(), -Math.round(years * 365.25) - 20), symbols: [...new Set([...symbols, "SPY", "BND"])], includeInactive: true });
@@ -92,7 +92,7 @@ const matrixFor = async (years: number, symbols: Iterable<string>) => loadMatrix
 export interface BookRow {
   id: number; name: string; origin: string; status: string; pinned: boolean; reviewer: string | null; note: string | null; strategy: string; riskLevel: number; createdAt: string;
   archivedAt: string | null; archiveReason: string | null; parentId: number | null; top: { symbol: string; weight: number }[]; holdings: number;
-  score: { cagr: number; sharpe: number; vol: number; maxDrawdown: number; benchmarkCagr: number | null; coverage: number; spark: number[] } | null;
+  score: { cagr: number; sharpe: number; vol: number; maxDrawdown: number; benchmarkCagr: number | null; spyCagr: number | null; coverage: number; spark: number[] } | null;
   live: Omit<Money, "holdings"> & { best: Money["holdings"][number] | null; worst: Money["holdings"][number] | null };
 }
 
@@ -107,7 +107,7 @@ export async function listBook(view: "active" | "archive" = "active", years?: nu
     return {
       id: r.id, name: r.name ?? defaultName(r), origin: r.origin, status: r.status, pinned: r.pinned, reviewer: r.explain?.analyst?.provider ?? null, note: r.note, strategy: r.explain?.strategy?.name ?? r.strategy_key, riskLevel: r.risk_level,
       createdAt: r.created_at, archivedAt: r.archived_at, archiveReason: r.archive_reason, parentId: r.parent_id, top: w.slice(0, 5).map(([symbol, weight]) => ({ symbol, weight })), holdings: w.length,
-      score: s ? { cagr: s.metrics.cagr, sharpe: s.metrics.sharpe, vol: s.metrics.vol, maxDrawdown: s.metrics.maxDrawdown, benchmarkCagr: s.benchmark?.cagr ?? null, coverage: s.coverage, spark: thin(s.equity.map((e) => e.value), 40) } : null,
+      score: s ? { cagr: s.metrics.cagr, sharpe: s.metrics.sharpe, vol: s.metrics.vol, maxDrawdown: s.metrics.maxDrawdown, benchmarkCagr: s.benchmark?.cagr ?? null, spyCagr: s.spy?.cagr ?? null, coverage: s.coverage, spark: thin(s.equity.map((e) => e.value), 40) } : null,
       live: { ...live, best: ranked[0]?.contribution > 0 ? ranked[0] : null, worst: ranked[ranked.length - 1]?.contribution < 0 ? ranked[ranked.length - 1] : null },
     };
   });
@@ -191,15 +191,16 @@ export async function archiveWeak(newest: number[] = []): Promise<{ id: number; 
   return out;
 }
 
-/** What today's portfolio changed against the previous daily one, kept for the feed. */
-export async function recordDaily(id: number, archived: { id: number; name: string; reason: string }[], review: object | null = null) {
-  const [cur, prev] = await q<any>(`SELECT id, weights, name, origin, created_at, explain FROM portfolio_targets WHERE origin = 'daily' AND id <= $1 ORDER BY id DESC LIMIT 2`, [id]);
+/** What tonight's run did against the portfolio followed before, kept for the feed. `id` is the portfolio followed from now on. */
+export async function recordDaily(id: number, archived: { id: number; name: string; reason: string }[], review: object | null = null, step: { decision?: object; previousId?: number | null; candidateId?: number | null } = {}) {
+  const one = (x: number | null | undefined) => (x ? q1<any>(`SELECT id, weights, name, origin, created_at, explain FROM portfolio_targets WHERE id = $1`, [x]) : null);
+  const cur = await one(id), prev = step.previousId !== undefined ? await one(step.previousId) : await q1<any>(`SELECT id, weights FROM portfolio_targets WHERE origin = 'daily' AND id < $1 ORDER BY id DESC LIMIT 1`, [id]);
   if (!cur) return;
   const a = cur.weights as Record<string, number>, b = (prev?.weights ?? {}) as Record<string, number>;
   const detail = {
     targetId: id, name: cur.name ?? defaultName(cur), strategy: cur.explain?.strategy?.name ?? null, previousId: prev?.id ?? null,
     added: Object.keys(a).filter((s) => !b[s]).sort((x, y) => a[y] - a[x]).slice(0, 12), removed: prev ? Object.keys(b).filter((s) => !a[s]).slice(0, 12) : [],
-    changed: prev ? Object.keys(a).filter((s) => b[s] && Math.abs(a[s] - b[s]) >= 0.01).map((s) => ({ symbol: s, from: b[s], to: a[s] })).slice(0, 12) : [], archived, review,
+    changed: prev ? Object.keys(a).filter((s) => b[s] && Math.abs(a[s] - b[s]) >= 0.01).map((s) => ({ symbol: s, from: b[s], to: a[s] })).slice(0, 12) : [], archived, review, decision: step.decision ?? null, candidateId: step.candidateId ?? null,
   };
   await q(`INSERT INTO learning_log (kind, detail) VALUES ('daily_portfolio', $1)`, [JSON.stringify(detail)]);
 }

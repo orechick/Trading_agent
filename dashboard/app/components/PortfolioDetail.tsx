@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, arr, dateStr, dateTime, errMsg, num, pct, usd } from "@/lib/engine";
-import { Badge, Empty, EquityChart, ErrorBox, Fresh, inputStyle, muted, PALETTE, rowBorder, Section, signColor, Spinner, Stat, Table, Td, Th } from "./ui";
+import { api, arr, dateStr, dateTime, errMsg, num, pct, plainName, usd } from "@/lib/engine";
+import { Badge, Empty, EquityChart, ErrorBox, Fresh, inputStyle, muted, PALETTE, rowBorder, Section, signColor, Skeleton, Spinner, SpyBadge, Stat, Table, Td, Th } from "./ui";
+import { Menu } from "./Shell";
+import BuyList from "./BuyList";
 import { big, Sym } from "./SymbolSheet";
 import { Periods } from "./PortfoliosView";
 import { useDelete } from "./Safety";
@@ -11,11 +13,11 @@ import { ForwardTable } from "./SearchControls";
 
 const signed = (x: number) => `${x > 0 ? "+" : ""}${usd(x, Math.abs(x) < 10 ? 2 : 0)}`;
 const TABS = ["Overview", "Analysis", "Accounts", "News"] as const;
-const Bars = ({ rows }: { rows: { name: string; weight: number }[] }) => <div className="space-y-1.5">{rows.slice(0, 9).map((r, i) => <div key={r.name} className="flex items-center gap-2 text-xs"><span className="w-28 truncate" title={r.name}>{r.name}</span><div className="flex-1 h-2 rounded-full" style={{ background: "rgba(255,255,255,0.05)" }}><div className="h-2 rounded-full" style={{ width: `${Math.max(0, (r.weight / Math.max(...rows.map((x) => x.weight), 1e-9)) * 100)}%`, background: PALETTE[i % PALETTE.length] }} /></div><span className="mono w-12 text-right">{pct(r.weight, 0)}</span></div>)}</div>;
+const Bars = ({ rows }: { rows: { name: string; weight: number }[] }) => <div className="space-y-1.5">{rows.slice(0, 9).map((r, i) => <div key={r.name} className="flex items-center gap-2 text-xs"><span className="w-28 truncate" title={r.name}>{r.name}</span><div className="flex-1 h-2 rounded-full" style={{ background: "var(--fill)" }}><div className="h-2 rounded-full" style={{ width: `${Math.max(0, (r.weight / Math.max(...rows.map((x) => x.weight), 1e-9)) * 100)}%`, background: PALETTE[i % PALETTE.length] }} /></div><span className="mono w-12 text-right">{pct(r.weight, 0)}</span></div>)}</div>;
 
 export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; onBack: () => void; onOpen: (id: number) => void }) {
   const [t, setT] = useState<any>(null), [perf, setPerf] = useState<any>(null), [an, setAn] = useState<any>(null), [anErr, setAnErr] = useState<string | null>(null), [err, setErr] = useState<string | null>(null);
-  const [tab, setTab] = useState<(typeof TABS)[number]>("Overview"), [edit, setEdit] = useState(false), [rename, setRename] = useState<string | null>(null), [over, setOver] = useState<any>(null), [overBusy, setOverBusy] = useState(false);
+  const [tab, setTab] = useState<(typeof TABS)[number]>("Overview"), [edit, setEdit] = useState(false), [buy, setBuy] = useState(false), [rename, setRename] = useState<string | null>(null), [over, setOver] = useState<any>(null), [overBusy, setOverBusy] = useState(false);
   const loadPerf = useCallback((y?: number) => { setPerf((p: any) => (p ? { ...p, years: y ?? p.years, busy: true } : null)); api(`portfolios/${id}/performance${y ? `?years=${y}` : ""}`).then(setPerf).catch((e) => setErr(errMsg(e))); }, [id]);
   const loadAn = useCallback(() => { setAnErr(null); api(`portfolios/${id}/analysis`).then((a) => { setAn(a); setOver((o: any) => o ?? a.overview); }).catch((e) => setAnErr(errMsg(e))); }, [id]);
   useEffect(() => { setT(null); setPerf(null); setAn(null); setOver(null); setErr(null); api(`portfolios/${id}`).then(setT).catch((e) => setErr(errMsg(e))); loadPerf(); loadAn(); }, [id, loadPerf, loadAn]);
@@ -34,7 +36,7 @@ export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; on
   const remove = useDelete();
   const act = async (path: string, init?: any, back = false) => { setErr(null); try { await api(path, init); if (back) onBack(); else setT(await api(`portfolios/${id}`)); } catch (e) { setErr(errMsg(e)); } };
   const overview = async (force: boolean) => { setOverBusy(true); try { setOver(await api(`portfolios/${id}/overview`, { body: { force } })); } catch (e) { setErr(errMsg(e)); } setOverBusy(false); };
-  if (!t) return <div className="space-y-4"><button onClick={onBack} className="text-xs" style={muted}>← Portfolios</button><ErrorBox error={err} />{!err && <div className="py-16 text-center"><Spinner size={20} /></div>}</div>;
+  if (!t) return <div className="space-y-4"><button onClick={onBack} className="text-xs" style={muted}>← Portfolios</button><ErrorBox error={err} />{!err && <Skeleton rows={4} height={120} />}</div>;
   const b = perf?.backtest, $m = t.money, com = t.explain?.committee, an0 = t.explain?.analyst, by = an0?.provider === "claude" ? "Claude" : "Gemini";
   const drift = $m.days ? Math.max(0, ...$m.holdings.map((h: any) => Math.abs(h.value / $m.value - h.weight))) : 0, moved = [...$m.holdings].filter((h: any) => h.ret != null).sort((x: any, y: any) => y.contribution - x.contribution), top = Math.max(...moved.map((h: any) => Math.abs(h.contribution)), 1e-9);
   return (
@@ -44,16 +46,19 @@ export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; on
         <div className="min-w-0">
           {rename === null ? <h1 className="text-2xl font-semibold flex items-center gap-2 flex-wrap">{t.name}{t.status === "active" && <Badge tone="green">Mine</Badge>}{t.archivedAt && <Badge tone="yellow">Archived</Badge>}<button aria-label="Rename" className="text-xs font-normal" style={muted} onClick={() => setRename(t.name)}>✎</button></h1>
             : <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); act(`portfolios/${id}`, { method: "PATCH", body: { name: rename } }); setRename(null); }}><input autoFocus aria-label="New name" value={rename} maxLength={60} onChange={(e) => setRename(e.target.value)} style={inputStyle} /><button className="btn-primary text-xs">Save</button></form>}
-          <p className="text-xs" style={muted}>{t.explain?.strategy?.name} · risk {t.riskLevel} · {dateStr(t.createdAt)}</p>
+          <p className="text-xs" style={muted}>{plainName(t.explain?.strategy?.name)} · risk {t.riskLevel} · {dateStr(t.createdAt)}</p>
           {t.archiveReason && <p className="text-xs mt-1" style={{ color: "var(--yellow)" }}>{t.archiveReason}</p>}
         </div>
-        <div className="flex gap-2 flex-wrap sm:ml-auto text-xs">
-          {t.status !== "active" && <button className="btn-primary text-xs" data-testid="choose" onClick={() => act(`target/${id}/approve`, { method: "POST" })}>Choose this</button>}
+        <div className="flex gap-2 flex-wrap items-center sm:ml-auto text-xs">
+          <button className="btn-primary text-xs" data-testid="what-to-buy" onClick={() => setBuy(true)}>What to buy</button>
           <button className="btn-outline text-xs" data-testid="review" title="Written now by Gemini" disabled={rev.busy} onClick={review}>{rev.busy ? <><Spinner /> Reading news and reports</> : "Review today’s news"}</button>
           <button className="btn-outline text-xs" data-testid="edit" onClick={() => setEdit(true)}>Edit</button>
-          <button className="btn-outline text-xs" onClick={() => act(`portfolios/${id}`, { method: "PATCH", body: { pinned: !t.pinned } })}>{t.pinned ? "Unpin" : "Pin"}</button>
-          {t.archivedAt ? <button className="btn-outline text-xs" onClick={() => act(`portfolios/${id}/restore`, { method: "POST" })}>Restore</button> : <button className="btn-outline text-xs" onClick={() => act(`portfolios/${id}/archive`, { method: "POST" }, true)}>Archive</button>}
-          <button className="btn-outline text-xs" style={{ color: "var(--red)" }} data-testid="delete" onClick={async () => { try { if (await remove(id, t.name, () => onOpen(id))) onBack(); } catch (e) { setErr(errMsg(e)); } }}>Delete</button>
+          <Menu items={[
+            ...(t.status !== "active" ? [{ label: "I hold this one", testid: "choose", onClick: () => act(`target/${id}/approve`, { method: "POST" }) }] : []),
+            { label: t.pinned ? "Unpin" : "Pin", onClick: () => act(`portfolios/${id}`, { method: "PATCH", body: { pinned: !t.pinned } }) },
+            t.archivedAt ? { label: "Restore", onClick: () => act(`portfolios/${id}/restore`, { method: "POST" }) } : { label: "Archive", onClick: () => act(`portfolios/${id}/archive`, { method: "POST" }, true) },
+            { label: "Delete", danger: true, testid: "delete", onClick: async () => { try { if (await remove(id, t.name, () => onOpen(id))) onBack(); } catch (e) { setErr(errMsg(e)); } } },
+          ]} />
         </div>
       </div>
       <ErrorBox error={err} />
@@ -63,28 +68,28 @@ export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; on
           <div className="space-y-3">{arr(an0.changes).map((c: any) => <div key={c.symbol} className="text-xs"><Sym s={c.symbol} /> <span className="mono" style={{ color: signColor(c.to - c.from) }}>{pct(c.from)} → {pct(c.to)}</span> {c.reason}{arr(c.evidence).filter((e: any) => /^https?:/.test(e.url ?? "")).map((e: any) => <a key={e.id} href={e.url} target="_blank" rel="noreferrer" className="block underline truncate mt-0.5" style={muted}>{e.date} · {e.text}</a>)}</div>)}</div>
           <p className="text-[12px] mt-3" style={muted}>Read {an0.read.news} headlines, {an0.read.filings} new filings and the accounts of {an0.read.accounts} companies · {an0.provider === "claude" ? "daily Claude session" : an0.model} · {dateTime(an0.ts)}</p></div>
       </Section>}
-      <div className="flex gap-1 border-b" style={{ borderColor: "var(--border)" }} role="tablist">{TABS.map((x) => <button key={x} role="tab" aria-selected={tab === x} onClick={() => setTab(x)} className="px-3 py-2 text-xs font-semibold" style={tab === x ? { borderBottom: "2px solid var(--accent)" } : muted}>{x}</button>)}</div>
+      <div className="seg max-w-full overflow-x-auto" role="tablist" aria-label="Portfolio pages">{TABS.map((x) => <button key={x} role="tab" aria-selected={tab === x} onClick={() => setTab(x)}>{x}</button>)}</div>
 
       {tab === "Overview" && <>
-        <Section title="Since saved" right={<Fresh at={$m.updatedAt} day={$m.priceDate} />}>
+        <Section title="Since saved" right={<span className="flex items-center gap-2 flex-wrap justify-end"><SpyBadge testid="saved-spy" ret={$m.days ? $m.ret : null} spy={$m.spy} unit="" /><Fresh at={$m.updatedAt} day={$m.priceDate} /></span>}>
           <div data-testid="since-saved"><div className="grid grid-cols-2 sm:grid-cols-4 gap-3"><Stat label="Value" value={usd($m.value)} hint={`started at ${usd($m.invested)}`} /><Stat label="Gain" value={$m.days ? signed($m.gain) : usd(0)} color={signColor($m.days ? $m.gain : null)} /><Stat label="Return" value={$m.days ? pct($m.ret, 2, true) : "0.00%"} color={signColor($m.days ? $m.ret : null)} hint={`${$m.days} ${$m.days === 1 ? "session" : "sessions"} from ${dateStr($m.start)}`} /><Stat label="SPY/BND" value={$m.days ? pct($m.benchmark, 2, true) : "0.00%"} hint="same risk mix" /></div>
           {moved.length === 0 ? <p className="text-xs mt-3" style={muted}>The first result arrives after the next close.</p> : <div className="mt-4 space-y-1.5" data-testid="attribution"><p className="text-xs font-semibold">What helped and what hurt</p>{moved.map((h: any) => <div key={h.symbol} className="flex items-center gap-2 text-xs"><Sym s={h.symbol} className="w-28 shrink-0" /><div className="flex-1 flex h-2"><div className="w-1/2 flex justify-end">{h.contribution < 0 && <div className="h-2 rounded-l-full" style={{ width: `${(-h.contribution / top) * 100}%`, background: "var(--red)" }} />}</div><div className="w-1/2" style={{ borderLeft: "1px solid var(--border-hover)" }}>{h.contribution > 0 && <div className="h-2 rounded-r-full" style={{ width: `${(h.contribution / top) * 100}%`, background: "var(--green)" }} />}</div></div><span className="mono w-14 text-right" style={muted} title="The holding’s own return">{pct(h.ret, 1, true)}</span><span className="mono w-16 text-right" style={{ color: signColor(h.gain) }}>{signed(h.gain)}</span></div>)}</div>}</div>
         </Section>
         <Section title="Backtest" right={<Periods value={perf?.years ?? 3} onChange={loadPerf} />}>
-          {!perf ? <Spinner /> : !b ? <Empty>Not enough price history for this period.</Empty> : <div style={{ opacity: perf.busy ? 0.5 : 1 }}>
+          {!perf ? <Skeleton rows={1} height={260} /> : !b ? <Empty>Not enough price history for this period.</Empty> : <div style={{ opacity: perf.busy ? 0.5 : 1 }}>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-3"><Stat label="Return / year" value={pct(b.metrics.cagr)} color={signColor(b.metrics.cagr)} hint={b.benchmark ? `plain SPY/BND ${pct(b.benchmark.cagr)}` : undefined} /><Stat label="Sharpe" value={num(b.metrics.sharpe)} /><Stat label="Volatility" value={pct(b.metrics.vol)} /><Stat label="Worst drop" value={pct(b.metrics.maxDrawdown)} color="var(--red)" /></div>
-            <EquityChart series={[{ name: "Portfolio", color: PALETTE[0], points: arr(b.equity) }, { name: "SPY/BND, same risk mix", color: "#64748b", points: arr(b.benchmarkEquity) }]} />
+            <EquityChart series={[{ name: "Portfolio", color: PALETTE[0], points: arr(b.equity) }, { name: "SPY/BND, same risk mix", color: "var(--context)", points: arr(b.benchmarkEquity) }]} />
             <p className="text-[12px] mt-2" style={muted}>Today’s weights replayed on the past, so it flatters: they were chosen knowing it. “Since saved” is the honest figure.{b.missing.length > 0 && ` No history for ${b.missing.join(", ")}: ${pct(b.coverage, 0)} of the portfolio is tested.`}</p>
           </div>}
         </Section>
-        {arr(t.explain?.forward).length > 0 && <Section title="The strategy on days it never saw" subtitle={t.explain.selection?.learnUntil ? `Chosen on prices to ${t.explain.selection.learnUntil}` : undefined}><ForwardTable rows={t.explain.forward} /></Section>}
+        {arr(t.explain?.forward).length > 0 && <Section title="The strategy on days it never saw" subtitle={t.explain.selection?.learnUntil ? `Chosen on prices to ${t.explain.selection.learnUntil}` : undefined} right={<SpyBadge testid="unseen-spy" ret={t.metrics?.test?.cagr} spy={t.explain.spy?.cagr} />}><ForwardTable rows={t.explain.forward} /></Section>}
         {drift > 0.05 && <div className="card !p-3 text-xs" style={{ borderColor: "var(--yellow)" }}>A holding has drifted {pct(drift, 0)} from its target. Consider rebalancing.</div>}
         <Section title={`${t.holdings.length} holdings`} right={<span className="text-xs" style={muted}>{usd($m.value)}</span>}>
           <Table><thead><tr style={rowBorder}><Th>Security</Th><Th>Sector</Th><Th right>Weight</Th><Th right>Since saved</Th><Th right>Value</Th><Th right>Shares</Th></tr></thead><tbody>{t.holdings.map((x: any) => <tr key={x.symbol} style={rowBorder}><td className="px-3 py-2.5 text-xs"><Sym s={x.symbol} /><span className="block text-[11px] truncate max-w-[180px]" style={muted}>{x.name}</span></td><Td>{x.sector}</Td><Td right mono>{pct(x.weight)}</Td><Td right mono color={signColor(x.ret)}>{x.ret == null ? "—" : pct(x.ret, 2, true)}</Td><Td right mono>{usd(x.usd)}</Td><Td right mono>{num(x.shares, 1)}</Td></tr>)}</tbody></Table>
         </Section>
       </>}
 
-      {tab !== "Overview" && (anErr ? <ErrorBox error={anErr} onRetry={loadAn} /> : !an && <div className="py-16 text-center text-xs" style={muted}><Spinner size={20} /><p className="mt-2">Reading company reports…</p></div>)}
+      {tab !== "Overview" && (anErr ? <ErrorBox error={anErr} onRetry={loadAn} /> : !an && <><p className="text-xs" style={muted}>Reading company reports…</p><Skeleton rows={3} height={110} /></>)}
 
       {tab === "Analysis" && an && <>
         <div className="card !p-4 space-y-1 text-xs">{arr(an.flags).map((f: any) => <p key={f.text}><span style={{ color: f.level === "good" ? "var(--green)" : "var(--yellow)" }}>●</span> {f.text}</p>)}</div>
@@ -106,6 +111,7 @@ export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; on
         {arr(an.news).length === 0 ? <Empty>No stored news on these holdings in the last three weeks.</Empty> : <div className="space-y-2">{an.news.map((n: any, i: number) => <div key={i} className="flex gap-2 text-xs"><span style={{ color: signColor(n.score) }}>●</span><Sym s={n.symbol} className="w-28 shrink-0" /><a href={n.url || undefined} target="_blank" rel="noreferrer" className="hover:underline flex-1" style={{ color: "var(--text-secondary)" }}>{n.title} <span style={muted}>· {n.kind === "News" ? n.publisher : `${n.kind} post`} · {dateStr(n.published)}</span></a></div>)}</div>}
       </Section>}
 
+      {buy && <BuyList id={id} name={t.name} onClose={() => setBuy(false)} />}
       {edit && <WeightEditor title={t.origin === "custom" ? "Edit portfolio" : "Edit a copy"} name={t.origin === "custom" ? t.name : `${t.name}, edited`} weights={t.weights} parentId={id} onClose={() => setEdit(false)} onSaved={(n) => { setEdit(false); onOpen(n); }} />}
     </div>
   );

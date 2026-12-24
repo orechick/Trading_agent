@@ -11,5 +11,7 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NODE_ENV=production
+# the server has 1 GB: a full nightly run peaks near 460 MB with this limit
+ENV NODE_OPTIONS=--max-old-space-size=640
 EXPOSE 3001
 CMD ["npx", "tsx", "src/server.ts"]

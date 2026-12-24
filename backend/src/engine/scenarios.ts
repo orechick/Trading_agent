@@ -16,6 +16,7 @@ import {
 import { forwardWindows, type ForwardRow } from "./forward.js";
 import { fixedCurve } from "./portfolios.js";
 import { mixKey, type RegionMix } from "./regions.js";
+import { chanceBetter } from "./switching.js";
 
 export interface PoolEntry extends StrategySpec { status: string; meta_weight: number }
 
@@ -65,6 +66,8 @@ export interface RiskLevelResult {
   matched?: { metrics: Metrics | null; equity: { date: string; value: number }[] } | null;
   /** Where the pick landed among all strategies on the unseen days, by Sharpe ratio: 1 is best. */
   unseenRank?: { rank: number; of: number } | null;
+  /** The strategy followed until now, measured the same way, and the chance that the new pick beats it. */
+  incumbent?: { level: RiskLevelResult; sure: number } | null;
 }
 export interface ScenarioResult {
   runId: number | null;
@@ -79,7 +82,7 @@ export interface ScenarioResult {
   combinationsTested: number;
   universe: { symbols: number; missing: string[] };
   levels: RiskLevelResult[];
-  benchmark: { symbol: string; metrics: Metrics | null; equity: { date: string; value: number }[] } | null;
+  benchmark: { symbol: string; metrics: Metrics | null; equity: { date: string; value: number }[]; unseen?: Metrics | null } | null;
   warnings: string[];
 }
 
@@ -93,6 +96,8 @@ export interface ScenarioOptions {
   learnUntil?: string | null;
   mix?: RegionMix | null;
   maxStock?: number;
+  /** Key of the strategy followed until now, to compare the new pick with. */
+  incumbent?: string | null;
   onProgress?: (done: number, total: number, name: string) => void;
 }
 
@@ -202,6 +207,12 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
   const cacheId = opts.matrix || opts.pool ? null : [m.dates[m.dates.length - 1], m.dates.length, Object.keys(m.prices).length, evalDates[0], costBps, mixKey(mix), maxStock].join("|");
   if (cacheId && curveCache?.id !== cacheId) curveCache = { id: cacheId, curves: new Map() };
   const cache = cacheId ? curveCache!.curves : null;
+  const candidate = (spec: StrategySpec, level: number, curve: Curve): Candidate | null => {
+    const mt = sliceMetrics(curve, train.start, train.end), mv = sliceMetrics(curve, validation.start, validation.end), mtest = sliceMetrics(curve, test.start, test.end), mf = sliceMetrics(curve, full.start, full.end);
+    if (!mt || !mv || !mf) return null;
+    const ft = fitness(mt, level, fw), fv = fitness(mv, level, fw);
+    return { key: spec.key, name: spec.name, family: spec.family, origin: spec.origin, status: "active", metaWeight: 1, riskLevel: level, score: selectionScore(ft, fv, 1), fitness: { train: ft, validation: fv, test: mtest ? fitness(mtest, level, fw) : null }, metrics: { train: mt, validation: mv, test: mtest, full: mf } };
+  };
   for (const [i, spec] of tested.entries()) {
     opts.onProgress?.(i, tested.length, spec.name);
     let curves = cache?.get(spec.key);
@@ -281,23 +292,36 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
     }
     const fullPool: StrategySpec[] = [...allPool, ...ensembles];
     await tick();
-    const topSpec = byKey.get(top.cand.key)!, topSched = { ...(await buildScheduleAsync(m, topSpec, evalStart, fullPool, "monthly", mix)), maxStock };
-    const matched = matchedView(m, top.curve, test.start, test.end);
     const unseen = list.map((x) => ({ key: x.cand.key, s: x.cand.metrics.test?.sharpe })).filter((x): x is { key: string; s: number } => x.s != null).sort((a, b) => b.s - a.s);
-    const place = unseen.findIndex((x) => x.key === top.cand.key);
-    levels.push({
+    const describe = async (top: { cand: Candidate; curve: Curve }, method: RiskLevelResult["method"], robustness: Robustness | null): Promise<RiskLevelResult> => {
+    const topSpec = byKey.get(top.cand.key)!, topSched = { ...(await buildScheduleAsync(m, topSpec, evalStart, fullPool, "monthly", mix)), maxStock };
+    const matched = matchedView(m, top.curve, test.start, test.end), place = unseen.findIndex((x) => x.key === top.cand.key);
+    return {
       riskLevel: level,
       best: top.cand,
       method, robustness,
       investor: investorView(m, topSched, level, costBps, top.curve, taxRate),
       forecast: horizonDistribution(top.curve.dates, top.curve.equity, horizonDays),
       weights: currentWeights(m, topSpec, fullPool, level, mix, maxStock),
-      runnersUp: list.slice(1, 6).map((x) => x.cand),
+      runnersUp: list.filter((x) => x.cand.key !== top.cand.key).slice(0, 5).map((x) => x.cand),
       equity: downsample(top.curve.dates, top.curve.equity),
       unseen: { start: test.start, end: test.end, equity: ((i) => downsample(top.curve.dates.slice(i), top.curve.equity.slice(i)))(top.curve.dates.indexOf(test.start)) },
       forward: forwardWindows(top.curve, matched.line, validation.end), matched: matched.view,
       unseenRank: unseen.length > 2 && place >= 0 ? { rank: place + 1, of: unseen.length } : null,
-    });
+    }; };
+    const picked = await describe(top, method, robustness);
+    if (opts.incumbent) {
+      let old = list.find((x) => x.cand.key === opts.incumbent) ?? null;
+      const spec = old ? null : allPool.find((s) => s.key === opts.incumbent);
+      if (spec) {   // a blend from an earlier night
+        byKey.set(spec.key, spec);
+        const curve = simulate(m, { ...(await buildScheduleAsync(m, spec, evalStart, fullPool, "monthly", mix)), maxStock }, level, costBps), cand = curve && candidate(spec, level, curve);
+        if (curve && cand) old = { cand, curve };
+      }
+      const daily = (c: Curve) => returnsBetween(c.dates, c.equity, selStart, selEnd);
+      picked.incumbent = !old ? null : old.cand.key === top.cand.key ? { level: { ...picked }, sure: 0.5 } : { level: await describe(old, old.cand.family === "blend" ? "ensemble" : "single", null), sure: chanceBetter(daily(top.curve), daily(old.curve)) };
+    }
+    levels.push(picked);
   }
   if (!levels.length) throw new Error("No strategy produced a valid backtest for this period.");
 
@@ -309,7 +333,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
     strategiesTested: tested.length, combinationsTested: combos,
     universe: { symbols: Object.keys(m.prices).length, missing: m.missing },
     levels,
-    benchmark: bench ? { symbol: "SPY", metrics: sliceMetrics(bench, full.start, full.end), equity: downsample(bench.dates, bench.equity) } : null,
+    benchmark: bench ? { symbol: "SPY", metrics: sliceMetrics(bench, full.start, full.end), equity: downsample(bench.dates, bench.equity), unseen: sliceMetrics(bench, test.start, test.end) } : null,
     warnings,
   };
 

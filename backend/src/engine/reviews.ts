@@ -10,24 +10,26 @@
 import { q, q1 } from "../db.js";
 import { addDays, loadMatrix, today } from "../data/prices.js";
 import { buildReviewPrompt, dailyReview, finishReview, gatherEvidence, REVIEW_LIMITS, REVIEW_SYSTEM, type AnalystView, type Evidence, type ReviewInput } from "./analyst.js";
-import { rebalancePaper } from "./learning.js";
+import { markPaper, rebalancePaper } from "./learning.js";
+import { follow } from "./switching.js";
 import { setArchived } from "./portfolios.js";
 import { currentViews } from "./signals.js";
+import { valuePortfolios } from "./valuation.js";
 
 /** How long a new daily portfolio waits for Claude before Gemini steps in. */
 export const CLAUDE_WAIT_MIN = 90;
 export const reviewerName = (p?: string) => (p === "claude" ? "Claude" : p === "gemini" ? "Gemini" : "AI");
 export class BridgeError extends Error { constructor(public status: number, message: string) { super(message); } }
 
-interface Packet { target_id: number; weights: Record<string, number>; candidates: string[]; evidence: Evidence[]; status: "waiting" | "done" | "expired"; provider: string | null; reviewed_id: number | null; fallback_at: string; created_at: string }
+interface Packet { target_id: number; weights: Record<string, number>; candidates: string[]; evidence: Evidence[]; status: "waiting" | "done" | "expired"; provider: string | null; reviewed_id: number | null; fallback_at: string; created_at: string; kept: boolean; settled_at: string | null }
 
 /** Store the reviewed version beside the portfolio it started from, dated like that portfolio. */
-export async function saveReviewed(parentId: number, weights: Record<string, number>, view: AnalystView): Promise<number> {
+export async function saveReviewed(parentId: number, weights: Record<string, number>, view: AnalystView, capital: number | null = null): Promise<number> {
   const row = await q1<{ id: number }>(
     `INSERT INTO portfolio_targets (risk_level, horizon_days, capital_usd, strategy_key, weights, base_weights, metrics, forecast, explain, run_id, origin, name, parent_id)
-     SELECT risk_level, horizon_days, capital_usd, strategy_key, $2::jsonb, weights, metrics, forecast, explain || $3::jsonb, run_id, 'reviewed',
-            $4 || ' ' || CASE WHEN origin = 'daily' THEN to_char(created_at, 'YYYY-MM-DD') ELSE $5 END, id FROM portfolio_targets WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
-    [parentId, JSON.stringify(weights), JSON.stringify({ analyst: view }), reviewerName(view.provider), today()]);
+     SELECT risk_level, horizon_days, coalesce($6::numeric, capital_usd), strategy_key, $2::jsonb, weights, metrics, forecast, explain || $3::jsonb, run_id, 'reviewed',
+            $4 || ' ' || CASE WHEN origin = 'daily' AND $6::numeric IS NULL THEN to_char(created_at, 'YYYY-MM-DD') ELSE $5 END, id FROM portfolio_targets WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+    [parentId, JSON.stringify(weights), JSON.stringify({ analyst: view }), reviewerName(view.provider), today(), capital]);
   if (!row) throw new BridgeError(410, "That portfolio was deleted.");
   return row.id;
 }
@@ -50,29 +52,37 @@ export async function reviewPortfolio(id: number) {
   return { targetId: r.view.status === "changed" ? await saveReviewed(id, r.weights, r.view) : null, view: r.view };
 }
 
-/** Prepare tonight's review. `weights` is the portfolio the reviewer starts from. */
-export async function openReview(targetId: number, weights: Record<string, number>, waitMin = CLAUDE_WAIT_MIN) {
+/**
+ * Prepare tonight's review. `weights` is the portfolio the reviewer starts from. When the followed portfolio is kept,
+ * the same portfolio gets a new packet every night, unless it was reviewed within the last half day.
+ */
+export async function openReview(targetId: number, weights: Record<string, number>, waitMin = CLAUDE_WAIT_MIN, kept = false) {
+  const before = kept ? await q1<Packet>(`SELECT * FROM review_packets WHERE $1 IN (target_id, reviewed_id) AND settled_at > now() - interval '12 hours' ORDER BY created_at DESC LIMIT 1`, [targetId]) : null;
+  if (before) return { status: "done", by: before.provider, facts: 0 };
   const b = await inputFor(targetId, weights);
   if (!b) throw new Error(`portfolio ${targetId} not found`);
   const evidence = await gatherEvidence([...new Set([...Object.keys(b.weights), ...(b.candidates ?? [])])], b.m);
   await q(`UPDATE review_packets SET status = 'expired' WHERE status = 'waiting' AND target_id <> $1`, [targetId]);
   const row = await q1<{ fallback_at: string }>(
-    `INSERT INTO review_packets (target_id, weights, candidates, evidence, fallback_at) VALUES ($1, $2, $3, $4, now() + ($5 || ' minutes')::interval)
-     ON CONFLICT (target_id) DO UPDATE SET target_id = EXCLUDED.target_id RETURNING fallback_at`,
-    [targetId, JSON.stringify(weights), JSON.stringify(b.candidates), JSON.stringify(evidence), String(waitMin)]);
+    `INSERT INTO review_packets AS p (target_id, weights, candidates, evidence, fallback_at, kept) VALUES ($1, $2, $3, $4, now() + ($5 || ' minutes')::interval, $6)
+     ON CONFLICT (target_id) DO UPDATE SET (weights, candidates, evidence, fallback_at, kept, status, provider, reviewed_id, settled_at, created_at)
+       = (EXCLUDED.weights, EXCLUDED.candidates, EXCLUDED.evidence, EXCLUDED.fallback_at, TRUE, 'waiting', NULL, NULL, NULL, now()) WHERE EXCLUDED.kept
+     RETURNING fallback_at`,
+    [targetId, JSON.stringify(weights), JSON.stringify(b.candidates), JSON.stringify(evidence), String(waitMin), kept])
+    ?? await q1<{ fallback_at: string }>(`SELECT fallback_at FROM review_packets WHERE target_id = $1`, [targetId]);
   await noteInFeed(targetId, { status: "waiting", until: row!.fallback_at });
   return { status: "waiting", until: row!.fallback_at, facts: evidence.length };
 }
 
 const noteInFeed = (targetId: number, review: object) =>
-  q(`UPDATE learning_log SET detail = detail || jsonb_build_object('review', $2::jsonb) WHERE kind = 'daily_portfolio' AND (detail->>'targetId')::int = $1`, [targetId, JSON.stringify(review)]);
-const latestPacket = () => q1<Packet>(`SELECT * FROM review_packets WHERE target_id = (SELECT max(id) FROM portfolio_targets WHERE origin = 'daily') ORDER BY target_id DESC LIMIT 1`);
+  q(`UPDATE learning_log SET detail = detail || jsonb_build_object('review', $2::jsonb) WHERE id = (SELECT max(id) FROM learning_log WHERE kind = 'daily_portfolio' AND (detail->>'targetId')::int = $1)`, [targetId, JSON.stringify(review)]);
+const latestPacket = () => q1<Packet>(`SELECT * FROM review_packets p WHERE NOT EXISTS (SELECT 1 FROM portfolio_targets t WHERE t.origin = 'daily' AND t.id > p.target_id AND t.created_at > p.created_at) ORDER BY created_at DESC, target_id DESC LIMIT 1`);
 
 /** What a Claude session needs to write the review. */
 export async function reviewPacket() {
   let p = await latestPacket();
   if (!p) {   // a recent daily portfolio whose packet could not be prepared at night
-    const d = await q1<any>(`SELECT id, weights FROM portfolio_targets WHERE origin = 'daily' AND deleted_at IS NULL AND created_at > now() - interval '36 hours' AND id = (SELECT max(id) FROM portfolio_targets WHERE origin = 'daily')`);
+    const d = await q1<any>(`SELECT id, weights FROM portfolio_targets WHERE origin = 'daily' AND deleted_at IS NULL AND created_at > now() - interval '36 hours' AND id = (SELECT max(id) FROM portfolio_targets WHERE origin = 'daily') AND NOT EXISTS (SELECT 1 FROM runs WHERE kind = 'cycle' AND status = 'running')`);
     if (d) { await openReview(d.id, d.weights); p = await latestPacket(); }
   }
   if (!p) return { needed: false, status: "none" };
@@ -90,6 +100,7 @@ function settle(targetId: number, weights: Record<string, number>, view: Analyst
     const p = await q1<Packet>(`SELECT * FROM review_packets WHERE target_id = $1`, [targetId]);
     if (!p) throw new BridgeError(404, "No review was asked for that portfolio.");
     if (p.provider === "claude" || (p.status === "done" && view.provider !== "claude")) return { status: "exists" as const, reviewedId: p.reviewed_id };
+    if (p.kept) return settleKept(p, weights, view);
     const id = view.status === "unavailable" ? null : await saveReviewed(targetId, weights, view);
     if (p.reviewed_id && id) {
       const old = await q1<any>(`SELECT id FROM portfolio_targets WHERE id = $1 AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [p.reviewed_id]);
@@ -99,10 +110,28 @@ function settle(targetId: number, weights: Record<string, number>, view: Analyst
     await noteInFeed(targetId, { targetId: id, by: reviewerName(view.provider), status: view.status, summary: view.summary ?? view.error ?? null, changes: view.changes.map((c) => ({ symbol: c.symbol, from: c.from, to: c.to })) });
     const cap = await q1<{ capital_usd: string }>(`SELECT capital_usd FROM portfolio_targets WHERE id = $1`, [targetId]);
     await rebalancePaper(id ?? targetId, weights, Number(cap!.capital_usd));
+    await follow(id ?? targetId);
     return { status: "saved" as const, reviewedId: id };
   });
   queue = job.catch(() => {});
   return job;
+}
+
+/** The followed portfolio was kept. Only a review that changes something makes a new version; otherwise nothing is traded. */
+async function settleKept(p: Packet, weights: Record<string, number>, view: AnalystView) {
+  const by = reviewerName(view.provider), old = p.reviewed_id;
+  let id: number | null = null;
+  if (view.status === "changed") {
+    const row = await q1<any>(`SELECT * FROM portfolio_targets WHERE id = $1`, [p.target_id]), now = (await valuePortfolios([row])).get(p.target_id)!;
+    id = await saveReviewed(p.target_id, weights, view, now.value);
+  }
+  const free = async (x: number) => !!(await q1(`SELECT 1 FROM portfolio_targets WHERE id = $1 AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [x]));
+  for (const x of [old, id ? p.target_id : null]) if (x && (await free(x))) await setArchived(x, true, `Replaced by ${by}'s review`);
+  if (old && !id && view.status !== "unavailable") await q(`UPDATE portfolio_targets SET archived_at = NULL, archive_reason = NULL WHERE id = $1`, [p.target_id]);   // a later review took the change back
+  await q(`UPDATE review_packets SET status = 'done', provider = $2, reviewed_id = $3, settled_at = now() WHERE target_id = $1`, [p.target_id, view.status === "unavailable" ? null : view.provider, id]);
+  await noteInFeed(p.target_id, { targetId: id, by, status: view.status, summary: view.summary ?? view.error ?? null, changes: view.changes.map((c) => ({ symbol: c.symbol, from: c.from, to: c.to })) });
+  if (id || old) { await rebalancePaper(id ?? p.target_id, id ? weights : p.weights, 0); await follow(id ?? p.target_id); } else await markPaper();
+  return { status: "saved" as const, reviewedId: id };
 }
 
 /** A review delivered by a Claude session. The text is outside input: only checked changes inside the limits are used. */

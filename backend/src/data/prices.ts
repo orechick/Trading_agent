@@ -1,6 +1,6 @@
 import { getSetting, q, q1, setSetting } from "../db.js";
 import { getProviders, allProviders, type Bar, type LiveQuote } from "./providers.js";
-import { listAssets, FX_SYMBOL, type Asset } from "./universe.js";
+import { listAssets, FX_SYMBOL, INDEX_SYMBOL, type Asset } from "./universe.js";
 
 const DAY = 86400000;
 /** Sessions a price may be carried forward past its last real bar. */
@@ -56,7 +56,7 @@ export interface RefreshResult { symbol: string; ok: boolean; provider?: string;
  * Adjusted closes are restated when a dividend is paid, so an incremental fetch whose
  * overlap disagrees with what is stored triggers a full reload instead of a splice.
  */
-export async function refreshSymbol(symbol: string, years = 12, force = false): Promise<RefreshResult> {
+export async function refreshSymbol(symbol: string, years = symbol === INDEX_SYMBOL ? 31 : 12, force = false): Promise<RefreshResult> {
   const have = await q1<{ last: string | null; n: number }>("SELECT max(date) AS last, count(*)::int AS n FROM prices WHERE symbol=$1", [symbol]);
   const fullFrom = addDays(today(), -Math.round(years * 365.25));
   const last = have?.last ?? null;
@@ -107,7 +107,7 @@ export async function refreshQueue(): Promise<string[]> {
   // the optimiser's list, and anything measured somewhere even if the optimiser does not use it
   const assets = known.filter((a) => a.active || heldSet.has(a.symbol));
   const expected = lastExpectedSession();
-  const all = [{ symbol: FX_SYMBOL, kind: "fx" }, ...assets];
+  const all = [{ symbol: FX_SYMBOL, kind: "fx" }, { symbol: INDEX_SYMBOL, kind: "fx" }, ...assets];
   const rank = (a: { symbol: string; kind: string }) => (a.kind === "fx" ? 0 : a.kind === "etf" ? 1 : heldSet.has(a.symbol) ? 2 : lastOf.has(a.symbol) ? 3 : 4);
   return all.filter((a) => {
     const l = logOf.get(a.symbol);
@@ -117,7 +117,7 @@ export async function refreshQueue(): Promise<string[]> {
 }
 
 export async function refreshPrices(symbols?: string[], opts: { years?: number; force?: boolean; concurrency?: number; budgetMs?: number } = {}): Promise<RefreshResult[]> {
-  const list = symbols ?? [...(await listAssets()).map((a) => a.symbol), FX_SYMBOL];
+  const list = symbols ?? [...(await listAssets()).map((a) => a.symbol), FX_SYMBOL, INDEX_SYMBOL];
   const out: RefreshResult[] = [];
   const deadline = opts.budgetMs ? Date.now() + opts.budgetMs : Infinity;
   let i = 0;
@@ -178,6 +178,8 @@ export interface PriceMatrix {
   missing: string[];
   /** USD/ILS rate aligned to `dates` (forward-filled); absent when the rate is not stored. */
   fx?: (number | null)[];
+  /** S&P 500 index from long before the first date here, for market regimes. */
+  market?: { dates: string[]; prices: number[] };
 }
 
 /**
@@ -222,7 +224,9 @@ export async function loadMatrix(opts: { symbols?: string[]; start?: string; end
       : col;
     if (prices[s].every((v) => v == null)) { delete prices[s]; missing.push(s); }
   }
-  return { dates, prices, assets, missing, fx: fx.length ? fx : undefined };
+  const index = opts.symbols ? [] : await q<{ days: number[]; closes: number[] }>(`SELECT days, closes FROM price_blocks WHERE symbol = $1 ORDER BY year`, [INDEX_SYMBOL]);
+  const market = index.flatMap((b) => b.days.map((d, k) => [d, b.closes[k]] as const)).filter(([d]) => d <= to);
+  return { dates, prices, assets, missing, fx: fx.length ? fx : undefined, market: market.length ? { dates: market.map(([d]) => dayIso(d)), prices: market.map(([, c]) => c) } : undefined };
 }
 
 export async function latestCloses(symbols: string[]): Promise<Record<string, { close: number; date: string }>> {

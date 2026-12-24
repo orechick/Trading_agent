@@ -9,6 +9,8 @@ import {
   applyRiskOverlay, bondSleeve, computeWeights, requiredHistory, TACTICAL, usesStocks,
   type StrategySpec, type Window,
 } from "./strategies.js";
+import { bullMarket } from "./learners.js";
+import { pricePrint, Recall } from "./recall.js";
 import { capStocks, fillRegion, REGIONS, regionOf, type Region, type RegionMix } from "./regions.js";
 
 export interface Rebalance { index: number; date: string; symbols: string[]; assets: Asset[]; base: number[]; sleeve: number[];
@@ -42,12 +44,31 @@ function windowAt(m: PriceMatrix, t: number, lookback: number, stocks: boolean, 
   if (symbols.length < 2) return null;
   const prices: number[][] = [];
   for (let i = from; i <= t; i++) prices.push(symbols.map((s) => m.prices[s][i] as number));
-  return { symbols, assets: symbols.map((s) => m.assets[s]), prices };
+  return { symbols, assets: symbols.map((s) => m.assets[s]), prices, dates: m.dates.slice(from, t + 1), models: modelsOf(m), market: marketOf(m) };
+}
+const modelMemo = new WeakMap<PriceMatrix, Map<string, unknown>>(), marketMemo = new WeakMap<PriceMatrix, NonNullable<Window["market"]>>();
+const modelsOf = (m: PriceMatrix) => { let x = modelMemo.get(m); if (!x) modelMemo.set(m, (x = new Map())); return x; };
+/** The long index series when it is stored, otherwise SPY as far as the matrix goes. */
+function marketOf(m: PriceMatrix) {
+  let x = marketMemo.get(m);
+  if (!x) {
+    const days = (m.prices.SPY ?? []).map((p, i) => [m.dates[i], p] as const).filter((d): d is readonly [string, number] => d[1] != null);
+    x = { ...(m.market && m.market.prices.length > days.length ? m.market : { dates: days.map((d) => d[0]), prices: days.map((d) => d[1]) }), since: m.dates[0] };
+    marketMemo.set(m, x);
+  }
+  return x;
+}
+/** Days on which the market regime turned, for rules that act on it at once instead of waiting for the month to end. */
+function regimeTurns(m: PriceMatrix, from: number, penalty: number): number[] {
+  const at = (t: number) => bullMarket({ dates: [m.dates[t]], market: marketOf(m), models: modelsOf(m) }, { penalty }), out: number[] = [];
+  for (let t = from + 1, last = at(from); t < m.dates.length; t++) { const now = at(t); if (now !== last) out.push(t); last = now; }
+  return out;
 }
 
 /** Weights of the slow rules, kept per price matrix: ensembles at ten risk levels reuse the same parts on the same windows. */
-interface Memo { window: string; store: Map<string, number[]> }
-const SLOW = new Set<string>(["pso", "cem", "schur_hrp", "ml_ensemble", "ml_ridge", "min_variance", "max_utility"]);
+interface Memo { window: string; store: Map<string, number[]>; print?: number[] }
+const slowWeights = new Recall<Float64Array>(20_000);
+const SLOW = new Set<string>(["pso", "cem", "schur_hrp", "ml_ensemble", "ml_ridge", "min_variance", "max_utility", "rank_boost", "sharpe_net", "ml_adaptive"]);
 const weightMemo = new WeakMap<PriceMatrix, Map<string, number[]>>();
 
 /** Resolve a spec (including blends of other specs) to raw weights on one window. */
@@ -56,7 +77,9 @@ function weightsFor(spec: StrategySpec, w: Window, bySpecKey: Map<string, Strate
     if (!SLOW.has(spec.family)) return computeWeights(spec, w);
     const id = `${spec.key}|${memo.window}`, known = memo.store.get(id);
     if (known) return known.slice();
-    const fresh = computeWeights(spec, w);
+    // most rebalances lie in the past and come out the same every night
+    const kept = slowWeights.get(`${id}|${w.dates?.[w.dates.length - 1]}`, (memo.print ??= pricePrint(w.symbols, w.prices)), () => { const x = computeWeights(spec, w), at: number[] = []; x.forEach((v, i) => { if (v !== 0) at.push(i, v); }); return Float64Array.from(at); });
+    const fresh = new Array<number>(w.symbols.length).fill(0); for (let k = 0; k < kept.length; k += 2) fresh[kept[k]] = kept[k + 1];
     memo.store.set(id, fresh);
     return fresh.slice();
   }
@@ -104,7 +127,10 @@ function* scheduleSteps(m: PriceMatrix, spec: StrategySpec, startIndex: number, 
   const stocks = touchesStocks(spec);
   let store = weightMemo.get(m);
   if (!store) weightMemo.set(m, (store = new Map()));
-  for (const t of rebalanceIndices(m.dates, first, freq)) {
+  const regimes = (s: StrategySpec, depth = 0): number[] => (s.family === "blend" ? (depth < 2 ? (s.params.components ?? []).flatMap((c: any) => { const k = byKey.get(c.key); return k ? regimes(k, depth + 1) : []; }) : []) : s.family === "jump_regime" ? [s.params.penalty ?? 50] : []);
+  const days = new Set(rebalanceIndices(m.dates, first, freq));
+  if (first < m.dates.length) for (const pen of new Set(regimes(spec))) for (const t of regimeTurns(m, first, pen)) days.add(t);
+  for (const t of [...days].sort((a, b) => a - b)) {
     const w = windowAt(m, t, lookback, stocks);
     if (!w) continue;
     const base = weightsFor(spec, w, byKey, { window: `${t}|${lookback}|${stocks}`, store });

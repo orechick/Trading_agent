@@ -305,3 +305,37 @@ User workflow: [USER_GUIDE_HE.md](USER_GUIDE_HE.md). Evidence: [research/LITERAT
 | Tabs | Portfolios, Build, Ideas, Market. Build replaces Optimize and Backtest (old links still open it). A result is a draft (`portfolio_targets.draft`) until `POST /api/portfolios/:id/track` |
 | Delete | Confirmation, then undo for up to an hour through `POST /api/portfolios/:id/undelete` |
 | Language | The interface is English only |
+
+## v7 — fewer changes, learning models, alerts (2026-12-24)
+
+**Switching rule** (`engine/switching.ts`). The nightly search still finds the best strategy, but the followed portfolio changes only when the new strategy beats the held one with at least 90% confidence. Confidence is a block bootstrap of the difference in daily returns over the learning window. The same strategy refreshes its weights every 28 days. A switch must also be expected to earn more than its trading costs and tax, counting on only half of the past advantage. Changing the settings always picks again. A kept night stores the pick as a hidden `candidate` draft, so the investor can still track it.
+
+Walk-forward test from March 2019 on 67 strategies, 0.4% a switch, SPY 14.9% a year in the same period:
+
+| Rule | Investor's mix (US 30, Israel 45, world 25) | Default mix | No country limits |
+|---|---|---|---|
+| Always take the top strategy | 2.6% (40 switches) | 6.6% | 8.4% |
+| 90% confidence | 8.7% | 20.5% | 26.5% |
+| 70% confidence | 11.3% | not run | not run |
+| Never switch | 14.2% | not run | not run |
+
+Only companies in the indexes today are in the data, so every return above is too high. The comparison between the rules is the useful part.
+
+**Learning models** (`engine/learners.ts`). Refitted on past prices only; each averages its scores over today, two and four weeks ago.
+
+| Model | Source | Return a year 2021–2026, funds | Stocks |
+|---|---|---|---|
+| Learning to rank (LambdaMART) | arXiv 2012.07149 | 12.3% | 3.5% |
+| LSTM trained on the Sharpe ratio | arXiv 2603.01820 | 15.2% | 6.6% |
+| Model that selects its own model (ATOMS) | arXiv 2512.23596 | 10.7% | 1.1% |
+| Bull and bear regimes (jump model) | arXiv 2402.05272 | 7.9% on a diversified mix | 13.8% on momentum |
+| SPY | | 13.7% | |
+| Existing 12-month momentum | | 16.9% (top 3) | 24.5% (top 12) |
+
+On stocks none of them beats plain momentum. They compete in the pool like every other strategy and are used only when they win.
+
+**Alerts and notifications** (`engine/watch.ts`). Sharp drops relative to a stock's own volatility, new filings, results within a week, missing prices, portfolios 5 points behind SPY after 20 sessions, and changes of portfolio. Web push goes to registered devices from 08:00 to 22:00 Israel time.
+
+**Also new:** whole-share buy list in two currencies (`engine/buylist.ts`), comparison chart (`race()` in `engine/valuation.ts`), gap to SPY on every portfolio, Home screen, search, light and dark themes, installable app.
+
+**API added:** `GET /api/race`, `GET /api/following`, `GET /api/portfolios/:id/buylist`, `GET /api/holdings/alerts`, `POST /api/holdings/alerts/seen`, `GET /api/push/key`, `POST /api/push/devices`, `POST /api/push/devices/remove`.

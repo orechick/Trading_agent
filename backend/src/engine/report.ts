@@ -11,7 +11,8 @@ import { paperState } from "./learning.js";
 const pct = (x: unknown, d = 1) => (typeof x === "number" && Number.isFinite(x) ? `${(x * 100).toFixed(d)}%` : "n/a");
 
 export async function generateReport(kind: "daily" | "manual" = "daily"): Promise<{ id: number; title: string; body: string }> {
-  const targets = await q<any>(`SELECT id, risk_level, horizon_days, weights, metrics, forecast, explain, created_at FROM portfolio_targets ORDER BY id DESC LIMIT 2`);
+  const targets = await q<any>(`SELECT id, risk_level, horizon_days, weights, metrics, forecast, explain, created_at FROM portfolio_targets WHERE NOT draft ORDER BY id DESC LIMIT 2`);
+  const step = (await q1<{ detail: any }>(`SELECT detail FROM learning_log WHERE kind = 'daily_portfolio' ORDER BY id DESC LIMIT 1`))?.detail?.decision;
   const [t, prev] = targets;
   const health = await dataHealth();
   const views = await currentViews();
@@ -32,6 +33,8 @@ export async function generateReport(kind: "daily" | "manual" = "daily"): Promis
   if (health.summary.noData.length) L.push(`No history: ${health.summary.noData.join(", ")}.`);
   const working = health.providers.filter((p) => p.successes48h > 0).map((p) => p.name);
   L.push(working.length ? `Working price sources in the last 48h: ${working.join(", ")}.` : `No price source delivered data in the last 48h — the proposal below is based on older closes.`);
+
+  if (step) L.push(``, `## Tonight`, `${step.action === "keep" ? "Kept" : step.action === "update" ? "Updated" : "Switched to"} ${step.strategy}: ${step.reason}.${step.candidate && step.action === "keep" ? ` The new pick was ${step.candidate}${step.sure != null ? `, better with ${pct(step.sure, 0)} confidence (90% is needed)` : ""}.` : ""}`);
 
   if (t) {
     const ex = t.explain ?? {}, m = t.metrics ?? {};

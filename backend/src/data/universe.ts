@@ -277,6 +277,8 @@ export const DEFAULT_UNIVERSE: Asset[] = [
 ];
 
 /** FX series needed to express Tel-Aviv prices (quoted in agorot) in USD. */
+/** Long index history used only to tell good market regimes from bad ones; it is never bought. */
+export const INDEX_SYMBOL = "^GSPC";
 export const FX_SYMBOL = "USDILS=X";
 
 export async function seedUniverse(): Promise<void> {

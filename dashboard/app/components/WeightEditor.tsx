@@ -32,7 +32,7 @@ export default function WeightEditor({ title, name: name0, weights, parentId, on
         <div className="relative">
           <input aria-label="Add security" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Add a stock or fund…" style={{ ...inputStyle, width: "100%" }} />
           {hits.length > 0 && <div className="absolute z-10 left-0 right-0 mt-1 rounded-lg overflow-hidden" style={{ background: "var(--bg-subtle)", border: "1px solid var(--border-hover)" }}>
-            {hits.map((h) => <button key={h.symbol} data-testid={`add-${h.symbol}`} onClick={() => add([h.symbol])} className="w-full text-left px-3 py-2 text-xs hover:bg-white/5"><b className="mono">{h.symbol}</b> <span style={muted}>{h.name}</span></button>)}
+            {hits.map((h) => <button key={h.symbol} data-testid={`add-${h.symbol}`} onClick={() => add([h.symbol])} className="w-full text-left px-3 py-2 text-xs hover-fill"><b className="mono">{h.symbol}</b> <span style={muted}>{h.name}</span></button>)}
           </div>}
         </div>
         {newStars.length > 0 && <button onClick={() => add(newStars)} className="text-xs underline" style={{ color: "var(--accent-light)" }}>★ Add starred ({newStars.length})</button>}

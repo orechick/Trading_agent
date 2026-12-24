@@ -274,6 +274,25 @@ CREATE TABLE IF NOT EXISTS review_packets (            -- one per daily portfoli
   settled_at   TIMESTAMPTZ,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE review_packets ADD COLUMN IF NOT EXISTS kept BOOLEAN NOT NULL DEFAULT FALSE;   -- the followed portfolio stayed; the review starts from what it holds now
+CREATE TABLE IF NOT EXISTS alerts (                    -- things about followed holdings worth knowing, each told once
+  id         SERIAL PRIMARY KEY,
+  kind       TEXT NOT NULL,                            -- drop | filing | earnings | behind | stale | decision
+  symbol     TEXT NOT NULL DEFAULT '',
+  day        DATE NOT NULL,
+  title      TEXT NOT NULL,
+  detail     TEXT,
+  url        TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  seen_at    TIMESTAMPTZ,
+  pushed_at  TIMESTAMPTZ,
+  UNIQUE (kind, symbol, day)
+);
+CREATE TABLE IF NOT EXISTS push_devices (              -- browsers that asked for notifications
+  endpoint   TEXT PRIMARY KEY,
+  keys       JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS fundamentals (
   symbol      TEXT PRIMARY KEY,
   data        JSONB NOT NULL,
@@ -349,6 +368,8 @@ export async function prune(): Promise<void> {
            AND run_id NOT IN (SELECT id FROM runs WHERE status = 'running')`);
   await q(`DELETE FROM price_fetch_log WHERE ts < now() - interval '14 days'`);
   await q(`DELETE FROM review_packets WHERE created_at < now() - interval '30 days'`);
+  await q(`DELETE FROM alerts WHERE created_at < now() - interval '60 days'`);
+  await q(`DELETE FROM portfolio_targets WHERE origin = 'candidate' AND draft AND created_at < now() - interval '60 days' AND id NOT IN (SELECT target_id FROM forecasts WHERE evaluated_at IS NULL AND target_id IS NOT NULL)`);
   await q(`DELETE FROM signals WHERE published < now() - interval '180 days'`);
 }
 

@@ -1,5 +1,6 @@
 "use client";
 
+import type React from "react";
 import { arr, pct } from "@/lib/engine";
 import { muted, signColor, Table, Td, Th, rowBorder } from "./ui";
 
@@ -20,7 +21,7 @@ export function moveMix(m: Mix, k: keyof Mix, v: number): Mix {
 
 function Slide({ label, value, min, max, shown, onChange, hint }: { label: string; value: number; min: number; max: number; shown: string; onChange: (v: number) => void; hint?: string }) {
   return <label className="block text-xs font-semibold"><span className="flex justify-between gap-2"><span>{label}</span><span className="mono" style={{ color: "var(--accent-light)" }}>{shown}</span></span>
-    <input type="range" aria-label={label} min={min} max={max} value={value} onChange={(e) => onChange(+e.target.value)} className="w-full mt-1.5" style={{ accentColor: "var(--accent)" }} />{hint && <span className="block font-normal text-[11px]" style={muted}>{hint}</span>}</label>;
+    <input type="range" aria-label={label} min={min} max={max} value={value} onChange={(e) => onChange(+e.target.value)} className="slider w-full mt-2" style={{ "--v": `${((value - min) / Math.max(1, max - min)) * 100}%` } as React.CSSProperties} />{hint && <span className="block font-normal text-[11px]" style={muted}>{hint}</span>}</label>;
 }
 const REGION = [["us", "United States"], ["il", "Israel"], ["world", "Rest of world"]] as const;
 

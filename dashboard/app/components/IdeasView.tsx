@@ -3,7 +3,7 @@
 import { useSafety } from "./Safety";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, arr, dateStr, errMsg, pct } from "@/lib/engine";
-import { Badge, Empty, ErrorBox, inputStyle, muted, rowBorder, signColor, Spinner, Table, Td, Th } from "./ui";
+import { Badge, Empty, ErrorBox, inputStyle, muted, rowBorder, Seg, signColor, Skeleton, Spinner, Table, Td, Th } from "./ui";
 import { Modal, Sym } from "./SymbolSheet";
 import WeightEditor from "./WeightEditor";
 
@@ -16,6 +16,15 @@ function Versus({ ret, spy }: { ret: number | null | undefined; spy: number | nu
 }
 const Point = ({ c }: { c: any }) => (c?.reached ? <Versus ret={c.ret} spy={c.spy} /> : <td className="px-3 py-2.5 text-right text-[11px] whitespace-nowrap" style={muted} title={c ? `Due ${c.due}` : undefined}>{c ? shortDate(c.due) : "—"}</td>);
 const Source = ({ url, children }: { url?: string | null; children: React.ReactNode }) => (/^https?:/.test(url ?? "") ? <a href={url!} target="_blank" rel="noreferrer" className="underline">{children}</a> : <>{children}</>);
+
+/** One mix on a phone: the same figures as the table row, without scrolling sideways. */
+function MixCard({ r, months, onOpen, busy, adopt, remove }: { r: any; months: number[]; onOpen: (id: number) => void; busy: number | null; adopt: (id: number) => void; remove: (r: any) => void }) {
+  const cell = (label: string, c: any) => <div key={label}><p className="text-[11px]" style={muted}>{label}</p>{c?.reached === false || !c ? <p className="mono text-xs" style={muted}>{c?.due ? shortDate(c.due) : "—"}</p> : <><p className="mono text-xs font-semibold">{pct(c.ret, 1, true)}</p>{gap(c.ret, c.spy) != null && <p className="mono text-[11px]" style={{ color: signColor(gap(c.ret, c.spy)) }}>{pts(gap(c.ret, c.spy)!)}</p>}</>}</div>;
+  return <div className="card !p-4 text-xs"><div className="flex items-start gap-2"><span className="mono" style={muted}>{r.place ?? "—"}</span><div className="min-w-0 flex-1"><p className="font-semibold">{r.name}</p><p className="flex gap-x-2 flex-wrap text-[12px]">{Object.entries(r.weights as Record<string, number>).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([s, w]) => <span key={s} className="whitespace-nowrap"><Sym s={s} /> <span style={muted}>{pct(w, 0)}</span></span>)}</p></div>
+    {r.adoptedId ? <button className="underline" style={{ color: "var(--accent-light)" }} onClick={() => onOpen(r.adoptedId)}>Open</button> : <button className="btn-outline text-xs" disabled={busy !== null} onClick={() => adopt(r.id)}>{busy === r.id ? <Spinner /> : "Track"}</button>}{r.kind === "candidate" && <button aria-label={`Remove ${r.name}`} className="px-1" style={muted} onClick={() => remove(r)}>✕</button>}</div>
+    <div className="grid grid-cols-3 gap-x-3 gap-y-2 mt-3">{cell("To date", r.toDate && { ...r.toDate, reached: true })}{months.map((m, i) => cell(term(m), r.checkpoints[i]))}<div><p className="text-[11px]" style={muted}>Worst drop</p><p className="mono text-xs">{pct(r.maxDrawdown)}</p></div></div>
+    {r.missing.length > 0 && <p className="text-[11px] mt-2" style={{ color: "var(--yellow)" }}>Not ranked: no price at the start for {r.missing.slice(0, 3).join(", ")}</p>}</div>;
+}
 
 function Mixes({ onOpen }: { onOpen: (id: number) => void }) {
   const [d, setD] = useState<any>(null), [err, setErr] = useState<string | null>(null), [add, setAdd] = useState(false), [busy, setBusy] = useState<number | null>(null), [all, setAll] = useState(true);
@@ -33,9 +42,9 @@ function Mixes({ onOpen }: { onOpen: (id: number) => void }) {
       <button className="btn-primary text-xs ml-auto" data-testid="add-mix" onClick={() => setAdd(true)}>+ Add mix</button>
     </div>
     <ErrorBox error={err} onRetry={load} />
-    {!d && !err ? <div className="py-16 text-center"><Spinner size={20} /></div> : d && (rows.length === 0 ? <Empty>No mixes yet.</Empty> : <div className="card !p-3" data-testid="board"><Table>
+    {!d && !err ? <Skeleton rows={4} height={64} /> : d && (rows.length === 0 ? <Empty>No mixes yet.</Empty> : <><div className="sm:hidden space-y-3" data-testid="board-cards">{rows.map((r: any) => <MixCard key={r.key} r={r} months={arr<number>(d.months)} onOpen={onOpen} busy={busy} adopt={adopt} remove={remove} />)}</div><div className="card !p-3 hidden sm:block" data-testid="board"><Table>
       <thead><tr style={rowBorder}><Th>#</Th><Th>Mix</Th><Th right>To date</Th>{arr<number>(d.months).map((m) => <Th key={m} right>{term(m)}</Th>)}<Th right>Worst drop</Th><Th /></tr></thead>
-      <tbody>{d.spy && <tr data-testid="spy-row" style={{ ...rowBorder, background: "rgba(255,255,255,0.025)" }}><Td>—</Td><td className="px-3 py-2.5 text-xs"><Sym s="SPY" /> <span style={muted}>the yardstick</span></td><Td right mono color="var(--text)">{pct(d.spy.toDate?.ret, 1, true)}</Td>{arr<number>(d.months).map((m, i) => { const c = d.spy.checkpoints[i]; return c?.reached ? <Td key={m} right mono color="var(--text)">{pct(c.ret, 1, true)}</Td> : <Point key={m} c={c} />; })}<Td right mono>{pct(d.spy.maxDrawdown)}</Td><Td /></tr>}
+      <tbody>{d.spy && <tr data-testid="spy-row" style={{ ...rowBorder, background: "var(--fill)" }}><Td>—</Td><td className="px-3 py-2.5 text-xs"><Sym s="SPY" /> <span style={muted}>the yardstick</span></td><Td right mono color="var(--text)">{pct(d.spy.toDate?.ret, 1, true)}</Td>{arr<number>(d.months).map((m, i) => { const c = d.spy.checkpoints[i]; return c?.reached ? <Td key={m} right mono color="var(--text)">{pct(c.ret, 1, true)}</Td> : <Point key={m} c={c} />; })}<Td right mono>{pct(d.spy.maxDrawdown)}</Td><Td /></tr>}
       {rows.map((r: any) => <tr key={r.key} data-testid={`mix-${r.key}`} style={rowBorder}>
         <Td mono>{r.place ?? "—"}</Td>
         <td className="px-3 py-2.5 text-xs" style={{ minWidth: 190 }}><span className="flex items-center gap-2 flex-wrap"><b>{r.name}</b>{r.kind === "tracked" ? <Badge>Tracked</Badge> : r.source && <Badge tone="accent"><Source url={r.url}>{r.source}</Source></Badge>}</span>
@@ -44,7 +53,7 @@ function Mixes({ onOpen }: { onOpen: (id: number) => void }) {
         <Versus ret={r.toDate?.ret} spy={r.toDate?.spy} />{arr<number>(d.months).map((m, i) => <Point key={m} c={r.checkpoints[i]} />)}<Td right mono>{pct(r.maxDrawdown)}</Td>
         <td className="px-3 py-2.5 text-right text-xs whitespace-nowrap">{r.adoptedId ? <button className="underline" style={{ color: "var(--accent-light)" }} onClick={() => onOpen(r.adoptedId)}>Open</button> : <button className="btn-outline text-xs" data-testid={`adopt-${r.id}`} disabled={busy !== null} onClick={() => adopt(r.id)}>{busy === r.id ? <Spinner /> : "Track"}</button>}
           {r.kind === "candidate" && <button aria-label={`Remove ${r.name}`} className="ml-2 px-1" style={muted} onClick={() => remove(r)}>✕</button>}</td>
-      </tr>)}</tbody></Table></div>)}
+      </tr>)}</tbody></Table></div></>)}
     <p className="text-[12px]" style={muted}>The small figure is the gap to SPY in percentage points: green is ahead, red is behind. Each mix is bought at the start and rebalanced monthly, in dollars with dividends. Mixes chosen after the window began already knew part of it, so their rank flatters them.</p>
     {add && <WeightEditor title="Add mix to the board" weights={{}} onSubmit={async (b) => { await api("board", { body: b }); setAdd(false); await load(); }} onClose={() => setAdd(false)} />}
   </div>;
@@ -73,7 +82,7 @@ function Picks() {
   return <div className="space-y-4">
     <div className="flex items-center text-xs">{d?.asOf && <span style={muted}>Prices to {d.asOf}</span>}<button className="btn-primary text-xs ml-auto" data-testid="add-pick" onClick={() => setAdd(true)}>+ Log recommendation</button></div>
     <ErrorBox error={err} onRetry={load} />
-    {!d && !err ? <div className="py-16 text-center"><Spinner size={20} /></div> : d && (d.picks.length === 0 ? <Empty>No recommendations logged yet.</Empty> : <>
+    {!d && !err ? <Skeleton rows={4} height={64} /> : d && (d.picks.length === 0 ? <Empty>No recommendations logged yet.</Empty> : <>
       <div className="card !p-3" data-testid="analysts"><h2 className="text-sm font-semibold px-2 pt-1 pb-2">Beat SPY</h2><Table>
         <thead><tr style={rowBorder}><Th>Analyst</Th><Th right>Picks</Th><Th right>So far</Th>{months.map((m) => <Th key={m} right>{term(m)}</Th>)}</tr></thead>
         <tbody>{arr(d.analysts).map((a: any) => <tr key={who(a)} style={rowBorder}><Td color="var(--text)">{who(a)}</Td><Td right mono>{a.picks}</Td><Hit s={a.now} />{arr(a.at).map((s: any) => <Hit key={s.months} s={s} />)}</tr>)}</tbody></Table>
@@ -95,7 +104,7 @@ export default function IdeasView({ onOpen }: { onOpen: (id: number) => void }) 
   const [view, setView] = useState<"mixes" | "analysts">("mixes");
   return <div className="space-y-4 fade-in">
     <div className="flex items-center gap-4 flex-wrap"><h1 className="text-2xl font-semibold">Ideas</h1>
-      <div className="inline-flex gap-1 text-xs">{(["mixes", "analysts"] as const).map((v) => <button key={v} data-testid={`ideas-${v}`} aria-pressed={view === v} onClick={() => setView(v)} className="px-3 py-1.5 rounded-lg font-semibold" style={view === v ? { background: "rgba(255,255,255,0.1)" } : muted}>{v === "mixes" ? "Mixes" : "Analysts"}</button>)}</div></div>
+      <Seg label="Which ideas" value={view} onChange={setView} testid={(v) => `ideas-${v}`} options={[["mixes", "Mixes"], ["analysts", "Analysts"]] as const} /></div>
     {view === "mixes" ? <Mixes onOpen={onOpen} /> : <Picks />}
   </div>;
 }
