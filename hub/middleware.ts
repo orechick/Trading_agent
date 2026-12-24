@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_COOKIE, safeEqual, sessionToken } from "./lib/auth";
+import { SESSION_COOKIE, authConfigured, safeEqual, validSession } from "./lib/auth";
 
 export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
 
@@ -7,8 +7,8 @@ export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
   if (pathname === "/api/health" || pathname === "/login") return NextResponse.next();
 
-  // Checks its own, much narrower code: see lib/connector.ts.
-  if (pathname === "/api/connector") return NextResponse.next();
+  // These check their own, much narrower codes: see lib/connector.ts.
+  if (pathname === "/api/ingest" || pathname === "/api/ingest/documents" || pathname === "/api/bridge/household") return NextResponse.next();
 
   if (pathname.startsWith("/api/bridge") || pathname.startsWith("/api/cron")) {
     const token = process.env.BRIDGE_TOKEN;
@@ -20,13 +20,11 @@ export async function middleware(req: NextRequest) {
     if (cron && pathname.startsWith("/api/cron") && safeEqual(given, cron)) return NextResponse.next();
   }
 
-  const expected = await sessionToken();
-  if (!expected) {
+  if (!authConfigured()) {
     if (process.env.NODE_ENV !== "production") return NextResponse.next();
     return new NextResponse("HUB_PASSWORD is not configured", { status: 503 });
   }
-  const cookie = req.cookies.get(SESSION_COOKIE)?.value ?? "";
-  if (safeEqual(cookie, expected)) return NextResponse.next();
+  if (await validSession(req.cookies.get(SESSION_COOKIE)?.value)) return NextResponse.next();
 
   if (pathname.startsWith("/api/")) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const url = req.nextUrl.clone();

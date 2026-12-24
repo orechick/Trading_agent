@@ -26,7 +26,8 @@ export async function GET() {
       bank: Math.round(nw.bank),
       investments: Math.round(nw.investments + nw.bankSecurities + nw.bankSavings),
       mortgage: Math.round(nw.mortgage),
-      loans: Math.round(nw.loans),
+      loans: Math.round(nw.loans + nw.cards),
+      home: Math.round(nw.home),
     },
     holdings: nw.accounts.map((a) => ({ name: a.name, provider: a.provider, kind: a.kind, currency: a.currency, valueIls: Math.round(a.value_ils), asOf: a.as_of, liquid: a.liquid })),
   });

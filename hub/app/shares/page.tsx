@@ -1,0 +1,106 @@
+import { ActionForm } from "@/components/ActionForm";
+import { Submit } from "@/components/Submit";
+import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
+import { addVests, deleteVest, setShares } from "@/lib/actions";
+import { dateLabel, ils, pct, today } from "@/lib/format";
+import { daysTo, exposure, holdings } from "@/lib/rsu";
+
+const count = (n: number) => n.toLocaleString("he-IL", { maximumFractionDigits: 1 });
+const usd = (n: number | null) => (n === null ? "חסר" : `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`);
+
+export default async function SharesPage() {
+  const list = await holdings();
+  const exp = await exposure(list);
+  const now = today();
+  const next = list.flatMap((h) => h.coming.filter((v) => v.vest_on >= now).map((v) => ({ ...v, h }))).sort((a, b) => a.vest_on.localeCompare(b.vest_on));
+  return (
+    <>
+      <PageHeader title="מניות מהעבודה" subtitle="כל הסכומים לפני מס. במכירה ינוכה מס, והסכום שיגיע לבנק יהיה נמוך יותר" />
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat label="שווי המניות" value={ils(exp.stock)} hint={list.every((h) => h.verified) ? "מניות שהבשילו" : "לא מאומת, לפי אומדן"} tone={list.every((h) => h.verified) ? undefined : "warn"} />
+        <Stat label="חלק מההשקעות והחיסכון" value={pct(exp.ofInvested)} hint="תלוי בשתי החברות שגם משלמות משכורת" tone={exp.ofInvested > 25 ? "warn" : undefined} />
+        <Stat label="חשיפה לדולר" value={pct(exp.usdOfInvested)} hint={`${ils(exp.usd)} בנכסים דולריים ישירים`} />
+        <Stat label="עוד לא הבשילו" value={list.some((h) => h.verified) ? ils(exp.unvested) : "—"} hint="לא נספר בשווי הנקי" />
+      </div>
+      <p className="mt-2 text-xs text-muted">ירידה של 20% במניות האלה תוריד את השווי הנקי בכ-{ils(exp.stock * 0.2)}, ושינוי של 5% בשער הדולר ישנה אותו בכ-{ils(exp.usd * 0.05)}. קופות הגמל והפנסיה מחזיקות גם הן נכסים דולריים, והם לא נספרים כאן.</p>
+
+      {list.length ? null : <div className="mt-4"><Empty>אין מניות מהעבודה.</Empty></div>}
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+        {list.map((h) => (
+          <section key={h.account.id} className="card min-w-0" aria-label={h.account.name}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 dir="rtl" className="text-base font-semibold">{h.account.name}</h2>
+              {h.verified ? <Chip tone="pos">מאומת {dateLabel(h.account.verified_on)}</Chip> : <Chip tone="warn">לא מאומת</Chip>}
+            </div>
+            <dl className="mt-3 grid grid-cols-3 gap-2 text-sm">
+              <div><dt className="text-xs text-muted">{h.verified ? "הבשילו ומוחזקות" : "מניות, אומדן"}</dt><dd className="font-semibold">{count(h.account.shares ?? 0)}</dd></div>
+              <div><dt className="text-xs text-muted">שווי</dt><dd className="font-semibold">{ils(h.account.value_ils)}</dd></div>
+              <div><dt className="text-xs text-muted">מחיר מניה</dt><dd className="font-semibold"><bdi>{usd(h.price)}</bdi></dd><dd className="text-xs text-muted">{dateLabel(h.account.as_of)}</dd></div>
+            </dl>
+            {h.verified ? null : <p className="mt-3 text-sm text-warn">המספר חושב מסכום מעוגל, ואולי כולל מניות שעוד לא הבשילו. הוא יוחלף כשיגיעו הנתונים מהברוקר.</p>}
+            {h.missing.length ? <p className="mt-2 text-xs text-muted">חסר לתכנון מס: {h.missing.join(", ")}.</p> : null}
+            {h.sales.length ? (
+              <details className="mt-3"><summary className="cursor-pointer text-sm font-medium text-brand">מכירות ({h.sales.length})</summary>
+                <div className="overflow-x-auto"><table className="tbl mt-2"><thead><tr><th>תאריך</th><th>מניות</th><th>מחיר</th><th>רווח</th><th>מס שנוכה</th></tr></thead><tbody>
+                  {h.sales.map((s) => <tr key={s.sale_ref}><td>{dateLabel(s.sold_on)}</td><td>{count(s.shares)}</td><td><bdi>{usd(s.price)}</bdi></td><td><bdi>{usd(s.gain_usd)}</bdi></td><td>{s.tax_withheld_ils === null ? "חסר" : ils(s.tax_withheld_ils)}</td></tr>)}
+                </tbody></table></div>
+              </details>
+            ) : null}
+            {h.vests.length ? null : (
+              <details className="mt-3">
+                <summary className="cursor-pointer text-sm font-medium text-brand">הזנה ידנית</summary>
+                <ActionForm action={setShares} className="mt-2">
+                  <input type="hidden" name="id" value={h.account.id} />
+                  <div className="flex items-end gap-2">
+                    <label className="w-24"><span className="label">סימול</span><input name="symbol" defaultValue={h.account.symbol ?? ""} className="input" required /></label>
+                    <label className="flex-1"><span className="label">מניות שהבשילו</span><input name="shares" type="number" min="0" step="any" className="input" required /></label>
+                    <Submit>שמור</Submit>
+                  </div>
+                </ActionForm>
+                <ActionForm action={addVests} className="mt-3">
+                  <input type="hidden" name="account_id" value={h.account.id} />
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <label><span className="label">הבשלה ראשונה</span><input name="vest_on" type="date" className="input" required /></label>
+                    <label><span className="label">מניות בכל פעם</span><input name="shares" type="number" min="0" step="any" className="input" required /></label>
+                    <label><span className="label">כמה פעמים</span><input name="times" type="number" min="1" max="40" defaultValue={1} className="input" /></label>
+                    <label><span className="label">כל כמה חודשים</span><input name="every" type="number" min="1" max="24" defaultValue={3} className="input" /></label>
+                  </div>
+                  <div className="mt-2"><Submit className="btn-ghost">הוסף ללוח</Submit></div>
+                </ActionForm>
+              </details>
+            )}
+          </section>
+        ))}
+      </div>
+
+      <div className="card mt-4 overflow-x-auto">
+        <div className="card-title">הבשלות קרובות</div>
+        {next.length ? (
+          <table className="tbl"><thead><tr><th>תאריך</th><th>מניה</th><th>מניות</th><th className="!text-end">לפני מס</th><th /></tr></thead><tbody>
+            {next.slice(0, 16).map((v) => (
+              <tr key={`${v.h.account.id}:${v.vest_on}:${v.id}:${v.shares}`}>
+                <td>{dateLabel(v.vest_on)} {daysTo(v.vest_on) <= 30 ? <Chip tone="warn">{daysTo(v.vest_on) === 0 ? "היום" : `בעוד ${daysTo(v.vest_on)} ימים`}</Chip> : null}</td>
+                <td><bdi>{v.h.account.symbol}</bdi></td><td>{count(v.shares)}</td><td className="text-end"><Money value={v.shares * v.h.price * v.h.rate} /></td>
+                <td className="text-end">{v.id ? <form action={deleteVest}><input type="hidden" name="id" value={v.id} /><Submit className="btn-danger" pendingText="…">מחק</Submit></form> : null}</td>
+              </tr>
+            ))}
+          </tbody></table>
+        ) : <p className="text-sm text-muted">לוח ההבשלה עוד לא התקבל.</p>}
+      </div>
+
+      {list.some((h) => h.vests.length) ? (
+        <Fold title="כל המנות, לתכנון מס" className="mt-4">
+          <div className="overflow-x-auto"><table className="tbl"><thead><tr><th>מענק</th><th>הענקה</th><th>הבשלה</th><th>מניות</th><th>מחיר בהענקה</th><th>מחיר בהבשלה</th><th>מס שנוכה</th><th>24 חודשים מההענקה</th></tr></thead><tbody>
+            {list.flatMap((h) => h.vests.map((v) => (
+              <tr key={`${h.account.id}:${v.grant_ref}:${v.vest_on}`}>
+                <td><bdi>{h.account.symbol} {v.grant_ref}</bdi></td><td>{dateLabel(v.granted_on) || "חסר"}</td><td>{dateLabel(v.vest_on)}</td><td>{count(v.shares)}</td><td><bdi>{usd(v.grant_fmv)}</bdi></td>
+                <td>{v.vested ? <bdi>{usd(v.vest_fmv)}</bdi> : "—"}</td><td>{v.vested ? <bdi>{usd(v.tax_withheld_usd)}</bdi> : "—"}</td>
+                <td>{v.capital_from ? <Chip tone={v.capital_from <= now ? "pos" : "warn"}>{v.capital_from <= now ? "עברו" : dateLabel(v.capital_from)}</Chip> : "—"}</td>
+              </tr>
+            )))}
+          </tbody></table></div>
+        </Fold>
+      ) : null}
+    </>
+  );
+}

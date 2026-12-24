@@ -15,13 +15,13 @@ const ICONS = {
 interface Section { label: string; icon: keyof typeof ICONS; pages: [href: string, label: string][] }
 
 const SECTIONS: Section[] = [
-  { label: "סקירה", icon: "home", pages: [["/", "סקירה"], ["/alerts", "דורש טיפול"]] },
+  { label: "סקירה", icon: "home", pages: [["/", "סקירה"], ["/alerts", "דורש טיפול"], ["/snapshot", "תמונה חודשית"]] },
   { label: "תזרים", icon: "cash", pages: [["/cashflow", "חודשי"], ["/budgets", "תקציב"], ["/savings", "חיסכון"]] },
-  { label: "תכנון", icon: "plan", pages: [["/annual", "שנתי"], ["/projects", "פרויקטים"]] },
-  { label: "השקעות", icon: "invest", pages: [["/investments", "נכסים"], ["/advisor", "יועץ"]] },
+  { label: "תכנון", icon: "plan", pages: [["/annual", "שנתי"], ["/projects", "פרויקטים"], ["/retirement", "פרישה"]] },
+  { label: "השקעות", icon: "invest", pages: [["/investments", "נכסים"], ["/debts", "חובות"], ["/shares", "מניות"], ["/home", "הדירה"], ["/fees", "דמי ניהול"], ["/tax", "מס"], ["/advisor", "יועץ"]] },
   { label: "עסק", icon: "business", pages: [["/business", "העסק של איילת"], ["/documents", "מסמכים"]] },
 ];
-const SETTINGS: Section = { label: "הגדרות", icon: "settings", pages: [["/settings", "הגדרות"], ["/connections", "חיבור חשבונות"]] };
+const SETTINGS: Section = { label: "הגדרות", icon: "settings", pages: [["/settings", "הגדרות"], ["/connections", "חיבור חשבונות"], ["/vault", "כספת"]] };
 
 const matches = (path: string, href: string) => (href === "/" ? path === "/" : path === href || path.startsWith(`${href}/`));
 const isActive = (path: string, s: Section) => s.pages.some(([href]) => matches(path, href));
@@ -56,25 +56,25 @@ export function Shell({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="lg:ps-56">
-      <aside className="fixed inset-y-0 start-0 z-30 hidden w-56 flex-col bg-navy px-3 py-5 lg:flex">
+    <div className="lg:ps-56 print:!ps-0">
+      <aside className="fixed inset-y-0 start-0 z-30 hidden w-56 flex-col bg-navy px-3 py-5 lg:flex print:!hidden">
         <Link href="/" className="mb-6 px-3 text-lg font-bold text-white">Financial Hub</Link>
         <nav aria-label="ראשי" className="flex flex-1 flex-col gap-1">{SECTIONS.map(sideLink)}</nav>
         {sideLink(SETTINGS)}
       </aside>
 
-      <header className="sticky top-0 z-20 flex h-12 items-center justify-between bg-navy px-4 text-white lg:hidden">
+      <header className="sticky top-0 z-20 flex h-12 items-center justify-between bg-navy px-4 text-white lg:hidden print:hidden">
         <Link href="/" className="font-bold">Financial Hub</Link>
         <Link href="/settings" aria-label="הגדרות" className="-me-2 p-2 text-slate-300"><Icon name="settings" /></Link>
       </header>
 
       <main className="mx-auto max-w-6xl px-4 pb-24 pt-5 lg:px-8 lg:pb-12 lg:pt-7">
         {section && section.pages.length > 1 ? (
-          <nav aria-label={section.label} className="mb-5 flex gap-6 border-b border-line">
+          <nav aria-label={section.label} className="mb-5 flex gap-6 overflow-x-auto border-b border-line [scrollbar-width:none] print:hidden">
             {section.pages.map(([href, label]) => {
               const active = matches(path, href);
               return (
-                <Link key={href} href={href} aria-current={active ? "page" : undefined} className={`-mb-px border-b-2 pb-2.5 text-sm ${active ? "border-brand font-semibold text-ink" : "border-transparent text-muted hover:text-ink"}`}>
+                <Link key={href} href={href} aria-current={active ? "page" : undefined} className={`shrink-0 whitespace-nowrap border-b-2 pb-2.5 text-sm ${active ? "border-brand font-semibold text-ink" : "border-transparent text-muted hover:text-ink"}`}>
                   {label}
                 </Link>
               );
@@ -84,7 +84,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         {children}
       </main>
 
-      <nav aria-label="ראשי" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-white pb-[env(safe-area-inset-bottom)] lg:hidden">
+      <nav aria-label="ראשי" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-white pb-[env(safe-area-inset-bottom)] lg:hidden print:hidden">
         {SECTIONS.map((s) => {
           const active = s === section;
           return (

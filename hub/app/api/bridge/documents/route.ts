@@ -70,6 +70,7 @@ export async function POST(req: Request) {
     ocr,
     source,
     sourceRef,
+    actor: `bridge:${source}`,
   });
   if (!saved) return Response.json({ status: "exists" });
   return Response.json({ status: "created", id: saved.id, transactionId: saved.transactionId });

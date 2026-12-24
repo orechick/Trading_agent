@@ -1,6 +1,7 @@
 import { cache } from "react";
 import { getSetting, getSnapshot, q } from "./db";
-import { addMonths, currentMonth, dateLabel, monthRange, monthsDiff, stampLabel } from "./format";
+import { addMonths, currentMonth, dateLabel, monthRange, monthsDiff, stampLabel, today } from "./format";
+import { debts, type Debt } from "./loans";
 
 /** Money moved into / out of investment and savings products — a transfer, not consumption. */
 export const INVEST_SQL = `(coalesce(t.category,'') = 'השקעה וחיסכון' OR coalesce(t.expense_type,'') = 'השקעה וחיסכון')`;
@@ -286,16 +287,31 @@ export interface InvestmentAccount {
   symbol: string | null;
   shares: number | null;
   shares_estimated: boolean;
+  verified_on: string | null;
+  external_ref: string | null;
+  /** When the value was fetched; as_of is the day it is correct for. */
+  pulled_on: string | null;
+  details: Record<string, unknown> | null;
+  aggregate: boolean;
+  counted: boolean;
+  /** False for a fund that its provider's newer total already covers, and for money that is only tracked. */
+  included: boolean;
 }
 
-export async function investmentAccounts(): Promise<InvestmentAccount[]> {
+/** The day a value was last confirmed: its pull date, unless the report was already old then (same rule as account_values). */
+export const knownOn = (a: Pick<InvestmentAccount, "pulled_on" | "as_of">): string | null => {
+  if (!a.pulled_on || !a.as_of) return a.as_of;
+  const published = new Date(Date.parse(a.as_of) + 45 * 86_400_000).toISOString().slice(0, 10);
+  return a.pulled_on < published ? a.pulled_on : published;
+};
+
+export const investmentAccounts = cache(async (): Promise<InvestmentAccount[]> => {
   const rows = await q<Record<string, unknown>>(
-    `SELECT a.*, to_char(a.opened_on, 'YYYY-MM-DD') AS opened_on, s.value, s.value_ils, to_char(s.as_of, 'YYYY-MM-DD') AS as_of, s.source
-     FROM investment_accounts a
-     LEFT JOIN LATERAL (
-       SELECT value, value_ils, as_of, source FROM investment_snapshots WHERE account_id = a.id ORDER BY as_of DESC LIMIT 1
-     ) s ON true
+    `SELECT a.*, to_char(a.opened_on, 'YYYY-MM-DD') AS opened_on, to_char(a.verified_on, 'YYYY-MM-DD') AS verified_on, s.value, s.value_ils,
+        to_char(s.as_of, 'YYYY-MM-DD') AS as_of, to_char(s.pulled_on, 'YYYY-MM-DD') AS pulled_on, s.source, s.details, coalesce(s.included, a.counted) AS included
+     FROM investment_accounts a LEFT JOIN account_values($1) s ON s.account_id = a.id
      WHERE a.active ORDER BY a.kind, a.name`,
+    [today()],
   );
   return rows.map((r) => ({
     ...(r as unknown as InvestmentAccount),
@@ -305,58 +321,81 @@ export async function investmentAccounts(): Promise<InvestmentAccount[]> {
     value: Number(r.value ?? 0),
     value_ils: Number(r.value_ils ?? 0),
   }));
-}
+});
 
 export interface NetWorth {
   bank: number;
   bankSavings: number;
   bankSecurities: number;
+  /** The accounts that make up the total. */
   accounts: InvestmentAccount[];
+  /** Tracked but not added: single funds covered by a newer provider total, closed funds, the children's savings. */
+  otherAccounts: InvestmentAccount[];
+  /** Everything invested or saved, without the home. */
   investments: number;
   liquidInvestments: number;
+  home: number;
+  /** The home estimate's range; equal to its value when a single value was entered. */
+  homeLow: number;
+  homeHigh: number;
+  debts: Debt[];
   mortgage: number;
   loans: number;
+  /** Card purchases already made that the bank has not charged yet. */
+  cards: number;
   assets: number;
   liabilities: number;
   net: number;
+  netLow: number;
+  netHigh: number;
 }
 
+/** The one balance sheet. Every screen, the monthly snapshot and the Trading Agent read it from here. */
 export const netWorth = cache(async (): Promise<NetWorth> => {
-  const [bank, accounts, mortgage, loans, savings, securities] = await Promise.all([
+  const [bank, all, debtRows, savings, securities, card] = await Promise.all([
     bankBalance(),
     investmentAccounts(),
-    getSnapshot<Mortgage>("mortgage"),
-    getSnapshot<{ loans: Loan[] }>("loans"),
+    debts(),
     getSnapshot<{ savings: { balanceAmount?: number }[] }>("savings"),
     getSnapshot<{ investments: { investmentAccount?: { balanceAmount?: number } }[] }>("investments"),
+    q<{ s: string }>(
+      `SELECT coalesce(sum(CASE WHEN is_income THEN -amount ELSE amount END), 0) AS s FROM transactions
+       WHERE source_type = 'creditCard' AND billing_date > $1 AND NOT is_excluded`, [today()]),
   ]);
+  const sum = (xs: InvestmentAccount[]) => xs.reduce((s, a) => s + a.value_ils, 0);
   const bankSavings = (savings?.data.savings ?? []).reduce((s, x) => s + Number(x.balanceAmount ?? 0), 0);
-  const bankSecurities = (securities?.data.investments ?? []).reduce(
-    (s, x) => s + Number(x.investmentAccount?.balanceAmount ?? 0),
-    0,
-  );
-  const investments = accounts.reduce((s, a) => s + a.value_ils, 0);
-  const liquidInvestments = accounts.filter((a) => a.liquid).reduce((s, a) => s + a.value_ils, 0);
-  const mortgageDebt = Number(mortgage?.data.remainingPrincipalAmount ?? 0);
-  const loanDebt = (loans?.data.loans ?? [])
-    .filter((l) => l.type === "LOAN")
-    .reduce((s, l) => s + Number(l.currentBalance ?? 0), 0);
-  const assets = bank.total + bankSavings + bankSecurities + investments;
-  const liabilities = mortgageDebt + loanDebt;
+  const bankSecurities = (securities?.data.investments ?? []).reduce((s, x) => s + Number(x.investmentAccount?.balanceAmount ?? 0), 0);
+  const accounts = all.filter((a) => a.included);
+  const homes = accounts.filter((a) => a.kind === "real_estate");
+  const invested = accounts.filter((a) => a.kind !== "real_estate");
+  const home = sum(homes);
+  const bound = (key: "low" | "high") => homes.reduce((s, a) => s + Number(a.details?.[key] ?? a.value_ils), 0);
+  const owed = (kinds: (k: string) => boolean) => debtRows.filter((d) => kinds(d.kind)).reduce((s, d) => s + (d.balance ?? 0), 0);
+  const mortgage = owed((k) => k === "mortgage");
+  const loans = owed((k) => k !== "mortgage");
+  const cards = Math.max(0, Number(card[0].s));
+  const investments = sum(invested);
+  const assets = bank.total + bankSavings + bankSecurities + investments + home;
+  const liabilities = mortgage + loans + cards;
+  const net = assets - liabilities;
+  const [homeLow, homeHigh] = [bound("low"), bound("high")];
   return {
-    bank: bank.total,
-    bankSavings,
-    bankSecurities,
-    accounts,
-    investments,
-    liquidInvestments,
-    mortgage: mortgageDebt,
-    loans: loanDebt,
-    assets,
-    liabilities,
-    net: assets - liabilities,
+    bank: bank.total, bankSavings, bankSecurities, accounts, otherAccounts: all.filter((a) => !a.included), investments,
+    liquidInvestments: sum(invested.filter((a) => a.liquid)), home, homeLow, homeHigh,
+    debts: debtRows, mortgage, loans, cards, assets, liabilities, net, netLow: net - home + homeLow, netHigh: net - home + homeHigh,
   };
 });
+
+/** Month-end value of everything included, from the same rule as today's net worth. */
+export const accountHistory = (months: number, homeToo = false) =>
+  q<{ month: string; total: string }>(
+    `SELECT to_char(m.d, 'YYYY-MM') AS month, coalesce(sum(v.value_ils), 0) AS total
+     FROM generate_series(date_trunc('month', current_date) - make_interval(months => $1::int - 1), date_trunc('month', current_date), interval '1 month') m(d)
+     LEFT JOIN LATERAL (SELECT x.value_ils FROM account_values((m.d + interval '1 month - 1 day')::date) x JOIN investment_accounts a ON a.id = x.account_id
+                        WHERE x.included AND ($2 OR a.kind <> 'real_estate')) v ON true
+     GROUP BY 1 ORDER BY 1`,
+    [months, homeToo],
+  );
 
 export interface Capacity {
   asOf: string;
@@ -426,10 +465,14 @@ export const capacity = cache(async (): Promise<Capacity> => {
 export async function dataVersion(): Promise<string> {
   const [r] = await q<{ v: string }>(
     `SELECT coalesce((SELECT max(id) FROM sync_log WHERE finished_at IS NOT NULL), 0) || '-' ||
+        coalesce((SELECT max(id) FROM ingest_log), 0) || '-' ||
         coalesce((SELECT md5(string_agg(account_id || ':' || as_of || ':' || value_ils, ',' ORDER BY account_id, as_of)) FROM investment_snapshots), '') AS v`,
   );
   return r.v;
 }
+
+/** A pulled value older than this is called stale everywhere. */
+export const STALE_DAYS = 35;
 
 export interface Stamps { bank: string; month: string; netWorth: string; investments: string }
 
@@ -437,9 +480,9 @@ export interface Stamps { bank: string; month: string; netWorth: string; investm
 export const stamps = cache(async (): Promise<Stamps> => {
   const [bank, nw, sync] = await Promise.all([bankBalance(), netWorth(), q<{ at: Date | null }>("SELECT max(finished_at) AS at FROM sync_log WHERE ok")]);
   const month = stampLabel(sync[0].at);
-  const dated = nw.accounts.filter((a) => a.as_of).sort((a, b) => a.as_of!.localeCompare(b.as_of!));
-  const old = dated.filter((a) => monthsDiff(a.as_of!.slice(0, 7), currentMonth()) >= 2);
-  const behind = old.length ? ` · ${old.length} חשבונות מ-${dateLabel(old[0].as_of)}` : "";
-  const newest = dated.length ? stampLabel(dated[dated.length - 1].as_of) : "אין נתון";
+  const dated = nw.accounts.filter((a) => a.as_of && a.kind !== "real_estate").sort((a, b) => knownOn(a)!.localeCompare(knownOn(b)!));
+  const old = dated.filter((a) => (Date.now() - Date.parse(knownOn(a)!)) / 86_400_000 > STALE_DAYS + 1);
+  const behind = old.length ? ` · ${old.length === 1 ? "חשבון אחד" : `${old.length} חשבונות`} מ-${dateLabel(knownOn(old[0]))}` : "";
+  const newest = dated.length ? stampLabel(knownOn(dated[dated.length - 1])) : "אין נתון";
   return { bank: stampLabel(bank.updated ?? sync[0].at), month, netWorth: month + behind, investments: newest + behind };
 });

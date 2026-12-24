@@ -1,19 +1,23 @@
 "use server";
 
 import { DOC_TYPES, insertDocument, isBusinessTx, matchTransaction } from "./documents";
-import { cookies } from "next/headers";
+import { createHash } from "node:crypto";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
-import { q, q1, setSetting } from "./db";
-import { SESSION_COOKIE, safeEqual, sessionToken } from "./auth";
+import { getSetting, q, q1, setSetting } from "./db";
+import { homeData, refreshHome } from "./home";
+import { LOAN_KINDS } from "./loans";
+import { SESSION_COOKIE, SESSION_DAYS, authConfigured, newSession, safeEqual, validSession } from "./auth";
 import { applyBusinessRules, syncRiseup, syncRunning } from "./sync";
 import { currentMonth, isMonth, today } from "./format";
 import { INCOME_KINDS } from "./income";
 import { COMMON } from "./rules";
 import { extractDocument } from "./ocr";
 import { findMatches } from "./matches";
-import { applyReading, createConnectorToken } from "./connector";
+import { SCOPES, applyReading, createConnectorToken, type Scope } from "./connector";
+import { audit } from "./vault";
 import { ibkrAccount, sharePrice } from "./backend";
 import { KINDS, LIQUID_KINDS, flexConfigured, isSymbol, syncFlex, writeSnapshot } from "./investments";
 
@@ -34,27 +38,38 @@ const percent = (f: FormData, k: string) => {
 const done = () => revalidatePath("/", "layout");
 
 async function guard() {
-  const expected = await sessionToken();
-  if (!expected) {
+  if (!authConfigured()) {
     if (process.env.NODE_ENV !== "production") return;
     throw new Error("unauthorized");
   }
-  const cookie = (await cookies()).get(SESSION_COOKIE)?.value ?? "";
-  if (!safeEqual(cookie, expected)) throw new Error("unauthorized");
+  if (!(await validSession((await cookies()).get(SESSION_COOKIE)?.value))) throw new Error("unauthorized");
 }
 
 // ---------- auth ----------
+const LOGIN_TRIES = 6;
+
+/** Six wrong passwords from one address lock it for 15 minutes; a hundred from anywhere within an hour lock everyone. */
 export async function login(_prev: string | null, f: FormData): Promise<string | null> {
+  const head = await headers();
+  const address = head.get("x-vercel-forwarded-for") ?? head.get("x-real-ip") ?? head.get("x-forwarded-for")?.split(",")[0] ?? "unknown";
+  const who = createHash("sha256").update(`${address}:${process.env.SESSION_SECRET ?? ""}`).digest("hex").slice(0, 24);
+  const [fails] = await q<{ mine: string; everyone: string }>(
+    `SELECT count(*) FILTER (WHERE who = $1 AND at > now() - interval '15 minutes') AS mine, count(*) FILTER (WHERE at > now() - interval '1 hour') AS everyone FROM login_failures`, [who]);
+  if (Number(fails.mine) >= LOGIN_TRIES || Number(fails.everyone) >= 100) return "יותר מדי ניסיונות. נסו שוב בעוד רבע שעה";
   const expected = process.env.HUB_PASSWORD;
   if (!expected || !safeEqual(str(f, "password"), expected)) {
+    await q("INSERT INTO login_failures (who) VALUES ($1)", [who]);
+    await audit("כניסה", "login-failed", null, `מקור ${who.slice(0, 6)}`);
     await new Promise((r) => setTimeout(r, 600));
     return "סיסמה שגויה";
   }
-  (await cookies()).set(SESSION_COOKIE, (await sessionToken())!, {
+  await q("DELETE FROM login_failures WHERE who = $1 OR at < now() - interval '1 day'", [who]);
+  await audit("משתמש", "login");
+  (await cookies()).set(SESSION_COOKIE, (await newSession())!, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
-    maxAge: 60 * 60 * 24 * 60,
+    maxAge: 60 * 60 * 24 * SESSION_DAYS,
     path: "/",
   });
   redirect("/");
@@ -428,7 +443,7 @@ export async function setShares(_prev: string | null, f: FormData): Promise<stri
   if (!(shares > 0) || shares > 1e8) return "יש להזין מספר מניות";
   const quote = await sharePrice(symbol);
   if (!quote) return `לא התקבל מחיר עבור ${symbol}`;
-  const row = await q1<{ id: number }>("UPDATE investment_accounts SET symbol = $2, shares = $3, shares_estimated = false WHERE id = $1 AND currency = 'USD' RETURNING id", [id, symbol, shares]);
+  const row = await q1<{ id: number }>("UPDATE investment_accounts SET symbol = $2, shares = $3, shares_estimated = false, verified_on = NULL WHERE id = $1 AND currency = 'USD' RETURNING id", [id, symbol, shares]);
   if (!row) return "אפשר רק בחשבון דולרי";
   const error = await writeSnapshot(row.id, shares * quote.price, "USD", quote.asOf > today() ? today() : quote.asOf, "market");
   if (error) return error;
@@ -678,7 +693,8 @@ export async function snoozeAlert(f: FormData) {
 
 export async function deleteDocument(f: FormData) {
   await guard();
-  await q("DELETE FROM documents WHERE id = $1", [intOrNull(f, "id")]);
+  const [gone] = await q<{ id: number; filename: string }>("DELETE FROM documents WHERE id = $1 RETURNING id, filename", [intOrNull(f, "id")]);
+  if (gone) await audit("משתמש", "delete", gone.id, gone.filename);
   done();
 }
 
@@ -749,7 +765,9 @@ export async function saveTaxSettings(f: FormData) {
 /** Returns the new code; it is shown once and only its hash is stored. */
 export async function newConnectorToken(_prev: string | null, f: FormData): Promise<string | null> {
   await guard();
-  const code = await createConnectorToken(str(f, "name").slice(0, 60) || "המחשב שלי");
+  const scope = (Object.keys(SCOPES) as Scope[]).find((x) => x === str(f, "scope")) ?? "ingest";
+  const code = await createConnectorToken(str(f, "name").slice(0, 60) || SCOPES[scope].split(":")[0], scope);
+  await audit("משתמש", "new-code", null, SCOPES[scope]);
   done();
   return code;
 }
@@ -771,4 +789,71 @@ export async function rejectReading(f: FormData) {
   await guard();
   await q("UPDATE connector_readings SET status = 'rejected' WHERE id = $1 AND status = 'held'", [intOrNull(f, "id")]);
   done();
+}
+
+// ---------- liabilities, home, tax, retirement ----------
+const dayOrNull = (f: FormData, k: string) => (/^\d{4}-\d{2}-\d{2}$/.test(str(f, k)) && !Number.isNaN(Date.parse(str(f, k))) ? str(f, k) : null);
+const amountOrNull = (f: FormData, k: string) => (str(f, k) !== "" && numOf(f, k) >= 0 ? numOf(f, k) : null);
+
+export async function saveLoan(_prev: string | null, f: FormData): Promise<string | null> {
+  await guard();
+  const id = intOrNull(f, "id");
+  const name = str(f, "name").slice(0, 80);
+  if (!name) return "חסר שם";
+  const kind = str(f, "kind") in LOAN_KINDS && str(f, "kind") !== "mortgage" ? str(f, "kind") : "other";
+  const rate = amountOrNull(f, "rate_pct");
+  if (rate !== null && rate > 30) return "הריבית לא נראית נכונה";
+  const values = [name, str(f, "lender").slice(0, 60), kind, amountOrNull(f, "balance"), rate, amountOrNull(f, "monthly_payment"), dayOrNull(f, "end_on")];
+  if (id) await q("UPDATE loans SET name = $2, lender = $3, kind = $4, balance = $5, rate_pct = $6, monthly_payment = $7, end_on = $8, as_of = current_date, source = 'manual' WHERE id = $1", [id, ...values]);
+  else await q("INSERT INTO loans (name, lender, kind, balance, rate_pct, monthly_payment, end_on, as_of) VALUES ($1,$2,$3,$4,$5,$6,$7,current_date)", values);
+  done();
+  return "נשמר";
+}
+
+export async function closeLoan(f: FormData) {
+  await guard();
+  await q("UPDATE loans SET active = false WHERE id = $1", [intOrNull(f, "id")]);
+  done();
+}
+
+export async function saveHomeFacts(_prev: string | null, f: FormData): Promise<string | null> {
+  await guard();
+  const data = await homeData();
+  for (const k of ["registeredSqm", "municipalSqm", "gardenSqm", "rooms", "parking"] as const) {
+    const n = amountOrNull(f, k);
+    if (n !== null && n > 5000) return "אחד השטחים לא נראה נכון";
+    data.facts[k] = n;
+  }
+  for (const k of ["storage", "elevator", "mamad", "condition", "floor", "extension"] as const) data.facts[k] = str(f, k).slice(0, 80) || null;
+  await setSetting("home", data);
+  const error = await refreshHome("estimate");
+  if (error) return error;
+  done();
+  return "נשמר, והאומדן חושב מחדש";
+}
+
+export async function setDeadline(f: FormData) {
+  await guard();
+  await q("UPDATE deadlines SET done_at = CASE WHEN $2 THEN now() END WHERE key = $1", [str(f, "key"), str(f, "done") === "1"]);
+  done();
+}
+
+export async function toggleTaxItem(f: FormData) {
+  await guard();
+  const year = intOrNull(f, "year");
+  const key = str(f, "key").slice(0, 40);
+  if (!year || !key) return;
+  const list = await getSetting<string[]>(`tax_checklist_${year}`, []);
+  await setSetting(`tax_checklist_${year}`, list.includes(key) ? list.filter((k) => k !== key) : [...list, key]);
+  done();
+}
+
+export async function saveRetirement(_prev: string | null, f: FormData): Promise<string | null> {
+  await guard();
+  const v = { birthYear: intOrNull(f, "birthYear"), age: intOrNull(f, "age"), monthly: numOf(f, "monthly"), factor: numOf(f, "factor") };
+  if (!v.birthYear || v.birthYear < 1940 || v.birthYear > 2010) return "חסרה שנת לידה";
+  if (!v.age || v.age < 50 || v.age > 75 || !(v.monthly >= 0 && v.monthly < 1e6) || !(v.factor >= 100 && v.factor <= 400)) return "אחד הנתונים לא תקין";
+  await setSetting("retirement", v);
+  done();
+  return "נשמר";
 }

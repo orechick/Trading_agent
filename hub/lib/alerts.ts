@@ -6,6 +6,9 @@ import { findMatches } from "./matches";
 import { flexConfigured } from "./investments";
 import { heldReadings, readingLabel } from "./connector";
 import { taxKind } from "./tax";
+import { debtGaps, debts } from "./loans";
+import { daysTo, holdings } from "./rsu";
+import { deadlines } from "./taxcentre";
 
 export type AlertAction =
   | { kind: "link"; label: string; href: string }
@@ -15,6 +18,7 @@ export type AlertAction =
   | { kind: "plan"; label: string; items: string }
   | { kind: "reading"; label: string; id: number }
   | { kind: "renew"; label: string; docId: number }
+  | { kind: "deadline"; label: string; key: string }
   | { kind: "budget"; label: string; category: string; monthly: number };
 
 export interface Alert {
@@ -31,13 +35,14 @@ export interface Alert {
 const SOURCE_ACTION: Record<string, () => AlertAction> = {
   riseup: () => ({ kind: "sync", label: "סנכרן עכשיו" }),
   mail: () => ({ kind: "link", label: "פרטים", href: "/settings#freshness" }),
-  pension: () => ({ kind: "link", label: "עדכן יתרות", href: "/investments?update=1#bulk" }),
+  fund: () => ({ kind: "link", label: "עדכן יתרות", href: "/investments?update=1#bulk" }),
   ibi: () => ({ kind: "link", label: "עדכן שווי", href: "/investments?update=1#bulk" }),
   ibkr: () => (flexConfigured() ? { kind: "flex", label: "משוך עכשיו" } : { kind: "link", label: "איך מחברים", href: "/settings#freshness" }),
-  rsu: () => ({ kind: "link", label: "הזן מניות", href: "/investments#rsu" }),
-  home: () => ({ kind: "link", label: "הזן שווי", href: "/investments#home" }),
+  rsu: () => ({ kind: "link", label: "פתח מניות", href: "/shares" }),
+  home: () => ({ kind: "link", label: "מלא שאלון", href: "/home" }),
 };
-export const sourceAction = (s: Source): AlertAction | null => (s.action ? (SOURCE_ACTION[s.key]?.() ?? null) : null);
+/** Keys may name one item of a group, as in "fund:<company>". */
+export const sourceAction = (s: Source): AlertAction | null => (s.action ? (SOURCE_ACTION[s.key.split(":")[0]]?.() ?? null) : null);
 
 const planItem = (title: string, amount: number, month: string) => JSON.stringify([{ title, kind: "expense", amount: Math.round(amount), month, repeat: 1 }]);
 
@@ -46,7 +51,7 @@ const iso = (s: string) => `\u2068${s}\u2069`;
 
 /** Everything that needs the user, most urgent first, without what they postponed. */
 export async function loadAlerts(now: string): Promise<Alert[]> {
-  const [biz, matches, unlinked, expiring, budgets, large, spikes, sources, snoozed, held] = await Promise.all([
+  const [biz, matches, unlinked, expiring, budgets, large, spikes, sources, snoozed, held, dates, stock, rates, owed] = await Promise.all([
     q<{ business_name: string }>(
       `SELECT t.business_name FROM transactions t JOIN tx_meta m USING (transaction_id)
        WHERE m.is_business AND NOT t.is_excluded AND t.cashflow_month >= $1
@@ -64,13 +69,47 @@ export async function loadAlerts(now: string): Promise<Alert[]> {
     dataSources(),
     q<{ key: string }>("SELECT key FROM alert_snoozes WHERE until > current_date"),
     heldReadings(),
+    deadlines(),
+    holdings(),
+    q<{ id: number; label: string; before_pct: string; after_pct: string; noticed_on: string }>("SELECT id, label, before_pct, after_pct, to_char(noticed_on, 'YYYY-MM-DD') AS noticed_on FROM rate_changes WHERE noticed_on > current_date - 30 ORDER BY id DESC LIMIT 4"),
+    debts(),
   ]);
   const out: Alert[] = [];
   for (const s of sources) {
     const action = sourceAction(s);
     if (!action) continue;
-    const text = s.level === "missing" ? `${iso(s.name)}: אין נתון` : s.level === "ok" ? `${iso(s.name)}: הנתון הוא אומדן` : `${iso(s.name)}: לא עודכן כבר ${ageDays(s.asOf!)} ימים`;
+    const text = s.level === "missing" ? `${iso(s.name)}: אין נתון` : s.level === "ok" ? `${iso(s.name)}: הנתון לא מאומת` : `${iso(s.name)}: לא עודכן כבר ${ageDays(s.asOf!)} ימים`;
     out.push({ key: `source:${s.key}:${s.level}`, group: "נתונים", text, detail: s.action, href: "/settings#freshness", tone: s.level === "stale" ? "neg" : s.level === "ok" ? "muted" : "warn", action });
+  }
+  for (const d of dates.filter((x) => !x.done && daysTo(x.due_on) <= 60)) {
+    const days = daysTo(d.due_on);
+    out.push({
+      key: `deadline:${d.key}:${d.due_on}`, group: "תוקף", text: `${d.title}: ${days < 0 ? `המועד עבר ב-${dateLabel(d.due_on)}` : days === 0 ? "היום" : `עד ${dateLabel(d.due_on)}`}`,
+      detail: d.note ?? "", href: "/tax", tone: days <= 14 ? "neg" : "warn", action: { kind: "deadline", label: "בוצע", key: d.key },
+    });
+  }
+  for (const h of stock) {
+    const next = h.coming.filter((v) => daysTo(v.vest_on) >= 0 && daysTo(v.vest_on) <= 30);
+    if (!next.length) continue;
+    const shares = next.reduce((s, v) => s + v.shares, 0);
+    out.push({
+      key: `vest:${h.account.id}:${next[0].vest_on}`, group: "כסף", text: `הבשלה ב-${dateLabel(next[0].vest_on)}: ${shares.toLocaleString("he-IL", { maximumFractionDigits: 1 })} מניות ${iso(h.account.symbol ?? "")}`,
+      detail: `בערך ${ils(shares * h.price * h.rate)} לפני מס`, href: "/shares", tone: "warn", action: { kind: "link", label: "פרטים", href: "/shares" },
+    });
+  }
+  for (const c of rates) {
+    out.push({
+      key: `rate:${c.id}`, group: "כסף", text: `${c.label}: הריבית ${Number(c.after_pct) > Number(c.before_pct) ? "עלתה" : "ירדה"} ל-${Number(c.after_pct)}%`, detail: `לפני כן ${Number(c.before_pct)}% · זוהה ${dateLabel(c.noticed_on)}`,
+      href: "/debts", tone: Number(c.after_pct) > Number(c.before_pct) ? "warn" : "muted", action: { kind: "link", label: "פרטים", href: "/debts" },
+    });
+  }
+  for (const d of owed) {
+    const gaps = debtGaps(d);
+    if (!gaps.length || d.kind === "mortgage") continue;
+    out.push({
+      key: `debt:${d.key}:${gaps.length}`, group: "נתונים", text: `${iso(d.name)}: ${gaps.length > 1 ? "חסרים" : "חסר"} ${gaps.join(", ")}`, detail: d.balance === null ? "בלי היתרה, החוב לא נספר בשווי הנקי" : "נחוץ כדי לבדוק אם כדאי לפרוע",
+      href: "/debts", tone: d.balance === null ? "warn" : "muted", action: { kind: "link", label: "השלם", href: "/debts" },
+    });
   }
   for (const r of held) {
     out.push({

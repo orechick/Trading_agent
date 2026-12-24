@@ -1,14 +1,31 @@
 export const SESSION_COOKIE = "hub_session";
+export const SESSION_DAYS = 14;
 
-async function sha256(text: string): Promise<string> {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
-}
+const hex = (buf: ArrayBuffer) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
 
-export async function sessionToken(): Promise<string | null> {
+/** Signs with the password and SESSION_SECRET together, so changing either one signs everyone out. */
+async function sign(text: string): Promise<string | null> {
   const password = process.env.HUB_PASSWORD;
   if (!password) return null;
-  return sha256(`${password}:${process.env.SESSION_SECRET ?? ""}`);
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(`${process.env.SESSION_SECRET ?? ""}:${password}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return hex(await crypto.subtle.sign("HMAC", key, enc.encode(text)));
+}
+
+export const authConfigured = () => Boolean(process.env.HUB_PASSWORD);
+
+/** A cookie value that stops working by itself: "<expiry>.<signature>". */
+export async function newSession(): Promise<string | null> {
+  const until = String(Date.now() + SESSION_DAYS * 86_400_000);
+  const mac = await sign(`session:${until}`);
+  return mac && `${until}.${mac}`;
+}
+
+export async function validSession(cookie: string | undefined): Promise<boolean> {
+  const [until, mac] = (cookie ?? "").split(".");
+  if (!mac || !/^\d{13}$/.test(until) || Number(until) < Date.now()) return false;
+  const expected = await sign(`session:${until}`);
+  return expected !== null && safeEqual(mac, expected);
 }
 
 export function safeEqual(a: string, b: string): boolean {

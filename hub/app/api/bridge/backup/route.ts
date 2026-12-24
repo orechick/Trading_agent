@@ -1,11 +1,14 @@
+import type { NextRequest } from "next/server";
 import { createGzip } from "node:zlib";
 import { Readable } from "node:stream";
 import { q } from "@/lib/db";
+import { SESSION_COOKIE, validSession } from "@/lib/auth";
+import { audit } from "@/lib/vault";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
-/** Everything the Hub stores, one JSON object per line, gzipped. `scripts/restore.mjs` loads it into a database. */
+/** Everything the Hub stores, one JSON object per line, gzipped. Files stay encrypted, so a restore needs the same VAULT_KEY. `scripts/restore.mjs` loads it into a database. */
 async function* dump(): AsyncGenerator<string> {
   const tables = await q<{ name: string }>("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'hub' AND table_type = 'BASE TABLE' ORDER BY 1");
   yield JSON.stringify({ backup: "financial-hub", version: 1, at: new Date().toISOString(), tables: tables.map((t) => t.name) }) + "\n";
@@ -25,7 +28,8 @@ async function* dump(): AsyncGenerator<string> {
   yield JSON.stringify({ end: true, rows: total }) + "\n";
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  await audit((await validSession(req.cookies.get(SESSION_COOKIE)?.value)) ? "משתמש" : "bridge", "backup", null, "הקבצים בגיבוי מוצפנים");
   const gzip = Readable.from(dump()).pipe(createGzip());
   return new Response(Readable.toWeb(gzip) as ReadableStream, {
     headers: {

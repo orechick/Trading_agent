@@ -1,53 +1,26 @@
-import { getSetting, getSnapshot, q } from "@/lib/db";
+import { getSetting, q } from "@/lib/db";
 import { addMonths, currentMonth, dateLabel, ils, monthLabel, monthsDiff, today } from "@/lib/format";
-import { INVEST_SQL, baseline, netWorth, stamps, type Loan, type Mortgage } from "@/lib/queries";
+import { INVEST_SQL, accountHistory, baseline, knownOn, netWorth, stamps } from "@/lib/queries";
+import { KIND_LABEL, fundFacts } from "@/lib/funds";
+import { ageDays } from "@/lib/freshness";
 import { tradingConfigured } from "@/lib/backend";
 import { flexConfigured } from "@/lib/investments";
 import { Donut, SimpleBars, ValueLine } from "@/components/Charts";
 import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { Submit } from "@/components/Submit";
-import { HomeCard, RsuCard, type Vest } from "@/components/Holdings";
+import Link from "next/link";
 import { ActionForm } from "@/components/ActionForm";
 import { AutoSelect } from "@/components/AutoSubmit";
 import { addAccount, addSnapshot, archiveAccount, bulkSnapshots, pullIbkr, setTxAccount, updateAccount } from "@/lib/actions";
 
-const KIND: Record<string, string> = {
-  brokerage: "תיק מסחר",
-  pension: "פנסיה",
-  gemel: "קופת גמל",
-  hishtalmut: "קרן השתלמות",
-  gemel_invest: "גמל להשקעה",
-  savings_policy: "פוליסת חיסכון",
-  deposit: "פיקדון",
-  real_estate: "נדל״ן",
-  rsu: "מניות מהעבודה (RSU)",
-  other: "אחר",
-};
-const MORTGAGE: Record<string, string> = {
-  PRIME_LINKED: "פריים",
-  FIXED_UNLINKED: "קבועה לא צמודה",
-  FIXED_CPI_LINKED: "קבועה צמודה",
-  VARIABLE_CPI_LINKED: "משתנה צמודה",
-  VARIABLE_UNLINKED: "משתנה לא צמודה",
-};
+const KIND = KIND_LABEL;
 
 export default async function InvestmentsPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const updating = (await searchParams).update === "1";
   const now = currentMonth();
-  const [nw, history, deposits, flows, transfers, mortgage, loans, usd, base, at, vestRows] = await Promise.all([
+  const [nw, history, deposits, flows, transfers, usd, base, at] = await Promise.all([
     netWorth(),
-    q<{ month: string; total: string }>(
-      `WITH months AS (SELECT to_char(d, 'YYYY-MM') AS month, (d + interval '1 month - 1 day')::date AS eom
-                       FROM generate_series(date_trunc('month', current_date) - interval '23 months', date_trunc('month', current_date), interval '1 month') d)
-       SELECT m.month, coalesce(sum(s.value_ils), 0) AS total
-       FROM months m
-       LEFT JOIN LATERAL (
-         SELECT DISTINCT ON (x.account_id) x.value_ils FROM investment_snapshots x
-         JOIN investment_accounts a ON a.id = x.account_id AND a.active
-         WHERE x.as_of <= m.eom ORDER BY x.account_id, x.as_of DESC
-       ) s ON true
-       GROUP BY 1 ORDER BY 1`,
-    ),
+    accountHistory(24),
     q<{ month: string; out: string }>(
       `SELECT t.cashflow_month AS month, sum(CASE WHEN t.is_income THEN -t.amount ELSE t.amount END) AS out
        FROM cash_tx t WHERE NOT t.excluded AND ${INVEST_SQL} AND t.cashflow_month BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 1`,
@@ -64,16 +37,13 @@ export default async function InvestmentsPage({ searchParams }: { searchParams: 
        ORDER BY t.tx_date DESC LIMIT 60`,
       [addMonths(now, -17)],
     ),
-    getSnapshot<Mortgage>("mortgage"),
-    getSnapshot<{ loans: Loan[] }>("loans"),
     getSetting<number | null>("usd_ils", null),
     baseline(),
     stamps(),
-    q<{ id: number; account_id: number; vest_on: string; shares: string }>("SELECT id, account_id, to_char(vest_on, 'YYYY-MM-DD') AS vest_on, shares FROM share_vests WHERE vest_on > current_date ORDER BY vest_on"),
   ]);
-  const vests: Vest[] = vestRows.map((v) => ({ ...v, shares: Number(v.shares) }));
   const depositRatio = base.income > 0 ? (base.investOut / base.income) * 100 : 0;
   const hishtalmut = nw.accounts
+    .concat(nw.otherAccounts.filter((a) => a.counted && a.value_ils > 0))
     .filter((a) => a.kind === "hishtalmut")
     .map((a) => {
       if (!a.opened_on) return { a, liquidOn: null as string | null, monthsLeft: null as number | null };
@@ -83,26 +53,22 @@ export default async function InvestmentsPage({ searchParams }: { searchParams: 
       return { a, liquidOn, monthsLeft: Math.max(0, monthsDiff(now, liquidOn.slice(0, 7))) };
     });
   const accounts = nw.accounts;
-  const home = accounts.find((a) => a.kind === "real_estate");
-  const rsu = accounts.filter((a) => a.kind === "rsu");
   const flowBy = new Map(flows.map((f) => [f.account_id, Number(f.net)]));
   const byKind = new Map<string, number>();
   for (const a of accounts) byKind.set(KIND[a.kind] ?? a.kind, (byKind.get(KIND[a.kind] ?? a.kind) ?? 0) + a.value_ils);
   if (nw.bank > 0) byKind.set("עו״ש", nw.bank);
   if (nw.bankSavings + nw.bankSecurities > 0) byKind.set("חיסכון וני״ע בבנק", nw.bankSavings + nw.bankSecurities);
   const hasHistory = history.some((h) => Number(h.total) > 0);
-  const m = mortgage?.data;
-  const realLoans = (loans?.data.loans ?? []).filter((l) => l.type === "LOAN");
 
   return (
     <>
       <PageHeader title="השקעות ושווי נקי" subtitle="כל החשבונות, החיסכון והחובות במקום אחד" />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <Stat label="שווי נקי" value={ils(nw.net)} hint={`נכסים ${ils(nw.assets)}`} updated={at.netWorth} />
-        <Stat label="השקעות, חיסכון ונכסים" value={ils(nw.investments)} hint={`כולל נדל״ן אם הוזן · נזיל: ${ils(nw.liquidInvestments)}`} updated={at.investments} />
+        <Stat label="שווי נקי" value={ils(nw.net)} hint={`ברוטו ${ils(nw.assets)}`} updated={at.netWorth} />
+        <Stat label="השקעות וחיסכון" value={ils(nw.investments)} hint={`בלי הדירה · נזיל: ${ils(nw.liquidInvestments)}`} updated={at.investments} />
         <Stat label="יחס הפקדות להכנסה" value={`${depositRatio.toFixed(1)}%`} hint={`${ils(base.investOut)} בחודש טיפוסי מתוך ${ils(base.income)}`} tone={depositRatio >= 10 ? "pos" : depositRatio < 5 ? "warn" : undefined} />
         <Stat label="עו״ש וחיסכון בבנק" value={ils(nw.bank + nw.bankSavings + nw.bankSecurities)} updated={at.bank} />
-        <Stat label="התחייבויות" value={ils(nw.liabilities)} tone="neg" hint={`משכנתא ${ils(nw.mortgage)}${nw.loans ? ` · הלוואות ${ils(nw.loans)}` : ""}`} />
+        <Stat label="חובות" value={ils(nw.liabilities)} tone="neg" hint={`משכנתא ${ils(nw.mortgage)} · אחר ${ils(nw.loans + nw.cards)}`} />
       </div>
 
       {!usd && accounts.some((a) => a.currency !== "ILS") ? (
@@ -117,13 +83,16 @@ export default async function InvestmentsPage({ searchParams }: { searchParams: 
               <tbody>
                 {accounts.map((a) => {
                   const dep = flowBy.get(a.id);
-                  const stale = a.as_of && a.as_of < addMonths(now, -2) + "-01";
+                  const known = knownOn(a);
+                  const stale = known !== null && a.kind !== "real_estate" && ageDays(known) > 35;
+                  const facts = fundFacts(a);
+                  const extra = [facts.track, facts.feeFromBalancePct != null ? `דמי ניהול ${facts.feeFromBalancePct}%` : "", facts.expectedPensionMonthly ? `קצבה צפויה ${ils(facts.expectedPensionMonthly)}` : ""].filter(Boolean).join(" · ");
                   return (
                     <tr key={a.id}>
-                      <td><div className="font-medium">{a.name}</div><div className="text-xs text-muted">{[a.provider, a.owner].filter(Boolean).join(" · ")}</div></td>
+                      <td><div className="font-medium">{a.name}</div><div className="text-xs text-muted">{[a.provider, a.owner].filter(Boolean).join(" · ")}</div>{extra ? <div className="text-xs text-muted">{extra}</div> : null}</td>
                       <td><Chip tone={a.liquid ? "brand" : "muted"}>{KIND[a.kind] ?? a.kind}</Chip></td>
                       <td className="text-end"><Money value={a.value_ils} className="font-semibold" />{a.currency !== "ILS" ? <div className="num text-xs text-muted">{a.currency} {Math.round(a.value).toLocaleString()}</div> : null}{a.shares ? <div className="text-xs text-muted">{a.shares.toLocaleString(undefined, { maximumFractionDigits: 1 })} מניות {a.symbol}{a.shares_estimated ? <span className="text-warn"> · אומדן</span> : null}</div> : null}</td>
-                      <td className="text-xs">{a.as_of ? <span className={stale ? "text-warn" : "text-muted"}>{dateLabel(a.as_of)}{a.source === "ibkr" ? " · IBKR" : a.source === "maslaka" ? " · מסלקה" : a.source === "ibi" ? " · דוח IBI" : a.source === "market" ? " · מחיר שוק" : a.source === "browser" ? " · חיבור דפדפן" : ""}</span> : <span className="text-warn">אין שווי</span>}</td>
+                      <td className="text-xs">{a.as_of ? <span className={stale ? "text-warn" : "text-muted"}>{dateLabel(a.as_of)}{a.source === "ibkr" ? " · IBKR" : a.source === "maslaka" ? " · מסלקה" : a.source === "ibi" ? " · דוח IBI" : a.source === "market" ? " · מחיר שוק" : a.source === "muse" ? " · Muse" : a.source === "estimate" ? " · אומדן" : ""}</span> : <span className="text-warn">אין שווי</span>}</td>
                       <td className="text-end">{dep ? <Money value={dep} /> : <span className="text-slate-300">—</span>}</td>
                       <td className="text-end">{dep && a.value_ils ? <Money value={a.value_ils - dep} signed /> : <span className="text-slate-300">—</span>}</td>
                       <td>
@@ -166,7 +135,7 @@ export default async function InvestmentsPage({ searchParams }: { searchParams: 
         <form action={addAccount} className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
           <div className="col-span-2"><label className="label">שם החשבון</label><input name="name" className="input" placeholder="קרן השתלמות אור" required /></div>
           <div><label className="label">גוף</label><input name="provider" className="input" list="providers" placeholder="IBI" /><datalist id="providers">{["IBKR", "IBI", "מיטב", "הראל", "מור", "אלטשולר שחם", "מגדל", "כלל", "הפניקס", "מנורה"].map((p) => <option key={p} value={p} />)}</datalist></div>
-          <div><label className="label">סוג</label><select name="kind" className="input">{Object.entries(KIND).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+          <div><label className="label">סוג</label><select name="kind" className="input">{Object.entries(KIND).filter(([k]) => k !== "mixed").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
           <div><label className="label">בעלים</label><input name="owner" className="input" placeholder="אור / איילת" /></div>
           <div><label className="label">מטבע</label><select name="currency" className="input"><option>ILS</option><option>USD</option></select></div>
           <div><label className="label">שווי נוכחי</label><input name="value" type="number" min="0" step="any" className="input" /></div>
@@ -175,20 +144,26 @@ export default async function InvestmentsPage({ searchParams }: { searchParams: 
         </form>
         </details>
         <p className="mt-2 text-xs text-muted">
-          פנסיה, גמל והשתלמות מתעדכנים מדוח המסלקה הפנסיונית, IBKR מתעדכן אוטומטית אחרי חיבור (הגדרות), ו-IBI מהדוח החודשי. אפשר גם לעדכן ידנית. חשבון דולרי מומר לפי שער {usd ? usd.toFixed(3) : "שלא הוגדר עדיין (הגדרות)"}.
+          פנסיה, גמל והשתלמות מתעדכנים מהמשיכה החודשית של Muse, ו-IBI מהדוח החודשי. אפשר גם לעדכן ידנית. פרטים: <Link className="text-brand" href="/shares">מניות</Link> · <Link className="text-brand" href="/home">הדירה</Link> · <Link className="text-brand" href="/debts">חובות</Link>. חשבון דולרי מומר לפי שער {usd ? usd.toFixed(3) : "שלא הוגדר עדיין (הגדרות)"}.
         </p>
       </div>
 
-      {nw.mortgage > 0 || home ? <div className="mt-4"><HomeCard home={home} mortgage={nw.mortgage} /></div> : null}
-      {rsu.length ? <div className="mt-4"><RsuCard accounts={rsu} vests={vests} /></div> : null}
+      {nw.otherAccounts.length ? (
+        <Fold title={`לא נספרים בסכום (${nw.otherAccounts.length})`} className="mt-4">
+          <p className="mb-3 text-xs text-muted">קופות שהיתרה שלהן ישנה מהסכום הכולל שהתקבל מהגוף, קופות שנסגרו וחסכונות של הילדים. הן מוצגות כאן כדי שלא ייספרו פעמיים.</p>
+          <div className="overflow-x-auto"><table className="tbl"><thead><tr><th>חשבון</th><th>למה לא נספר</th><th className="!text-end">יתרה אחרונה</th><th>נכון ל-</th></tr></thead><tbody>
+            {nw.otherAccounts.map((a) => <tr key={a.id}><td>{a.name}<div className="text-xs text-muted">{[a.provider, a.owner].filter(Boolean).join(" · ")}</div></td><td className="text-xs">{!a.counted ? "לא שלכם, רק במעקב" : fundFacts(a).closed ? "כבר לא מופיע אצל הגוף" : a.aggregate ? "הוחלף בפירוט הקופות" : `כלול בסך הכול של ${a.provider}`}</td><td className="text-end"><Money value={a.value_ils} /></td><td className="num">{dateLabel(a.as_of)}</td></tr>)}
+          </tbody></table></div>
+        </Fold>
+      ) : null}
 
       <div id="bulk" className="scroll-mt-16" />
       <Fold title="עדכון כל החשבונות מדוח אחד" className="mt-4" open={updating}>
-        <p className="mb-3 text-xs text-muted">קיבלתם דוח מסלקה או צילום מהאזור האישי בקבוצת קלי? הזינו תאריך ואת הסכומים שהשתנו, ושמרו פעם אחת. שדה ריק לא משתנה.</p>
+        <p className="mb-3 text-xs text-muted">קיבלתם דוח מסלקה? הזינו תאריך ואת הסכומים שהשתנו, ושמרו פעם אחת. שדה ריק לא משתנה.</p>
         <ActionForm action={bulkSnapshots}>
           <div className="mb-3 w-44"><label className="label" htmlFor="bulk-date">תאריך הדוח</label><input id="bulk-date" name="as_of" type="date" max={today()} defaultValue={today()} className="input" required /></div>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {accounts.map((a) => (
+            {[...accounts, ...nw.otherAccounts].filter((a) => !a.aggregate && a.kind !== "rsu" && a.kind !== "real_estate" && !fundFacts(a).closed).map((a) => (
               <label key={a.id}><span className="label">{a.name} · {a.as_of ? dateLabel(a.as_of) : "אין שווי"}</span><input name={`value_${a.id}`} type="number" min="0" step="any" placeholder={`${Math.round(a.value).toLocaleString()} ${a.currency}`} className="input" /></label>
             ))}
           </div>
@@ -248,7 +223,7 @@ export default async function InvestmentsPage({ searchParams }: { searchParams: 
                         <input type="hidden" name="transaction_id" value={t.transaction_id} />
                         <AutoSelect name="account_id" defaultValue={String(t.invest_account_id ?? "")} className="rounded border border-line bg-white px-1 py-1 text-xs">
                           <option value="">לא משויך</option>
-                          {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                          {[...accounts, ...nw.otherAccounts].filter((a) => !a.aggregate).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                         </AutoSelect>
                       </form>
                     </td>
@@ -259,49 +234,6 @@ export default async function InvestmentsPage({ searchParams }: { searchParams: 
           </div>
         ) : <Empty>לא נמצאו העברות</Empty>}
       </Fold>
-
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <Fold title="משכנתא (מ-RiseUp)">
-          {m?.hasMortgageData ? (
-            <>
-              <div className="grid grid-cols-3 gap-2 text-sm">
-                <div><div className="text-xs text-muted">יתרת קרן</div><Money value={m.remainingPrincipalAmount ?? 0} className="font-semibold" /></div>
-                <div><div className="text-xs text-muted">ריבית עתידית</div><Money value={m.remainingInterestAmount ?? 0} className="font-semibold" /></div>
-                <div><div className="text-xs text-muted">החזר חודשי</div><Money value={m.monthlyPayment ?? 0} className="font-semibold" /></div>
-              </div>
-              <div className="overflow-x-auto">
-              <table className="tbl mt-3">
-                <thead><tr><th>מסלול</th><th className="!text-end">יתרה</th><th>חודשים שנותרו</th><th>ריבית</th></tr></thead>
-                <tbody>
-                  {(m.parts ?? []).map((p, i) => (
-                    <tr key={i}>
-                      <td>{MORTGAGE[p.mortgageType] ?? p.mortgageType}</td>
-                      <td className="text-end"><Money value={p.remainingAmount} /></td>
-                      <td>{p.remainingMonths ?? "—"}</td>
-                      <td className="num">{(p.interestRates?.totalRate ?? p.interestRates?.totalBaseRate ?? p.interestRates?.fixedRate ?? 0).toFixed(2)}%</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              </div>
-            </>
-          ) : <Empty>אין נתוני משכנתא ב-RiseUp</Empty>}
-        </Fold>
-        <Fold title="הלוואות (מ-RiseUp)">
-          {realLoans.length ? (
-            <div className="overflow-x-auto">
-            <table className="tbl">
-              <thead><tr><th>הלוואה</th><th className="!text-end">יתרה</th><th>ריבית</th><th>סיום</th></tr></thead>
-              <tbody>
-                {realLoans.map((l, i) => (
-                  <tr key={i}><td>{l.name ?? l.bankIdentifier}</td><td className="text-end"><Money value={l.currentBalance ?? 0} /></td><td className="num">{l.combinedRate ? `${l.combinedRate}%` : "—"}</td><td>{dateLabel(l.endDate)}</td></tr>
-                ))}
-              </tbody>
-            </table>
-            </div>
-          ) : <p className="text-sm text-muted">RiseUp לא מדווח על הלוואות בבנקים המחוברים. הלוואות ממקורות אחרים (למשל הלוואת רכב) מופיעות כהוצאה קבועה בתזרים.</p>}
-        </Fold>
-      </div>
     </>
   );
 }

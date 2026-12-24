@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { safeEqual } from "./auth";
 import { sharePrice } from "./backend";
 import { q, q1 } from "./db";
 import { ils, today } from "./format";
@@ -6,29 +7,42 @@ import { writeSnapshot } from "./investments";
 
 const hash = (code: string) => createHash("sha256").update(code).digest("hex");
 
-export async function createConnectorToken(name: string): Promise<string> {
+export const SCOPES = {
+  ingest: "Muse: שליחת נתונים ומסמכים",
+  household: "סוכן ההשקעות: קריאת התמונה הכוללת",
+} as const;
+export type Scope = keyof typeof SCOPES;
+
+export async function createConnectorToken(name: string, scope: Scope): Promise<string> {
   const code = `hubc_${randomBytes(32).toString("base64url")}`;
-  await q("INSERT INTO connector_tokens (name, hash) VALUES ($1, $2)", [name, hash(code)]);
+  await q("INSERT INTO connector_tokens (name, hash, scope) VALUES ($1, $2, $3)", [name, hash(code), scope]);
   return code;
 }
 
-/** True when the request carries a live connector code. */
-export async function connectorAllowed(req: Request): Promise<boolean> {
+/** The name of the live code the request carries, when that code has this scope. */
+async function codeName(req: Request, scope: Scope): Promise<string | null> {
   const code = /^Bearer\s+(hubc_[\w-]{43})$/i.exec(req.headers.get("authorization") ?? "")?.[1];
-  if (!code) return false;
-  return Boolean(await q1("UPDATE connector_tokens SET last_used_at = now() WHERE hash = $1 RETURNING id", [hash(code)]));
+  if (!code) return null;
+  return (await q1<{ name: string }>("UPDATE connector_tokens SET last_used_at = now() WHERE hash = $1 AND scope = $2 RETURNING name", [hash(code), scope]))?.name ?? null;
 }
 
-export interface Reading { accountId: number; field: "value" | "shares"; value: number; currency: string | null; asOf: string | null; site: string }
+/** Who is calling an agent endpoint: a code with this scope, or the Hub's own bridge token. */
+export async function agentCaller(req: Request, scope: Scope): Promise<string | null> {
+  const name = await codeName(req, scope);
+  if (name) return `code:${name}`;
+  const token = process.env.BRIDGE_TOKEN;
+  const given = [req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "", req.headers.get("x-hub-token") ?? ""];
+  return token && given.some((g) => safeEqual(g, token)) ? "bridge" : null;
+}
 
 interface Account { id: number; currency: string; symbol: string | null; shares: string | null; last: string | null; last_on: string | null }
 
-async function store(a: Account, field: string, value: number, asOf: string): Promise<string | null> {
-  if (field === "value") return writeSnapshot(a.id, value, a.currency, asOf, "browser");
+async function store(a: Account, field: string, value: number, asOf: string, source: string, details: object | null = null): Promise<string | null> {
+  if (field === "value") return writeSnapshot(a.id, value, a.currency, asOf, source, { details });
   const quote = a.symbol ? await sharePrice(a.symbol) : null;
   if (!quote) return `לא התקבל מחיר עבור ${a.symbol ?? "המניה"}`;
   const error = await writeSnapshot(a.id, value * quote.price, a.currency, quote.asOf > today() ? today() : quote.asOf, "market");
-  if (!error) await q("UPDATE investment_accounts SET shares = $2, shares_estimated = false WHERE id = $1", [a.id, value]);
+  if (!error) await q("UPDATE investment_accounts SET shares = $2, shares_estimated = false, verified_on = current_date WHERE id = $1", [a.id, value]);
   return error;
 }
 
@@ -40,35 +54,13 @@ const account = (id: number) =>
     [id],
   );
 
-/** Saves a balance read from a site, or holds it for the user when it is far from the last known one. */
-export async function takeReading(r: Reading): Promise<{ status: "saved" | "held" | "failed"; error?: string }> {
-  const a = await account(r.accountId);
-  if (!a) return { status: "failed", error: "החשבון לא נמצא" };
-  if (r.field === "value" && r.currency && r.currency !== a.currency) return { status: "failed", error: "המטבע שונה מהמטבע של החשבון" };
-  if (r.field === "value" && a.shares !== null) return { status: "failed", error: "בחשבון מניות צריך לבחור את מספר המניות" };
-  if (r.field === "shares" && (a.currency !== "USD" || !a.symbol)) return { status: "failed", error: "מספר מניות אפשר לשמור רק בחשבון עם סימול מניה" };
-  const asOf = r.asOf ?? today();
-  const previous = r.field === "shares" ? a.shares : a.last;
-  const before = Number(previous ?? 0);
-  const odd = r.value <= 0 || (before > 0 && (r.value / before < 0.6 || r.value / before > 1.67));
-  if (!odd) {
-    const error = await store(a, r.field, r.value, asOf);
-    if (error) return { status: "failed", error };
-  } else {
-    await q("UPDATE connector_readings SET status = 'rejected' WHERE account_id = $1 AND status = 'held'", [a.id]);
-  }
-  const status = odd ? "held" : "saved";
-  await q("INSERT INTO connector_readings (account_id, field, value, previous, as_of, site, status) VALUES ($1,$2,$3,$4,$5,$6,$7)", [a.id, r.field, r.value, previous, asOf, r.site, status]);
-  return { status };
-}
-
 /** The user confirmed a held number. */
 export async function applyReading(id: number | null): Promise<string | null> {
-  const r = await q1<{ account_id: number; field: string; value: string; as_of: string }>(
-    "SELECT account_id, field, value, to_char(as_of, 'YYYY-MM-DD') AS as_of FROM connector_readings WHERE id = $1 AND status = 'held'", [id]);
+  const r = await q1<{ account_id: number; field: string; value: string; as_of: string; source: string; details: object | null }>(
+    "SELECT account_id, field, value, source, details, to_char(as_of, 'YYYY-MM-DD') AS as_of FROM connector_readings WHERE id = $1 AND status = 'held'", [id]);
   const a = r && (await account(r.account_id));
   if (!a) return "הקריאה כבר טופלה";
-  const error = await store(a, r.field, Number(r.value), r.as_of);
+  const error = await store(a, r.field, Number(r.value), r.as_of, r.source, r.details);
   if (!error) await q("UPDATE connector_readings SET status = 'saved' WHERE id = $1", [id]);
   return error;
 }

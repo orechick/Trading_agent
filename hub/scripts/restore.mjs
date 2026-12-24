@@ -1,5 +1,6 @@
 // Loads a Hub backup into an EMPTY Hub database:
 //   DATABASE_URL=postgresql://... node scripts/restore.mjs financial-hub-2026-01-01.jsonl.gz
+// Document files in a backup are encrypted: give the new Hub the same VAULT_KEY, or they cannot be opened.
 // Start the Hub once against the new database first, so that it creates the tables.
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
@@ -27,7 +28,7 @@ try {
   const byTable = new Map(head.tables.map((t) => [t, []]));
   for (const { table, row } of lines.slice(1, -1)) byTable.get(table).push(row);
   // Tables that others refer to go first.
-  const first = ["projects", "scenarios", "investment_accounts"];
+  const first = ["projects", "scenarios", "investment_accounts", "documents", "rsu_grants"].filter((t) => head.tables.includes(t));
   const order = [...first, ...head.tables.filter((t) => !first.includes(t))];
   for (const table of order) {
     const rows = byTable.get(table) ?? [];

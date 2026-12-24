@@ -30,13 +30,17 @@ export async function fxRate(currency: string): Promise<number | null> {
 }
 
 /** Records an account's value on a date. Returns an error message, or null when it was saved. */
-export async function writeSnapshot(accountId: number, value: number, currency: string, asOf: string, source: string): Promise<string | null> {
+export async function writeSnapshot(
+  accountId: number, value: number, currency: string, asOf: string, source: string,
+  more: { pulledOn?: string; details?: object | null } = {},
+): Promise<string | null> {
   const rate = await fxRate(currency);
   if (!rate) return "חסר שער דולר — יש להזין אותו בהגדרות";
   await q(
-    `INSERT INTO investment_snapshots (account_id, as_of, value, value_ils, source) VALUES ($1,$2,$3,$4,$5)
-     ON CONFLICT (account_id, as_of) DO UPDATE SET value = EXCLUDED.value, value_ils = EXCLUDED.value_ils, source = EXCLUDED.source`,
-    [accountId, asOf, value, value * rate, source],
+    `INSERT INTO investment_snapshots (account_id, as_of, value, value_ils, source, pulled_on, details) VALUES ($1,$2,$3,$4,$5,$6,$7)
+     ON CONFLICT (account_id, as_of) DO UPDATE SET value = EXCLUDED.value, value_ils = EXCLUDED.value_ils, source = EXCLUDED.source,
+       pulled_on = EXCLUDED.pulled_on, details = coalesce(EXCLUDED.details, investment_snapshots.details)`,
+    [accountId, asOf, value, value * rate, source, more.pulledOn ?? today(), more.details ? JSON.stringify(more.details) : null],
   );
   return null;
 }

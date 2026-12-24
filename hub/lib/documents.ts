@@ -1,4 +1,5 @@
 import { q, q1 } from "./db";
+import { audit, seal } from "./vault";
 
 export const DOC_TYPES = ["receipt", "invoice", "vehicle", "contract", "other"];
 
@@ -94,21 +95,27 @@ export interface NewDocument {
   ocr?: unknown;
   source?: string;
   sourceRef?: string | null;
+  vaultCategory?: string | null;
+  provider?: string | null;
+  taxYear?: number | null;
+  /** Who stored it, for the audit log. */
+  actor?: string;
 }
 
 /** Stores a document; returns null when the same source item was imported before. */
 export async function insertDocument(d: NewDocument): Promise<{ id: number; transactionId: string | null } | null> {
+  const file = seal(d.data);
   const row = await q1<{ id: number; transaction_id: string | null }>(
     `INSERT INTO documents (filename, mime, size, data, doc_type, vendor, amount, doc_date, doc_number, is_business,
-        transaction_id, notes, ocr, source, source_ref, expires_on)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+        transaction_id, notes, ocr, source, source_ref, expires_on, encrypted, vault_category, provider, tax_year)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
      ON CONFLICT (source, source_ref) WHERE source_ref IS NOT NULL DO NOTHING
      RETURNING id, transaction_id`,
     [
       d.filename.slice(0, 200),
       d.mime,
       d.data.length,
-      d.data,
+      file.data,
       d.docType && DOC_TYPES.includes(d.docType) ? d.docType : "receipt",
       d.vendor ?? null,
       d.amount ?? null,
@@ -121,7 +128,12 @@ export async function insertDocument(d: NewDocument): Promise<{ id: number; tran
       d.source ?? "upload",
       d.sourceRef ?? null,
       d.expiresOn ?? null,
+      file.encrypted,
+      d.vaultCategory ?? null,
+      d.provider ?? null,
+      d.taxYear ?? null,
     ],
   );
+  if (row) await audit(d.actor ?? "משתמש", "store", row.id, d.filename);
   return row ? { id: row.id, transactionId: row.transaction_id } : null;
 }

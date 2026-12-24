@@ -1,6 +1,7 @@
 import { getSetting, q1 } from "./db";
 import { flexConfigured } from "./investments";
-import { netWorth } from "./queries";
+import { FUND_KINDS } from "./funds";
+import { STALE_DAYS, knownOn, netWorth } from "./queries";
 import { lastSync } from "./sync";
 
 export type Level = "ok" | "late" | "stale" | "missing";
@@ -49,29 +50,32 @@ export async function dataSources(): Promise<Source[]> {
 
   const group = (kinds: string[], provider?: RegExp) =>
     nw.accounts.filter((a) => kinds.includes(a.kind) && (!provider || provider.test(`${a.provider} ${a.name}`)));
-  const pension = group(["pension", "gemel", "hishtalmut", "gemel_invest", "savings_policy"]);
-  // Fund balances are published for the previous month end, so data up to two months old is normal.
-  add("pension", "פנסיה, גמל והשתלמות", `${pension.length} חשבונות · חודשי`, pension.length ? oldest(pension.map((a) => a.as_of)) : null, 65, 125,
-    "לחבר את האתר ב״חיבור חשבונות״ בהגדרות, או לעדכן מדוח מסלקה בדף ההשקעות");
+  const oldestOf = (xs: typeof nw.accounts) => (xs.length ? oldest(xs.map(knownOn)) : null);
+  // One line per company, so that it is clear which site to pull again.
+  const funds = group(FUND_KINDS);
+  for (const provider of [...new Set(funds.map((a) => a.provider))].sort()) {
+    const mine = funds.filter((a) => a.provider === provider);
+    add(`fund:${provider}`, provider || "קופות", mine.some((a) => a.aggregate) ? "סכום כולל · פירוט הקופות עוד לא התקבל" : `${mine.length === 1 ? "חשבון אחד" : `${mine.length} חשבונות`} · חודשי`, oldestOf(mine), STALE_DAYS, 65,
+      "לבקש מ-Muse משיכה חדשה, או לעדכן מדוח בדף ההשקעות");
+  }
   const ibi = group(["brokerage"], /ibi/i);
-  if (ibi.length) add("ibi", "תיק IBI", "דוח חודשי במייל", oldest(ibi.map((a) => a.as_of)), 50, 80, "לא הגיע דוח חדש מ-IBI. לבדוק את המייל, כולל ספאם");
+  if (ibi.length) add("ibi", "תיק IBI", "דוח חודשי במייל או משיכה של Muse", oldestOf(ibi), STALE_DAYS, 65, "לא הגיע דוח חדש מ-IBI. לבדוק את המייל, כולל ספאם");
   const ibkr = group(["brokerage"], /ibkr|interactive/i);
   if (ibkr.length || !flexConfigured()) {
     add("ibkr", "Interactive Brokers", "דוח Flex · אוטומטי, כל יום", ibkr.length ? oldest(ibkr.map((a) => a.as_of)) : null, 5, 14,
       flexConfigured() ? "המשיכה מ-IBKR נכשלת. הפרטים בהגדרות" : "להוסיף ב-Vercel את IBKR_FLEX_TOKEN ו-IBKR_FLEX_QUERY_ID");
   }
-  const rsu = group(["rsu"]);
-  if (rsu.length) {
-    add("rsu", "מניות מהעבודה (RSU)", "מספר מניות × מחיר חי · כל יום", oldest(rsu.map((a) => a.as_of)), 5, 14,
-      rsu.some((a) => !a.shares) ? "להזין מספר מניות בדף ההשקעות, ומשם השווי יתעדכן לבד" : "מחיר המניה לא התקבל מפרויקט המסחר");
-    const guessed = rsu.filter((a) => a.shares && a.shares_estimated);
-    if (guessed.length && out[out.length - 1].level === "ok") {
-      out[out.length - 1].action = `מספר המניות ב-${guessed.map((a) => a.symbol).join(" וב-")} הוא אומדן. להזין את המספר המדויק בדף ההשקעות`;
-    }
+  for (const a of group(["rsu"])) {
+    const name = a.symbol ? `מניות ${a.symbol}` : a.name;
+    add(`rsu:${a.id}`, name, "מספר מניות × מחיר חי · כל יום", a.as_of, 5, 14, "מחיר המניה לא התקבל מפרויקט המסחר");
+    const last = out[out.length - 1];
+    if (last.level !== "ok") continue;
+    if (!a.verified_on) last.action = "מספר המניות לא מאומת. מחכה למשיכה של Muse מהברוקר";
+    else if (ageDays(a.verified_on) > STALE_DAYS) { last.level = "late"; last.action = `מספר המניות אומת לפני ${ageDays(a.verified_on)} ימים. לבקש מ-Muse משיכה חדשה`; }
   }
   if (nw.mortgage > 0) {
     const home = group(["real_estate"]);
-    add("home", "שווי הדירה", "הזנה ידנית · פעם בשנה", home.length ? oldest(home.map((a) => a.as_of)) : null, 400, 800, "להזין שווי משוער בדף ההשקעות. בלעדיו השווי הנקי סופר רק את המשכנתא");
+    add("home", "שווי הדירה", "אומדן מעסקאות דומות · פעם בשנה", home.length ? oldest(home.map((a) => a.as_of)) : null, 400, 800, "למלא את שאלון הדירה. בלעדיו השווי הנקי סופר רק את המשכנתא");
   }
   return out;
 }

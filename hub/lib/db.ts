@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { Pool, type QueryResultRow } from "pg";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Pool, type PoolClient, type QueryResultRow } from "pg";
 
 declare global {
   // eslint-disable-next-line no-var
@@ -293,7 +294,7 @@ CREATE TABLE IF NOT EXISTS hub.link_rejections (
   PRIMARY KEY (document_id, transaction_id)
 );
 
--- Codes for the balance connector and browser agents. Only a hash is kept; a code can add balances and nothing else.
+-- Codes for agents. Only a hash is kept, and each code can do one thing: see scope below.
 CREATE TABLE IF NOT EXISTS hub.connector_tokens (
   id serial PRIMARY KEY,
   name text NOT NULL,
@@ -302,7 +303,7 @@ CREATE TABLE IF NOT EXISTS hub.connector_tokens (
   last_used_at timestamptz
 );
 
--- Every number a connector sent. "held" ones differ too much from the last value and wait for the user.
+-- Numbers an agent sent that differ too much from the last value: they wait for the user.
 CREATE TABLE IF NOT EXISTS hub.connector_readings (
   id serial PRIMARY KEY,
   account_id integer NOT NULL REFERENCES hub.investment_accounts(id) ON DELETE CASCADE,
@@ -319,6 +320,194 @@ CREATE TABLE IF NOT EXISTS hub.alert_snoozes (
   key text PRIMARY KEY,
   until date NOT NULL
 );
+-- ---------- household balance sheet: values pulled by an agent, with their source and pull date ----------
+-- An aggregate is one total for everything a provider holds, used while its single funds are older than the total.
+ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS aggregate boolean NOT NULL DEFAULT false;
+-- False for money that is tracked but belongs to someone else, such as the children's savings.
+ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS counted boolean NOT NULL DEFAULT true;
+-- Set when a broker's own share count was received; until then shares are the user's estimate.
+ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS verified_on date;
+ALTER TABLE hub.investment_snapshots ADD COLUMN IF NOT EXISTS pulled_on date;
+ALTER TABLE hub.investment_snapshots ADD COLUMN IF NOT EXISTS details jsonb;
+
+-- The one source for "what is each account worth on a day". Net worth, its history and every screen read it.
+CREATE OR REPLACE FUNCTION hub.account_values(at date)
+RETURNS TABLE (account_id integer, value numeric, value_ils numeric, as_of date, pulled_on date, source text, details jsonb, included boolean)
+LANGUAGE sql STABLE AS $f$
+  WITH latest AS (
+    SELECT DISTINCT ON (s.account_id) s.account_id, s.value, s.value_ils, s.as_of, s.pulled_on, s.source, s.details,
+      -- An old report entered today is still old: funds publish a month end within 45 days.
+      coalesce(least(s.pulled_on, s.as_of + 45), s.as_of) AS known_on, a.provider, a.aggregate, a.counted,
+      a.kind IN ('pension','gemel','hishtalmut','gemel_invest','savings_policy','other','mixed') AS fund
+    FROM hub.investment_snapshots s JOIN hub.investment_accounts a ON a.id = s.account_id
+    WHERE a.active AND s.as_of <= at
+    ORDER BY s.account_id, s.as_of DESC
+  ), totals AS (
+    SELECT t.provider, t.known_on,
+      -- The single funds take over once all of them are at least as recent as the total.
+      EXISTS (SELECT 1 FROM latest f WHERE f.provider = t.provider AND f.fund AND f.counted AND NOT f.aggregate)
+        AND NOT EXISTS (SELECT 1 FROM latest f WHERE f.provider = t.provider AND f.fund AND f.counted AND NOT f.aggregate AND f.known_on < t.known_on) AS replaced
+    FROM latest t WHERE t.aggregate
+  )
+  SELECT l.account_id, l.value, l.value_ils, l.as_of, l.pulled_on, l.source, l.details,
+    l.counted AND CASE
+      WHEN l.aggregate THEN NOT EXISTS (SELECT 1 FROM totals t WHERE t.provider = l.provider AND t.replaced)
+      WHEN l.fund THEN NOT EXISTS (SELECT 1 FROM totals t WHERE t.provider = l.provider AND NOT t.replaced)
+      ELSE true END
+  FROM latest l
+$f$;
+
+-- Everything owed except the mortgage, which RiseUp reports. Unknown fields stay empty and are shown as missing.
+CREATE TABLE IF NOT EXISTS hub.loans (
+  id serial PRIMARY KEY,
+  external_ref text UNIQUE,
+  name text NOT NULL,
+  lender text NOT NULL DEFAULT '',
+  kind text NOT NULL DEFAULT 'other',
+  balance numeric(14,2),
+  rate_pct numeric(7,3),
+  rate_type text,
+  monthly_payment numeric(12,2),
+  start_on date,
+  end_on date,
+  as_of date,
+  pulled_on date,
+  source text NOT NULL DEFAULT 'manual',
+  note text,
+  active boolean NOT NULL DEFAULT true
+);
+CREATE TABLE IF NOT EXISTS hub.rate_changes (
+  id serial PRIMARY KEY,
+  key text NOT NULL,
+  label text NOT NULL,
+  before_pct numeric(7,3) NOT NULL,
+  after_pct numeric(7,3) NOT NULL,
+  noticed_on date NOT NULL DEFAULT current_date
+);
+
+-- Employer stock as the broker reports it, down to the single vest and sale. An empty field was not reported.
+CREATE TABLE IF NOT EXISTS hub.rsu_grants (
+  id serial PRIMARY KEY,
+  account_id integer NOT NULL REFERENCES hub.investment_accounts(id) ON DELETE CASCADE,
+  grant_ref text NOT NULL,
+  plan_type text,
+  granted_on date,
+  shares numeric(14,4),
+  grant_fmv numeric(14,4),
+  tax_track text,
+  UNIQUE (account_id, grant_ref)
+);
+CREATE TABLE IF NOT EXISTS hub.rsu_vests (
+  id serial PRIMARY KEY,
+  grant_id integer NOT NULL REFERENCES hub.rsu_grants(id) ON DELETE CASCADE,
+  vest_on date NOT NULL,
+  shares numeric(14,4) NOT NULL,
+  vested boolean NOT NULL,
+  vest_fmv numeric(14,4),
+  shares_withheld numeric(14,4),
+  tax_withheld_usd numeric(14,2),
+  UNIQUE (grant_id, vest_on)
+);
+CREATE TABLE IF NOT EXISTS hub.rsu_sales (
+  id serial PRIMARY KEY,
+  account_id integer NOT NULL REFERENCES hub.investment_accounts(id) ON DELETE CASCADE,
+  sale_ref text NOT NULL,
+  sold_on date NOT NULL,
+  shares numeric(14,4) NOT NULL,
+  price numeric(14,4),
+  grant_ref text,
+  vest_on date,
+  proceeds_usd numeric(14,2),
+  fees_usd numeric(14,2),
+  tax_withheld_ils numeric(14,2),
+  gain_usd numeric(14,2),
+  UNIQUE (account_id, sale_ref)
+);
+
+-- What a brokerage account holds now (each pull replaces the previous one), and its yearly tax figures.
+CREATE TABLE IF NOT EXISTS hub.positions (
+  account_id integer NOT NULL REFERENCES hub.investment_accounts(id) ON DELETE CASCADE,
+  symbol text NOT NULL,
+  name text,
+  quantity numeric(18,4),
+  value numeric(16,2) NOT NULL,
+  currency text NOT NULL,
+  cost numeric(16,2),
+  gain numeric(16,2),
+  as_of date NOT NULL,
+  PRIMARY KEY (account_id, symbol)
+);
+CREATE TABLE IF NOT EXISTS hub.tax_reports (
+  account_id integer NOT NULL REFERENCES hub.investment_accounts(id) ON DELETE CASCADE,
+  year integer NOT NULL,
+  currency text NOT NULL DEFAULT 'ILS',
+  realised_gain numeric(16,2),
+  realised_loss numeric(16,2),
+  tax_withheld numeric(16,2),
+  dividends numeric(16,2),
+  dividend_tax numeric(16,2),
+  interest numeric(16,2),
+  loss_carried numeric(16,2),
+  form_867 boolean,
+  as_of date NOT NULL,
+  pulled_on date NOT NULL,
+  source text NOT NULL,
+  PRIMARY KEY (account_id, year)
+);
+
+CREATE TABLE IF NOT EXISTS hub.deadlines (
+  key text PRIMARY KEY,
+  title text NOT NULL,
+  due_on date NOT NULL,
+  note text,
+  done_at timestamptz
+);
+
+-- One balance sheet per month; the current month is rewritten daily, so a finished month keeps its last day.
+CREATE TABLE IF NOT EXISTS hub.wealth_snapshots (
+  month text PRIMARY KEY,
+  data jsonb NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hub.ingest_log (
+  id serial PRIMARY KEY,
+  at timestamptz NOT NULL DEFAULT now(),
+  actor text NOT NULL,
+  source text NOT NULL,
+  site text,
+  pulled_on date,
+  summary jsonb NOT NULL
+);
+
+-- ---------- document vault ----------
+ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS encrypted boolean NOT NULL DEFAULT false;
+-- Set for source documents an agent delivered (statements, tax forms); these stay out of the receipts screens.
+ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS vault_category text;
+ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS provider text;
+ALTER TABLE hub.documents ADD COLUMN IF NOT EXISTS tax_year integer;
+CREATE TABLE IF NOT EXISTS hub.vault_audit (
+  id bigserial PRIMARY KEY,
+  at timestamptz NOT NULL DEFAULT now(),
+  actor text NOT NULL,
+  action text NOT NULL,
+  document_id integer,
+  detail text
+);
+CREATE INDEX IF NOT EXISTS vault_audit_at_idx ON hub.vault_audit (at DESC);
+CREATE TABLE IF NOT EXISTS hub.login_failures (
+  who text NOT NULL,
+  at timestamptz NOT NULL DEFAULT now()
+);
+
+-- How an agent refers to an account; kept apart from external_ref, which the statement imports use.
+ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS agent_ref text;
+CREATE UNIQUE INDEX IF NOT EXISTS account_agent_ref_idx ON hub.investment_accounts (agent_ref) WHERE agent_ref IS NOT NULL;
+
+-- What a code may do: 'ingest' (send pulls and documents) or 'household' (read the consolidated dataset).
+ALTER TABLE hub.connector_tokens ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT 'ingest';
+ALTER TABLE hub.connector_readings ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'browser';
+ALTER TABLE hub.connector_readings ADD COLUMN IF NOT EXISTS details jsonb;
 `;
 
 /**
@@ -374,12 +563,31 @@ async function ensureSchema(): Promise<void> {
   return globalThis.__hubSchema;
 }
 
+const session = new AsyncLocalStorage<PoolClient>();
+
+/** Runs every query inside `fn` in one transaction: all of it is kept, or none. `keep: false` always undoes it. */
+export async function transaction<T>(fn: () => Promise<T>, keep = true): Promise<T> {
+  await ensureSchema();
+  const client = await pool().connect();
+  try {
+    await client.query("BEGIN");
+    const result = await session.run(client, fn);
+    await client.query(keep ? "COMMIT" : "ROLLBACK");
+    return result;
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 export async function q<T extends QueryResultRow = QueryResultRow>(
   text: string,
   params: unknown[] = [],
 ): Promise<T[]> {
   await ensureSchema();
-  const res = await pool().query<T>(text, params);
+  const res = await (session.getStore() ?? pool()).query<T>(text, params);
   return res.rows;
 }
 

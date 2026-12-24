@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
 import { q } from "@/lib/db";
+import { audit, open } from "@/lib/vault";
 import { RULE_JOIN } from "@/lib/rules";
 import { businessTransactions, taxRates, vatReport } from "@/lib/tax";
 
@@ -35,8 +36,8 @@ export async function GET(req: Request) {
        WHERE m.is_business AND t.cashflow_month LIKE $1 ORDER BY t.tx_date`,
       [`${year}-%`],
     ),
-    q<{ id: number; filename: string; mime: string; data: Buffer; vendor: string | null; amount: string | null; d: string | null; doc_number: string | null }>(
-      `SELECT d.id, d.filename, d.mime, d.data, d.vendor, d.amount, to_char(coalesce(d.doc_date, t.tx_date, d.uploaded_at::date), 'YYYY-MM-DD') AS d, d.doc_number
+    q<{ id: number; filename: string; mime: string; data: Buffer; encrypted: boolean; vendor: string | null; amount: string | null; d: string | null; doc_number: string | null }>(
+      `SELECT d.id, d.filename, d.mime, d.data, d.encrypted, d.vendor, d.amount, to_char(coalesce(d.doc_date, t.tx_date, d.uploaded_at::date), 'YYYY-MM-DD') AS d, d.doc_number
        FROM documents d LEFT JOIN transactions t USING (transaction_id)
        WHERE d.is_business AND to_char(coalesce(d.doc_date, t.tx_date, d.uploaded_at::date), 'YYYY') = $1
        ORDER BY 7, d.id`,
@@ -61,7 +62,9 @@ export async function GET(req: Request) {
 
   const merged = await PDFDocument.create();
   const skipped: string[] = [];
+  await audit("משתמש", "export-zip", null, `${docs.length} מסמכי עסק, ${year}`);
   for (const d of docs) {
+    d.data = open(d.data, d.encrypted);
     zip.file(`docs/${d.id}-${safe(d.d ?? "")}-${safe(d.filename)}`, d.data);
     try {
       if (d.mime === "application/pdf") {

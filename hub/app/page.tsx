@@ -61,7 +61,7 @@ export default async function Overview() {
             <Stat label="יתרת עו״ש" value={ils(nw.bank)} hint={`צפי לסוף החודש: ${ils(proj[0].balance ?? nw.bank)}`} updated={at.bank} />
             <Stat label="נטו החודש" value={ils(cur.net)} tone={cur.net >= 0 ? "pos" : "neg"} hint={`הכנסות ${ils(cur.income)} · הוצאות ${ils(cur.expense)}`} updated={at.month} />
             <Stat label="פנוי להשקעה בחודש" value={ils(plan.toInvest)} tone={plan.toInvest > 0 ? "pos" : "warn"} hint={plan.goals.length ? "אחרי כרית ביטחון ויעדים" : "אחרי הפקדות, רזרבה וכרית ביטחון"} updated={at.month} />
-            <Stat label="שווי נקי" value={ils(nw.net)} hint={homeMissing ? "כולל משכנתא, בלי שווי הדירה" : `נכסים ${ils(nw.assets)} · חובות ${ils(nw.liabilities)}`} updated={at.netWorth} />
+            <Stat label="שווי נקי" value={ils(nw.net)} hint={homeMissing ? "כולל משכנתא, בלי שווי הדירה" : `ברוטו ${ils(nw.assets)} · חובות ${ils(nw.liabilities)}${nw.homeLow < nw.homeHigh ? ` · טווח לפי הדירה ${ils(nw.netLow)} עד ${ils(nw.netHigh)}` : ""}`} updated={at.netWorth} />
           </div>
 
           <div className="mt-4 grid gap-4 lg:grid-cols-3">
@@ -93,6 +93,7 @@ export default async function Overview() {
               ["חודש טיפוסי", `${ils(cap.baseline.income)} נכנס · ${ils(cap.baseline.expense)} יוצא`, "/cashflow"],
               ["כרית ביטחון", `${cushion.toFixed(1)} מתוך ${cap.emergencyMonths} חודשי הוצאות`, "/advisor"],
               ["השקעות וחיסכון", ils(nw.investments + nw.bankSavings + nw.bankSecurities), "/investments"],
+              ...(nw.home ? [["הדירה", nw.homeLow < nw.homeHigh ? `אומדן ${ils(nw.homeLow)} עד ${ils(nw.homeHigh)}` : ils(nw.home), "/home"]] : []),
               ["הופקד להשקעות החודש", ils(cur.investOut), "/investments"],
             ].map(([label, value, href]) => (
               <div key={label}>

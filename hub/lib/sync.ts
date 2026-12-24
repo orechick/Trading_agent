@@ -1,3 +1,5 @@
+import { trackRates } from "./loans";
+import { saveWealthSnapshot } from "./wealth";
 import { q, q1, setSetting } from "./db";
 import { addMonths, currentMonth } from "./format";
 import { applyIncomeRule, applyIncomeKinds } from "./income";
@@ -216,12 +218,15 @@ export async function dailySync(): Promise<void> {
   await syncIfStale(6);
   const problems = await syncShares().catch((e) => [(e as Error).message]);
   if (problems.length) console.error("[hub] share prices:", problems.join("; "));
-  if (!flexConfigured()) return;
-  try {
-    await setSetting("ibkr_status", { ok: true, message: await syncFlex(), at: new Date().toISOString() });
-  } catch (e) {
-    await setSetting("ibkr_status", { ok: false, message: (e as Error).message, at: new Date().toISOString() });
+  if (flexConfigured()) {
+    try {
+      await setSetting("ibkr_status", { ok: true, message: await syncFlex(), at: new Date().toISOString() });
+    } catch (e) {
+      await setSetting("ibkr_status", { ok: false, message: (e as Error).message, at: new Date().toISOString() });
+    }
   }
+  await trackRates().catch((e) => console.error("[hub] loan rates:", e));
+  await saveWealthSnapshot().catch((e) => console.error("[hub] wealth snapshot:", e));
 }
 
 /** Used by the background timer: the first run backfills two years, later runs refresh recent months. */

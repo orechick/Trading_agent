@@ -55,7 +55,7 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
   const [docs, tx, projects, counts, edit] = await Promise.all([
     q<Doc>(
       `${DOC_SQL}
-       WHERE d.id = $5 OR (($1 = '' OR d.doc_type = $1)
+       WHERE d.id = $5 OR (d.source IS DISTINCT FROM 'vault' AND ($1 = '' OR d.doc_type = $1)
          AND ($2 = '' OR d.vendor ILIKE '%' || $2 || '%' OR d.filename ILIKE '%' || $2 || '%' OR d.notes ILIKE '%' || $2 || '%' OR d.doc_number ILIKE '%' || $2 || '%' OR d.ocr::text ILIKE '%' || $2 || '%' OR d.amount::text = $2 OR t.business_name ILIKE '%' || $2 || '%')
          AND ($3 = '' OR d.transaction_id = $3)
          AND CASE $4 WHEN 'unlinked' THEN d.transaction_id IS NULL AND d.doc_type IN ('receipt','invoice')
@@ -69,7 +69,7 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
     q<{ id: number; name: string }>("SELECT id, name FROM projects ORDER BY name"),
     q1<{ total: string; unlinked: string; business: string; bytes: string }>(
       `SELECT count(*) AS total, count(*) FILTER (WHERE transaction_id IS NULL AND doc_type IN ('receipt','invoice')) AS unlinked,
-          count(*) FILTER (WHERE is_business) AS business, coalesce(sum(size), 0) AS bytes FROM documents`,
+          count(*) FILTER (WHERE is_business) AS business, coalesce(sum(size), 0) AS bytes FROM documents WHERE source IS DISTINCT FROM 'vault'`,
     ),
     editId ? q1<Doc>(`${DOC_SQL} WHERE d.id = $1`, [editId]) : undefined,
   ]);
@@ -79,7 +79,7 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
     findMatches(),
     tx ? q<{ id: number; vendor: string | null; filename: string; amount: string | null; doc_date: string | null }>(
       `SELECT id, vendor, filename, amount, to_char(doc_date, 'YYYY-MM-DD') AS doc_date FROM documents
-       WHERE transaction_id IS NULL AND (amount IS NULL OR abs(amount - $1) <= greatest(2, $1 * 0.03))
+       WHERE transaction_id IS NULL AND source IS DISTINCT FROM 'vault' AND (amount IS NULL OR abs(amount - $1) <= greatest(2, $1 * 0.03))
        ORDER BY amount IS NULL, abs(coalesce(doc_date, uploaded_at::date) - $2::date) LIMIT 8`, [tx.amount, tx.tx_date]) : [],
   ]);
   const suggested = new Map(matches.map((m) => [m.docId, m]));

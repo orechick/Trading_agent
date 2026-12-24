@@ -28,7 +28,7 @@ export default async function AdvisorPage() {
   for (const g of plan.goals.filter((x) => x.funded > 0)) {
     steps.push({ title: `יעד: ${g.name}`, amount: g.funded, why: `${ils(g.remaining)} עד ${monthLabel(g.due_month)}. ${g.funded >= g.monthly - 0.5 ? "מספיק כדי להגיע בזמן." : `צריך ${ils(g.monthly)} בחודש כדי להגיע בזמן.`}`, tone: "brand" });
   }
-  for (const a of nw.accounts.filter((x) => TAX_KINDS.includes(x.kind) && x.yearly_cap)) {
+  for (const a of [...nw.accounts, ...nw.otherAccounts.filter((x) => x.counted)].filter((x) => TAX_KINDS.includes(x.kind) && x.yearly_cap)) {
     if (left <= 0) break;
     const room = Math.max(0, a.yearly_cap! - a.monthly_deposit * 12);
     if (room <= 0) continue;
