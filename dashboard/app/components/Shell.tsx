@@ -10,6 +10,7 @@ export const Icon = ({ d, size = 18, w = 1.8 }: { d: string; size?: number; w?: 
 export const ICONS = {
   home: "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z", build: "M4 6h10M18 6h2M4 12h2M10 12h10M4 18h10M18 18h2M16 4v4M8 10v4M16 16v4",
   ideas: "M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V16h8v-1.3A7 7 0 0 0 12 2z", market: "M4 19V9M10 19V5M16 19v-7M22 19H2",
+  wealth: "M3 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h12v3M16.5 13.5h.01",
   search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3", bell: "M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0", gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.8 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-1.2-2.9H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 2.9-1.2V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9h.1a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
   more: "M5 12h.01M12 12h.01M19 12h.01", help: "M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z",
 };
@@ -46,7 +47,7 @@ export function Finder({ onClose, go }: { onClose: () => void; go: (h: string) =
 }
 
 // ---------- alerts ----------
-const MARK: Record<string, [string, string]> = { drop: ["▼", "var(--red)"], behind: ["▼", "var(--red)"], stale: ["!", "var(--yellow)"], earnings: ["◷", "var(--accent-light)"], filing: ["≡", "var(--accent-light)"], decision: ["⇄", "var(--green)"] };
+const MARK: Record<string, [string, string]> = { drop: ["▼", "var(--red)"], behind: ["▼", "var(--red)"], stale: ["!", "var(--yellow)"], earnings: ["◷", "var(--accent-light)"], filing: ["≡", "var(--accent-light)"], decision: ["⇄", "var(--green)"], tax: ["₪", "var(--green)"] };
 export function AlertRow({ a }: { a: any }) {
   const [m, c] = MARK[a.kind] ?? ["•", "var(--text-muted)"], sym = /^[A-Z]/.test(a.symbol) ? a.symbol : null;
   return <div className="flex items-start gap-3 py-2.5 text-xs" style={{ borderBottom: "1px solid var(--border)" }}><span aria-hidden="true" className="w-7 h-7 rounded-full shrink-0 inline-flex items-center justify-center font-semibold" style={{ background: "var(--fill)", color: c }}>{m}</span>

@@ -82,6 +82,7 @@ export default function PortfolioDetail({ id, onBack, onOpen }: { id: number; on
             <p className="text-[12px] mt-2" style={muted}>Today’s weights replayed on the past, so it flatters: they were chosen knowing it. “Since saved” is the honest figure.{b.missing.length > 0 && ` No history for ${b.missing.join(", ")}: ${pct(b.coverage, 0)} of the portfolio is tested.`}</p>
           </div>}
         </Section>
+        {arr(t.explain?.wealth).length > 0 && <Section title="Changed because of what you own elsewhere"><div data-testid="own-elsewhere" className="space-y-1.5 text-xs">{t.explain.wealth.map((x: any) => <p key={x.symbol}><Sym s={x.symbol} /> <span className="mono">{pct(x.from)} → {pct(x.to)}</span> <span style={muted}>{x.kind === "owned" ? "you already hold a lot of it" : `moves with ${x.because}`}</span></p>)}</div></Section>}
         {arr(t.explain?.forward).length > 0 && <Section title="The strategy on days it never saw" subtitle={t.explain.selection?.learnUntil ? `Chosen on prices to ${t.explain.selection.learnUntil}` : undefined} right={<SpyBadge testid="unseen-spy" ret={t.metrics?.test?.cagr} spy={t.explain.spy?.cagr} />}><ForwardTable rows={t.explain.forward} /></Section>}
         {drift > 0.05 && <div className="card !p-3 text-xs" style={{ borderColor: "var(--yellow)" }}>A holding has drifted {pct(drift, 0)} from its target. Consider rebalancing.</div>}
         <Section title={`${t.holdings.length} holdings`} right={<span className="text-xs" style={muted}>{usd($m.value)}</span>}>

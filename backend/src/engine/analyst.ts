@@ -12,6 +12,8 @@ import { applyAdjustments, type Review } from "./committee.js";
 import { callLLM, parseJson, routeFor, type Provider } from "./llmRouter.js";
 import { capStocks, enforceMix, type RegionMix } from "./regions.js";
 import { MAX_STOCK, riskyCap } from "./strategies.js";
+import { applyWealth } from "../wealth/limits.js";
+import type { WealthRule } from "../wealth/view.js";
 
 export const REVIEW_LIMITS = { up: 0.05, down: MAX_STOCK, total: 0.3, additions: 4 };
 
@@ -21,7 +23,9 @@ export interface AnalystView {
   status: "changed" | "unchanged" | "unavailable"; provider?: Provider; model?: string; summary?: string; changes: Change[]; error?: string;
   read: { news: number; filings: number; accounts: number }; ts: string;
 }
-export interface ReviewInput { weights: Record<string, number>; m: PriceMatrix; riskLevel: number; horizonDays: number; strategyName: string; mix?: RegionMix | null; maxStock?: number; candidates?: string[] }
+export interface ReviewInput { weights: Record<string, number>; m: PriceMatrix; riskLevel: number; horizonDays: number; strategyName: string; mix?: RegionMix | null; maxStock?: number; candidates?: string[];
+  /** What the investor owns elsewhere. Applied to the result in code and never written into the prompt. */
+  own?: WealthRule | null }
 
 const pc = (x: number | null | undefined, d = 1) => (x == null ? "n/a" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(d)}%`);
 
@@ -108,7 +112,7 @@ export function applyReview(b: ReviewInput, changes: { symbol: string; delta: nu
   const T = b.m.dates.length - 1, priced = (s: string) => b.m.prices[s]?.[T] != null, maxStock = b.maxStock ?? MAX_STOCK;
   const kept = Object.fromEntries(Object.entries(weights).filter(([, w]) => w >= 0.005)), total = Object.values(kept).reduce((x, y) => x + y, 0), want = Object.values(b.weights).reduce((x, y) => x + y, 0);
   for (const s of Object.keys(kept)) kept[s] *= want / total;
-  return capStocks(enforceMix(kept, b.m.assets, b.mix, priced, maxStock), b.m.assets, priced, maxStock);
+  return applyWealth(capStocks(enforceMix(kept, b.m.assets, b.mix, priced, maxStock), b.m.assets, priced, maxStock), b.m, b.own).weights;
 }
 
 export const REVIEW_SYSTEM = "You are a careful portfolio analyst. You change little, and only for reasons you can point to.";

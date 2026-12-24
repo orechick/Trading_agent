@@ -12,6 +12,10 @@ import { DEFAULT_PROFILE, evalDays, getProfile, paperState, proposeStrategies, s
 import { buildProposal, cycleRunning, describeTarget, runCycle } from "../engine/cycle.js";
 import { BridgeError, deliverReview, reviewPacket, reviewPortfolio, reviewSource } from "../engine/reviews.js";
 import { requireBridgeToken } from "../auth.js";
+import { jsonSchema } from "../wealth/format.js";
+import { deliveryStatus, eraseWealth, receive } from "../wealth/store.js";
+import { applyWealth } from "../wealth/limits.js";
+import { saveWealthSettings, wealthRule, wealthView } from "../wealth/view.js";
 import { paperMoney, pricesUpdatedAt, trackedSymbols, race } from "../engine/valuation.js";
 import { cleanNews } from "../data/newsFilter.js";
 import { cleanMaxStock, cleanMix, mixKey } from "../engine/regions.js";
@@ -88,6 +92,27 @@ const bridged = (fn: (req: Request) => Promise<unknown>) => h(async (req, res) =
 });
 engine.get("/api/bridge/review", requireBridgeToken, bridged(() => reviewPacket()));
 engine.post("/api/bridge/review", requireBridgeToken, bridged((req) => deliverReview(req.body)));
+
+// ---------- bridge: the owner's own money, delivered by Muse ----------
+const wealthBody = express.json({ limit: "2mb" });
+/** Like h, but an error is logged by its kind only: database errors can quote the figures they failed on. */
+const priv = (fn: Handler) => async (req: Request, res: Response) => {
+  if (!dbReady()) return res.status(503).json({ status: "refused", error: "The database is not reachable. Try again later." });
+  try { await fn(req, res); }
+  catch (e: any) { console.error(`[wealth] ${req.method} ${req.path} failed: ${e?.code ?? e?.name ?? "error"}`); if (!res.headersSent) res.status(500).json({ status: "failed", error: "Something went wrong on the server. Nothing was changed." }); }
+};
+engine.get("/api/bridge/wealth", requireBridgeToken, priv(async (_req, res) => { res.json(await deliveryStatus()); }));
+engine.get("/api/bridge/wealth/schema", requireBridgeToken, (_req, res) => { res.json(jsonSchema()); });
+engine.post("/api/bridge/wealth", requireBridgeToken, (req, res, next) => wealthBody(req, res, (e?: any) => {
+  // the parser quotes the text it stumbled over, so its own message is not passed on
+  if (e) return void res.status(e.type === "entity.too.large" ? 413 : 400).json({ status: "refused", error: e.type === "entity.too.large" ? "The delivery is larger than 2 MB." : "The body is not valid JSON." });
+  next();
+}), priv(async (req, res) => { const r = await receive(req.body, ["1", "true"].includes(String(req.query.dryRun))); res.status(r.http).json(r.body); }));
+
+// ---------- total wealth ----------
+engine.get("/api/wealth", priv(async (_req, res) => { res.set("Cache-Control", "no-store").json(await wealthView(await getProfile())); }));
+engine.put("/api/wealth/settings", priv(async (req, res) => { res.json({ settings: await saveWealthSettings(req.body) }); }));
+engine.delete("/api/wealth", priv(async (_req, res) => { res.json(await eraseWealth()); }));
 
 // ---------- universe ----------
 engine.get("/api/universe", h(async (_req, res) => {
@@ -253,13 +278,13 @@ async function optimize(b: any, j: OptimizeJob) {
   j.stage = "Models are reviewing the portfolio"; j.progress = 0.95;
   const p = await buildProposal(result, profile, { committee: b.committee !== false, origin: "optimizer", name: family ? `${FAMILY_LABELS[family]} ${today()}` : undefined });
   // second and third place, from different methods so the choice is a real one
-  const pool = await loadPool(), full = await loadMatrix(), seen = new Set([p.level.best.family]), alternatives: any[] = [];
+  const pool = await loadPool(), full = await loadMatrix(), rule = await wealthRule().catch(() => null), seen = new Set([p.level.best.family]), alternatives: any[] = [];
   for (const r of p.level.runnersUp) {
     if (alternatives.length === 2) break;
     if (seen.has(r.family) && !(family || key)) continue;
     const spec = pool.find((s) => s.key === r.key); if (!spec) continue;
     seen.add(r.family);
-    alternatives.push({ strategyKey: r.key, name: r.name, riskLevel: p.level.riskLevel, metrics: r.metrics, weights: currentWeights(full, spec, pool, p.level.riskLevel, profile.mix, profile.maxStock) });
+    alternatives.push({ strategyKey: r.key, name: r.name, riskLevel: p.level.riskLevel, metrics: r.metrics, weights: applyWealth(currentWeights(full, spec, pool, p.level.riskLevel, profile.mix, profile.maxStock), full, rule).weights });
   }
   const target = await describeTarget(`WHERE id = $1`, [p.targetId]);
   await hideDraft(p.targetId);   // nothing is kept until the investor tracks it

@@ -15,6 +15,7 @@ import { follow } from "./switching.js";
 import { setArchived } from "./portfolios.js";
 import { currentViews } from "./signals.js";
 import { valuePortfolios } from "./valuation.js";
+import { wealthRule } from "../wealth/view.js";
 
 /** How long a new daily portfolio waits for Claude before Gemini steps in. */
 export const CLAUDE_WAIT_MIN = 90;
@@ -38,9 +39,10 @@ async function inputFor(id: number, weights?: Record<string, number>, candidates
   const row = await q1<any>(`SELECT * FROM portfolio_targets WHERE id = $1 AND deleted_at IS NULL`, [id]);
   if (!row) return null;
   const m = await loadMatrix({ start: addDays(today(), -500), includeInactive: true }), T = m.dates.length - 1, sel = row.explain?.selection ?? {}, w = weights ?? row.weights;
+  const rule = await wealthRule().catch(() => null), avoid = new Set(rule?.avoid);
   // securities with the best news that the portfolio does not hold may be added
-  const extra = candidates ?? (await currentViews()).filter((v) => v.view > 0.15 && !(v.symbol in w) && m.assets[v.symbol]?.active && m.prices[v.symbol]?.[T] != null).sort((a, b) => b.view - a.view).slice(0, 10).map((v) => v.symbol);
-  return { weights: w, m, riskLevel: row.risk_level, horizonDays: row.horizon_days, strategyName: row.explain?.strategy?.name ?? "own mix", mix: sel.mix ?? null, maxStock: sel.maxStock ?? undefined, candidates: extra };
+  const extra = candidates ?? (await currentViews()).filter((v) => v.view > 0.15 && !(v.symbol in w) && !avoid.has(v.symbol) && m.assets[v.symbol]?.active && m.prices[v.symbol]?.[T] != null).sort((a, b) => b.view - a.view).slice(0, 10).map((v) => v.symbol);
+  return { weights: w, m, riskLevel: row.risk_level, horizonDays: row.horizon_days, strategyName: row.explain?.strategy?.name ?? "own mix", mix: sel.mix ?? null, maxStock: sel.maxStock ?? undefined, candidates: extra, own: rule };
 }
 
 /** Ask for a review of any saved portfolio now, instead of waiting for the nightly one. */

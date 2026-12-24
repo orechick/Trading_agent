@@ -107,13 +107,13 @@ export const inputStyle: CSSProperties = { background: "var(--fill)", border: "1
 
 export const signColor = (x: unknown) => (typeof x !== "number" || !Number.isFinite(x) || x === 0 ? "var(--text-muted)" : x > 0 ? "var(--green)" : "var(--red)");
 
-/** Equity curve(s), each rebased to 100 at its first point. */
-export function EquityChart({ series, height = 260 }: { series: { name: string; color: string; points: { date: string; value: number }[] }[]; height?: number }) {
+/** Equity curve(s), each rebased to 100 at its first point, or as they are when `format` says how to write them. */
+export function EquityChart({ series, height = 260, format }: { format?: (v: number) => string; series: { name: string; color: string; points: { date: string; value: number }[] }[]; height?: number }) {
   const valid = series.filter((s) => Array.isArray(s.points) && s.points.length > 1);
   if (!valid.length) return <Empty>No equity curve available.</Empty>;
   const byDate = new Map<string, Record<string, number | string>>();
   for (const s of valid) {
-    const base = s.points[0].value || 1;
+    const base = format ? 100 : s.points[0].value || 1;
     for (const p of s.points) {
       const row = byDate.get(p.date) ?? { date: p.date };
       row[s.name] = Math.round((p.value / base) * 10000) / 100;
@@ -127,8 +127,8 @@ export function EquityChart({ series, height = 260 }: { series: { name: string; 
         <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
           <CartesianGrid stroke="var(--border)" vertical={false} />
           <XAxis dataKey="date" tick={{ fontSize: 11, fill: "var(--text-muted)" }} tickLine={false} axisLine={false} minTickGap={50} tickFormatter={(d) => new Date(`${String(d).slice(0, 10)}T00:00:00Z`).toLocaleDateString("en-GB", { month: "short", year: "2-digit", timeZone: "UTC" })} />
-          <YAxis tick={{ fontSize: 11, fill: "var(--text-muted)" }} tickLine={false} axisLine={false} width={44} domain={["auto", "auto"]} />
-          <Tooltip contentStyle={tooltipStyle} cursor={{ stroke: "var(--border-hover)" }} formatter={(v) => (typeof v === "number" ? v.toFixed(1) : String(v))} />
+          <YAxis tick={{ fontSize: 11, fill: "var(--text-muted)" }} tickLine={false} axisLine={false} width={format ? 64 : 44} domain={["auto", "auto"]} tickFormatter={format} />
+          <Tooltip contentStyle={tooltipStyle} cursor={{ stroke: "var(--border-hover)" }} formatter={(v) => (typeof v === "number" ? (format ? format(v) : v.toFixed(1)) : String(v))} />
           {valid.length > 1 && <Legend wrapperStyle={{ fontSize: 12 }} iconType="plainline" formatter={(v) => <span style={{ color: "var(--text-secondary)" }}>{v}</span>} />}
           {valid.map((s) => <Line key={s.name} type="monotone" dataKey={s.name} stroke={s.color} dot={false} strokeWidth={2} connectNulls isAnimationActive={false} />)}
         </LineChart>

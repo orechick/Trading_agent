@@ -32,7 +32,7 @@ app.set("trust proxy", 1);
 app.use(rateLimit);
 app.use(requireApiToken);
 const json = express.json();
-app.use((req, res, next) => (req.path === "/api/data/ingest" ? next() : json(req, res, next)));
+app.use((req, res, next) => (req.path === "/api/data/ingest" || req.path === "/api/bridge/wealth" ? next() : json(req, res, next)));
 
 // === Health ===
 app.get("/api/health", (_req, res) => {

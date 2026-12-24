@@ -18,6 +18,8 @@ import { openReview } from "./reviews.js";
 import { decideSwitch, follow, followed, profileKey, switchCost } from "./switching.js";
 import { watchHoldings } from "./watch.js";
 import { pricesUpdatedAt, trackedSymbols, valuePortfolios } from "./valuation.js";
+import { applyWealth } from "../wealth/limits.js";
+import { wealthRule } from "../wealth/view.js";
 import { currentWeights, loadPool, runScenarios, type RiskLevelResult, type ScenarioResult } from "./scenarios.js";
 
 /** The nightly run waits this long for prices and then works with what it has; the rest arrives through the day. */
@@ -57,16 +59,19 @@ export async function buildProposal(result: ScenarioResult, profile: Profile, op
       });
 
   const T = m.dates.length - 1, priced = (s: string) => m.prices[s]?.[T] != null, mix = result.mix ?? null, maxStock = result.maxStock;
-  const settle = (w: Record<string, number>) => capStocks(enforceMix(dropDust(w), m.assets, mix, priced, maxStock), m.assets, priced, maxStock);
+  // what the investor already owns through work or elsewhere is not bought a second time
+  const rule = await wealthRule().catch((e) => { console.warn("[wealth] rule skipped:", e instanceof Error ? e.message : e); return null; });
+  const settled = (w: Record<string, number>) => applyWealth(capStocks(enforceMix(dropDust(w), m.assets, mix, priced, maxStock), m.assets, priced, maxStock), m, rule), settle = (w: Record<string, number>) => settled(w).weights;
   committee.weights = settle(committee.weights);
   // the daily pair: the strategy exactly as tested, and the same portfolio after the news review
-  const daily = (opts.origin ?? "daily") !== "optimizer", saved = daily ? settle(base) : committee.weights;
+  const daily = (opts.origin ?? "daily") !== "optimizer", own = settled(daily ? base : tilt.weights), saved = daily ? own.weights : committee.weights;
   const cap = await capitalUsd(profile);
   const explain = {
     strategy: { key: level.best.key, name: level.best.name, family: level.best.family, origin: level.best.origin, rationale: spec?.rationale ?? null, score: level.best.score, fitness: level.best.fitness, trust: level.best.metaWeight },
     runnersUp: level.runnersUp.map((r) => ({ key: r.key, name: r.name, score: r.score, testCagr: r.metrics.test?.cagr ?? null })),
     robustness: level.robustness, investor: level.investor,
-    selection: { method: level.method, combinationsTested: result.combinationsTested, strategiesTested: result.strategiesTested, period: result.period, segments: result.segments, costBps: result.costBps, learnUntil: result.learnUntil ?? null, mix, maxStock: maxStock ?? null },
+    selection: { method: level.method, combinationsTested: result.combinationsTested, strategiesTested: result.strategiesTested, period: result.period, segments: result.segments, costBps: result.costBps, learnUntil: result.learnUntil ?? null, mix, maxStock: maxStock ?? null, ...(rule?.avoid.length ? { avoid: rule.avoid } : {}) },
+    ...(own.moved.length ? { wealth: own.moved } : {}),
     forward: level.forward ?? null, matched: level.matched?.metrics ?? null, spy: result.benchmark?.unseen ?? null, unseenRank: level.unseenRank ?? null,
     tilt: { strength, shifts: tilt.shifts, views: held.slice(0, 12).map((v) => ({ symbol: v.symbol, view: v.view, items: v.items, bySource: v.bySource, headline: v.top[0]?.title ?? null, url: v.top[0]?.url ?? null })) },
     committee: { status: committee.status, consensusScore: committee.consensusScore, applied: committee.applied, members: committee.reviews.map((r) => ({ provider: r.provider, model: r.model, verdict: r.verdict, score: r.score, error: r.error ?? null })) },
@@ -130,7 +135,7 @@ async function cycle(opts: CycleOptions) {
     const pick = result.levels.find((l) => l.riskLevel === profile.riskLevel) ?? result.levels[0], old = pick.incumbent ?? null, paper = await paperState(), px = current ? await latestUsdPrices(Object.keys(current.weights)) : {};
     const stopped = current ? Object.keys(current.weights).filter((s) => !px[s] || px[s].date < addDays(lastExpectedSession(), -14)) : [];
     const cost = (w: Record<string, number>) => switchCost(paper?.positions ?? [], paper?.cash ?? 0, dropDust(w), profile.taxRate);
-    let decision = decideSwitch({ current, settings: profileKey(profile), candidate: { key: pick.best.key, name: pick.best.name, cagr: pick.best.metrics.full.cagr }, incumbent: old && { cagr: old.level.best.metrics.full.cagr, sure: old.sure }, move: cost(pick.weights), horizonDays: profile.horizonDays, unpriced: stopped });
+    let decision = decideSwitch({ current, settings: profileKey(profile, (await wealthRule().catch(() => null))?.avoid), candidate: { key: pick.best.key, name: pick.best.name, cagr: pick.best.metrics.full.cagr }, incumbent: old && { cagr: old.level.best.metrics.full.cagr, sure: old.sure }, move: cost(pick.weights), horizonDays: profile.horizonDays, unpriced: stopped });
     if (decision.action === "update") decision = { ...decision, ...(({ turnover, costUsd, taxUsd }) => ({ turnover, costUsd, taxUsd }))(cost(old!.level.weights)) };
     const keep = decision.action === "keep";
 

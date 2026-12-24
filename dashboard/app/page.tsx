@@ -11,10 +11,11 @@ import PortfolioDetail from "./components/PortfolioDetail";
 import HomeView from "./components/HomeView";
 import { SafetyProvider } from "./components/Safety";
 import { AlertsSheet, Finder, Icon, ICONS, SettingsSheet, useAlerts } from "./components/Shell";
+import WealthView from "./components/WealthView";
 import { SymbolProvider } from "./components/SymbolSheet";
 import WeightEditor from "./components/WeightEditor";
 
-const TABS = [{ id: "home", label: "Home", icon: ICONS.home }, { id: "build", label: "Build", icon: ICONS.build }, { id: "ideas", label: "Ideas", icon: ICONS.ideas }, { id: "market", label: "Market", icon: ICONS.market }] as const;
+const TABS = [{ id: "home", label: "Home", icon: ICONS.home }, { id: "build", label: "Build", icon: ICONS.build }, { id: "ideas", label: "Ideas", icon: ICONS.ideas }, { id: "market", label: "Market", icon: ICONS.market }, { id: "wealth", label: "Wealth", icon: ICONS.wealth }] as const;
 type Tab = (typeof TABS)[number]["id"];
 
 /** The address bar holds where you are (#build, #portfolio/12), so the browser's back button works. */
@@ -69,9 +70,9 @@ export default function Dashboard() {
           </div>
         </header>
         <main className="flex-1 max-w-5xl mx-auto w-full px-4 py-5 pb-28 md:pb-10">
-          {at.id ? <PortfolioDetail key={at.id} id={at.id} onBack={() => go("home")} onOpen={open} /> : at.tab === "home" ? <HomeView refresh={refresh} onOpen={open} onNew={() => setDraft({})} onBuild={() => go("build")} onAlerts={() => setSheet("alerts")} /> : at.tab === "build" ? <OptimizeView onOpen={open} /> : at.tab === "ideas" ? <IdeasView onOpen={open} /> : <MarketView />}
+          {at.id ? <PortfolioDetail key={at.id} id={at.id} onBack={() => go("home")} onOpen={open} /> : at.tab === "home" ? <HomeView refresh={refresh} onOpen={open} onNew={() => setDraft({})} onBuild={() => go("build")} onAlerts={() => setSheet("alerts")} /> : at.tab === "build" ? <OptimizeView onOpen={open} /> : at.tab === "ideas" ? <IdeasView onOpen={open} /> : at.tab === "wealth" ? <WealthView /> : <MarketView />}
         </main>
-        <nav className="md:hidden fixed bottom-0 inset-x-0 z-50 flex justify-around pt-1.5" style={{ background: "var(--bg-nav)", borderTop: "1px solid var(--border)", backdropFilter: "saturate(180%) blur(18px)", WebkitBackdropFilter: "saturate(180%) blur(18px)", paddingBottom: "max(6px, env(safe-area-inset-bottom))" }}>{TABS.map((t) => <button key={t.id} data-testid={`m-tab-${t.id}`} aria-current={at.tab === t.id ? "page" : undefined} onClick={() => go(t.id)} className="flex flex-col items-center gap-0.5 py-1 px-4 min-w-[64px]" style={{ color: at.tab === t.id ? "var(--accent-light)" : "var(--text-muted)" }}><Icon size={21} d={t.icon} /><span className="text-[11px] font-medium">{t.label}</span></button>)}</nav>
+        <nav className="md:hidden fixed bottom-0 inset-x-0 z-50 flex justify-around pt-1.5" style={{ background: "var(--bg-nav)", borderTop: "1px solid var(--border)", backdropFilter: "saturate(180%) blur(18px)", WebkitBackdropFilter: "saturate(180%) blur(18px)", paddingBottom: "max(6px, env(safe-area-inset-bottom))" }}>{TABS.map((t) => <button key={t.id} data-testid={`m-tab-${t.id}`} aria-current={at.tab === t.id ? "page" : undefined} onClick={() => go(t.id)} className="flex flex-col items-center gap-0.5 py-1 px-2 min-w-[60px]" style={{ color: at.tab === t.id ? "var(--accent-light)" : "var(--text-muted)" }}><Icon size={21} d={t.icon} /><span className="text-[11px] font-medium">{t.label}</span></button>)}</nav>
       </div>
       {sheet === "find" && <Finder onClose={close} go={go} />}{sheet === "alerts" && <AlertsSheet onClose={close} onSeen={reload} />}{sheet === "settings" && <SettingsSheet onClose={close} onChanged={() => setRefresh((x) => x + 1)} />}
       {draft && <WeightEditor key={Object.keys(draft).join()} title="New portfolio" weights={draft} onClose={() => setDraft(null)} onSaved={(id) => { setDraft(null); open(id); }} />}

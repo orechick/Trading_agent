@@ -19,9 +19,9 @@ export interface Decision {
   sure: number | null; turnover: number; costUsd: number; taxUsd: number; days: number;
 }
 
-export const settingsKey = (p: { riskLevel: number; horizonDays: number; learnUntil?: string | null; mix?: RegionMix | null; maxStock?: number | null }) =>
-  [p.riskLevel, p.horizonDays, p.learnUntil ?? "auto", mixKey(p.mix ?? null), p.maxStock ?? MAX_STOCK].join("|");
-export const profileKey = (p: Profile) => settingsKey({ ...p, learnUntil: p.learnUntilYear ? `${p.learnUntilYear}-12-31` : null });
+export const settingsKey = (p: { riskLevel: number; horizonDays: number; learnUntil?: string | null; mix?: RegionMix | null; maxStock?: number | null; avoid?: string[] | null }) =>
+  [p.riskLevel, p.horizonDays, p.learnUntil ?? "auto", mixKey(p.mix ?? null), p.maxStock ?? MAX_STOCK, ...(p.avoid?.length ? [`without ${p.avoid.join(",")}`] : [])].join("|");
+export const profileKey = (p: Profile, avoid?: string[] | null) => settingsKey({ ...p, avoid, learnUntil: p.learnUntilYear ? `${p.learnUntilYear}-12-31` : null });
 
 /** The portfolio the autopilot follows: remembered, or on first use the last daily one with its review. */
 export async function followed(): Promise<Followed | null> {
@@ -34,7 +34,7 @@ export async function followed(): Promise<Followed | null> {
     UNION ALL SELECT t.id, t.parent_id, t.origin, t.created_at FROM portfolio_targets t JOIN up ON t.id = up.parent_id WHERE up.origin = 'reviewed') SELECT * FROM up ORDER BY id LIMIT 1`, [id]);
   const s = r.explain?.selection ?? {};
   return { id: r.id, rootId: root.id, name: r.name, strategyKey: r.strategy_key, strategyName: r.explain?.strategy?.name ?? r.strategy_key, weights: r.weights, since: new Date(root.created_at).toISOString(), pinned: r.pinned,
-    settings: settingsKey({ riskLevel: r.risk_level, horizonDays: r.horizon_days, learnUntil: s.learnUntil, mix: s.mix, maxStock: s.maxStock }), dropped: r.deleted_at != null || r.archived_at != null };
+    settings: settingsKey({ riskLevel: r.risk_level, horizonDays: r.horizon_days, learnUntil: s.learnUntil, mix: s.mix, maxStock: s.maxStock, avoid: s.avoid }), dropped: r.deleted_at != null || r.archived_at != null };
 }
 export const follow = (id: number) => setSetting("following", { id });
 
@@ -72,7 +72,7 @@ export function decideSwitch(x: SwitchInput): Decision {
   const out = (action: Decision["action"], reason: string): Decision => ({ action, reason, strategy: action === "keep" || action === "update" ? c!.strategyName : x.candidate.name, candidate: c && x.candidate.key !== c.strategyKey ? x.candidate.name : null, sure, turnover: x.move.turnover, costUsd: x.move.costUsd, taxUsd: x.move.taxUsd, days });
   if (!c) return out("start", "First portfolio");
   if (c.dropped) return out("switch", "You removed the one followed before");
-  if (c.settings !== x.settings) return out("switch", "Your settings changed");
+  if (c.settings !== x.settings) return out("switch", "Your settings, or what you own elsewhere, changed");
   if (!x.incumbent) return out("switch", "Its strategy is no longer in the list");
   if (sure != null && sure >= SWITCH_RULE.sure) {
     // past advantages shrink, so only half of this one is counted on

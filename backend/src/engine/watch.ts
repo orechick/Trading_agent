@@ -10,8 +10,9 @@ import type { Decision } from "./switching.js";
 import { trackedSymbols, valuePortfolios } from "./valuation.js";
 import { defaultName } from "./portfolios.js";
 import { plainName } from "./strategies.js";
+import { wealthAlerts } from "../wealth/view.js";
 
-export interface Alert { kind: "drop" | "filing" | "earnings" | "behind" | "stale" | "decision"; symbol: string; day: string; title: string; detail?: string | null; url?: string | null }
+export interface Alert { kind: "drop" | "filing" | "earnings" | "behind" | "stale" | "decision" | "tax"; symbol: string; day: string; title: string; detail?: string | null; url?: string | null }
 const pct = (x: number, d = 1) => `${(x * 100).toFixed(d)}%`;
 
 /** A fall of 7%, or one of at least 3% that is far outside what the security usually does in a day. */
@@ -54,6 +55,7 @@ export async function watchHoldings(night?: { decision: Decision; name: string |
       if (Object.keys(dates).length) await setSetting("earnings", { at: new Date().toISOString(), dates });
     } catch (e) { console.warn("[alerts] earnings dates failed:", e); }
   }
+  if (night) out.push(...await wealthAlerts(t).catch((e) => { console.warn("[wealth] alerts skipped:", e instanceof Error ? e.message : e); return []; }));
   const { dates } = await getSetting<{ dates: Record<string, string> }>("earnings", { dates: {} }), held = new Set(symbols);
   for (const [s, day] of Object.entries(dates)) if (held.has(s) && day >= t && day <= addDays(t, 7)) out.push({ kind: "earnings", symbol: s, day, title: `${s} reports results soon`, detail: `Expected on ${day}` });
   return { found: out.length, added: await save(out) };

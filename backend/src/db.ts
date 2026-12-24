@@ -250,6 +250,19 @@ CREATE TABLE IF NOT EXISTS settings (
   value  JSONB NOT NULL
 );
 
+-- The owner's own money as delivered over the bridge (src/wealth). One full picture per data set and day; a correction replaces it.
+CREATE TABLE IF NOT EXISTS wealth_documents (
+  id          BIGSERIAL PRIMARY KEY,
+  dataset     TEXT NOT NULL,               -- rsu | ibi | networth
+  as_of       DATE NOT NULL,
+  delivery_id TEXT NOT NULL,
+  digest      TEXT NOT NULL,
+  meta        JSONB NOT NULL,              -- source, verified, complete, warnings
+  data        JSONB NOT NULL,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (dataset, as_of)
+);
+
 -- portfolio book
 ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS name TEXT;
 ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'daily';   -- daily | optimizer | custom
@@ -371,6 +384,7 @@ export async function prune(): Promise<void> {
   await q(`DELETE FROM alerts WHERE created_at < now() - interval '60 days'`);
   await q(`DELETE FROM portfolio_targets WHERE origin = 'candidate' AND draft AND created_at < now() - interval '60 days' AND id NOT IN (SELECT target_id FROM forecasts WHERE evaluated_at IS NULL AND target_id IS NOT NULL)`);
   await q(`DELETE FROM signals WHERE published < now() - interval '180 days'`);
+  await q(`DELETE FROM wealth_documents w WHERE dataset <> 'networth' AND (SELECT count(*) FROM wealth_documents n WHERE n.dataset = w.dataset AND n.as_of > w.as_of) >= 60`);
 }
 
 export async function migrate(): Promise<boolean> {

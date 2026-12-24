@@ -339,3 +339,26 @@ On stocks none of them beats plain momentum. They compete in the pool like every
 **Also new:** whole-share buy list in two currencies (`engine/buylist.ts`), comparison chart (`race()` in `engine/valuation.ts`), gap to SPY on every portfolio, Home screen, search, light and dark themes, installable app.
 
 **API added:** `GET /api/race`, `GET /api/following`, `GET /api/portfolios/:id/buylist`, `GET /api/holdings/alerts`, `POST /api/holdings/alerts/seen`, `GET /api/push/key`, `POST /api/push/devices`, `POST /api/push/devices/remove`.
+
+## v8 — total wealth over the bridge (2026-12-24)
+
+Muse delivers three data sets with `BRIDGE_TOKEN`: company shares (`rsu`), the IBI account with tax figures (`ibi`), and net worth (`networth`). Format and rules: [BRIDGE_SCHEMA.md](BRIDGE_SCHEMA.md).
+
+| Part | Where |
+|---|---|
+| Format, checks, JSON Schema from one definition | `backend/src/wealth/format.ts` |
+| Storage (`public.wealth_documents`), corrections, status, erase | `backend/src/wealth/store.ts` |
+| Israeli tax as a pure function of a whole year | `backend/src/wealth/tax.ts` |
+| Net worth, sell plan, annual return, losses, the rule for the picks | `backend/src/wealth/view.ts` |
+| Applying the rule to weights | `backend/src/wealth/limits.ts` |
+| Screen | `dashboard/app/components/WealthView.tsx` |
+
+**Tax.** The cost of a sale is the tax of the year with it minus the tax without it. Brackets of 2025 and 2026; 25% on gains; surtax of 3% above 721,560 shekels of total income, and 2% more on investment income that passes the same amount by itself. In the section 102 capital track the 30-day average before the grant is taxed as salary and the rest as a gain once 24 months have passed; before that, all of it is salary. Gains in foreign currency count only without the exchange-rate part. National Insurance is not included. A year without settled rules uses those of 2026 and is marked. Sources and open questions are listed in the app.
+
+**Sell plan.** For a company above the limit, blocks past their 24 months go first, lowest rate first, then blocks on the day they get there. In the last 60 days of a year a sale moves to January when that saves more than 1% of its value.
+
+**Picks.** `wealthRule()` leaves out a company whose held shares plus the next 12 months of vesting pass the limit (10% of savings, pension and investments). Stocks with a correlation of 0.6 or more to it, and funds with 0.85 or more, are held to 15% together. What is taken out goes to the broad fund of the same region. The rule is part of the settings a followed portfolio is compared with, so a change of it can replace the portfolio. It is applied in code after the strategy and again after the review.
+
+**Privacy.** No figure goes to a model prompt, a log line or an error message. Validation problems name fields only. Alerts carry no amounts.
+
+**API added:** `POST /api/bridge/wealth` (`?dryRun=1`), `GET /api/bridge/wealth`, `GET /api/bridge/wealth/schema`, `GET /api/wealth`, `PUT /api/wealth/settings`, `DELETE /api/wealth`.

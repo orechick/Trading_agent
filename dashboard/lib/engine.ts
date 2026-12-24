@@ -24,6 +24,13 @@ export function usd(x: unknown, digits = 0): string {
   if (!ok(x)) return "—";
   return x.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
+export function ils(x: unknown): string {
+  if (!ok(x)) return "—";
+  const v = Math.round(x) || 0;
+  return `${v < 0 ? "-" : ""}₪${Math.abs(v).toLocaleString("en-US")}`;
+}
+/** "20 Aug 2027" */
+export const plainDay = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 export function num(x: unknown, digits = 2): string {
   if (!ok(x)) return "—";
   return x.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
