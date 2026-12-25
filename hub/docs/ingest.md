@@ -22,6 +22,18 @@ The agent signs in to the financial sites itself. The Hub receives dated numbers
 - `externalRef` is the agent's own stable reference, for example the last 4 digits of the account number. Never send a full ID number.
 - If an item fails with "accounts fit", send `accountId` from `GET /api/ingest`, or `"new": true` for an account the Hub does not have.
 
+## What comes from where
+
+| Data | Site | Section |
+|---|---|---|
+| ISRG shares, grants, vests, sales, tax | E*TRADE | `rsu`, `"broker": "E*TRADE"` |
+| AMAT shares, grants, vests, sales, tax | UBS | `rsu`, `"broker": "UBS"` |
+| Cash or other holdings at E*TRADE or UBS | the same site | `brokerage`, without the employer stock |
+| Investment account and its tax figures | IBI | `brokerage` |
+| Pension, gemel and study funds | Mor, Meitav, Analyst, Migdal, Harel | `funds`, `providerTotals`, `loans` |
+
+Each employer stock has one broker. A pull that names another one is refused, so a wrong site cannot replace the right count. If the stock really moved, add `"setBroker": true`. A stock stays marked as unverified until the first pull from its own broker is stored.
+
 ## Body of `POST /api/ingest`
 
 Every section is optional. Send only what was pulled.
@@ -63,7 +75,8 @@ Every section is optional. Send only what was pulled.
     "sales": [{
       "saleRef": "S-1", "saleDate": "2026-11-10", "shares": 10, "priceUsd": 520, "grantRef": "G-1", "vestDate": "2026-02-01",
       "proceedsUsd": 5200, "feesUsd": 12, "taxWithheldIls": 4000, "realisedGainUsd": 1398
-    }]
+    }],
+    "tax": [{ "year": 2026, "currency": "USD", "realisedGain": 1398, "realisedLoss": 0, "taxWithheld": 0, "dividends": 0, "dividendTax": 0 }]
   }],
 
   "brokerage": [{
@@ -94,7 +107,7 @@ Every section is optional. Send only what was pulled.
 | `funds` | `provider`, `externalRef`, `kind`, `balance` | `kind`: `pension`, `gemel`, `hishtalmut`, `gemel_invest`, `savings_policy`, `other`. `owner`: `self`, `spouse`, `child:<name>` (a child's fund is tracked but not added to net worth) |
 | `providerTotals` | `provider`, `total` | `fundsComplete: true` only when `funds` lists every fund of that provider. Funds left out are then set to 0, provided the list adds up to the total within 1% |
 | `loans` | `externalRef`, `name`, `kind` | `kind`: `pension_loan`, `car`, `bank`, `other`. `closed: true` ends a loan. The mortgage comes from RiseUp |
-| `rsu` | `symbol`, `vestedSharesHeld`; per grant `grantRef`; per vest `vestDate`, `shares`; per sale `saleRef`, `saleDate`, `shares` | `vestedSharesHeld` excludes unvested and sold shares |
+| `rsu` | `symbol`, `broker`, `vestedSharesHeld`; per grant `grantRef`; per vest `vestDate`, `shares`; per sale `saleRef`, `saleDate`, `shares` | `vestedSharesHeld` excludes unvested and sold shares. `tax` has the same fields as under `brokerage` |
 | `brokerage` | `provider`; per position `symbol`, `value`; per tax row `year` | `currency`: `ILS`, `USD` |
 | `deadlines` | `key`, `title`, `dueDate` | |
 | `home.comparables` | `label`, `kind`, and `perSqm` or `price` with `sizeSqm`. An asking price may come without a size | `kind`: `deal`, `area` (the same street), `city` (wider average), `asking`. Only `deal` and `area` set the range. `checked: true` only if the page itself was read |

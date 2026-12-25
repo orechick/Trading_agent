@@ -241,17 +241,45 @@ async function loan(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
   return { status: "saved" };
 }
 
+/** Yearly tax figures as the broker reports them; the same shape for an investment account and for employer stock. */
+async function saveTax(ctx: Ctx, r: Reader, accountId: number, asOf: string): Promise<void> {
+  for (const t of r.list("tax")) {
+    const x = new Reader(t);
+    const year = x.need("year", x.num("year", { min: 2015, max: 2100 }));
+    await q(
+      `INSERT INTO tax_reports (account_id, year, currency, realised_gain, realised_loss, tax_withheld, dividends, dividend_tax, interest, loss_carried, form_867, as_of, pulled_on, source)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+       ON CONFLICT (account_id, year) DO UPDATE SET currency = EXCLUDED.currency, realised_gain = EXCLUDED.realised_gain, realised_loss = EXCLUDED.realised_loss, tax_withheld = EXCLUDED.tax_withheld,
+         dividends = EXCLUDED.dividends, dividend_tax = EXCLUDED.dividend_tax, interest = EXCLUDED.interest, loss_carried = EXCLUDED.loss_carried, form_867 = EXCLUDED.form_867,
+         as_of = EXCLUDED.as_of, pulled_on = EXCLUDED.pulled_on, source = EXCLUDED.source`,
+      [accountId, year, x.text("currency", 3, false) ?? "ILS", x.num("realisedGain", { min: 0 }), x.num("realisedLoss", { min: 0 }), x.num("taxWithheld", { min: 0 }), x.num("dividends", { min: 0 }), x.num("dividendTax", { min: 0 }),
+        x.num("interest", { min: 0 }), x.num("lossCarriedForward", { min: 0 }), x.bool("form867Received", true), asOf, ctx.pulledOn, ctx.source],
+    );
+    r.missing.push(...x.missing.map((m) => `tax ${year}: ${m}`));
+  }
+  if (!r.list("tax").length) r.missing.push("tax");
+}
+
 // ---------- employer stock ----------
 async function rsu(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
   const symbol = r.need("symbol", r.text("symbol", 10)).toUpperCase();
   if (!isSymbol(symbol)) throw new Bad("symbol is not valid");
-  const broker = r.text("broker", 40);
+  // A stock has one broker. A pull from another one is refused, since it would replace the right share count.
+  const broker = providerName(r.need("broker", r.text("broker", 40)));
+  const known = await q1<{ id: number; provider: string }>("SELECT id, provider FROM investment_accounts WHERE active AND kind = 'rsu' AND symbol = $1 ORDER BY id LIMIT 1", [symbol]);
+  if (r.bool("setBroker")) {
+    if (!known) throw new Bad(`${symbol} is not in the Hub yet`);
+    await q("UPDATE investment_accounts SET provider = $2 WHERE id = $1", [known.id, broker]);
+    if (r.o.vestedSharesHeld === undefined) return { status: "saved", accountId: known.id };
+  } else if (known?.provider && providerName(known.provider) !== broker) {
+    throw new Bad(`${symbol} is held at ${known.provider}, not ${broker}; if it moved, send "setBroker": true`);
+  }
   const held = r.need("vestedSharesHeld", r.num("vestedSharesHeld", { min: 0, max: 1e7 }));
   const unvested = r.num("unvestedShares", { min: 0, max: 1e7 });
   const warnings: string[] = [];
   const a = (await findAccount(r, `agent:rsu:${symbol}`, { provider: "", kinds: ["rsu"], owner: null, symbol })) ??
     (await q1<Row>("INSERT INTO investment_accounts (name, provider, kind, owner, currency, liquid, symbol, agent_ref) VALUES ($1,$2,'rsu','אור','USD',false,$3,$4) RETURNING id, currency, shares, shares_estimated, NULL AS last",
-      [`RSU ${symbol}`, broker ?? "", symbol, `agent:rsu:${symbol}`]))!;
+      [`RSU ${symbol}`, broker, symbol, `agent:rsu:${symbol}`]))!;
 
   const grants = r.list("grants");
   if (!grants.length) r.missing.push("grants");
@@ -300,6 +328,8 @@ async function rsu(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
     r.missing.push(...x.missing.map((m) => `sale ${ref}: ${m}`));
   }
 
+  await saveTax(ctx, r, a.id, ctx.asOf);
+
   // The first broker count replaces the user's estimate; later ones are checked against the previous count.
   if (!a.shares_estimated && odd(Number(a.shares ?? 0), held)) {
     await q("UPDATE connector_readings SET status = 'rejected' WHERE account_id = $1 AND status = 'held'", [a.id]);
@@ -309,7 +339,7 @@ async function rsu(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
   const reported = r.num("priceUsd", { min: 0, max: 1e5, want: false });
   const quote = reported ? { price: reported, asOf: ctx.asOf } : await sharePrice(symbol);
   if (!quote) throw new Bad(`no price for ${symbol}; send priceUsd`);
-  await q("UPDATE investment_accounts SET symbol = $2, shares = $3, shares_estimated = false, verified_on = $4, provider = coalesce($5, provider) WHERE id = $1", [a.id, symbol, held, ctx.pulledOn, broker]);
+  await q("UPDATE investment_accounts SET symbol = $2, shares = $3, shares_estimated = false, verified_on = $4, provider = $5 WHERE id = $1", [a.id, symbol, held, ctx.pulledOn, broker]);
   const error = await writeSnapshot(a.id, held * quote.price, "USD", quote.asOf > today() ? today() : quote.asOf, "market", { pulledOn: ctx.pulledOn });
   if (error) throw new Bad(error);
   return { status: "saved", accountId: a.id, warnings };
@@ -320,16 +350,19 @@ async function brokerage(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
   const provider = providerName(r.need("provider", r.text("provider")));
   const currency = r.text("currency", 3, false) ?? "ILS";
   if (currency !== "ILS" && currency !== "USD") throw new Bad("currency must be ILS or USD");
-  const own = r.text("externalRef", 40, false) ?? "main";
+  const account = r.text("externalRef", 40, false) ?? "main";
   const total = r.num("totalValue", { min: 0 });
   const asOf = r.day("asOf", { want: false, future: false }) ?? ctx.asOf;
-  const a = (await findAccount(r, `agent:${provider}:${own}`, { provider, kinds: ["brokerage"], owner: null })) ??
-    (await q1<Row>("INSERT INTO investment_accounts (name, provider, kind, currency, liquid, agent_ref) VALUES ($1,$1,'brokerage',$2,true,$3) RETURNING id, currency, shares, shares_estimated, NULL AS last", [provider, currency, `agent:${provider}:${own}`]))!;
+  const a = (await findAccount(r, `agent:${provider}:${account}`, { provider, kinds: ["brokerage"], owner: null })) ??
+    (await q1<Row>("INSERT INTO investment_accounts (name, provider, kind, currency, liquid, agent_ref) VALUES ($1,$1,'brokerage',$2,true,$3) RETURNING id, currency, shares, shares_estimated, NULL AS last", [provider, currency, `agent:${provider}:${account}`]))!;
   if (a.currency !== currency) throw new Bad("currency differs from the saved account");
   const warnings: string[] = [];
   const positions = r.list("positions");
   if (!positions.length) r.missing.push("positions");
   if (positions.length) {
+    const own = new Set((await q<{ symbol: string }>("SELECT symbol FROM investment_accounts WHERE active AND kind = 'rsu' AND symbol IS NOT NULL")).map((x) => x.symbol));
+    const twice = positions.find((p) => own.has(String(p.symbol).toUpperCase()));
+    if (twice) throw new Bad(`${twice.symbol} is employer stock and is counted under rsu; leave it out of positions and totalValue`);
     await q("DELETE FROM positions WHERE account_id = $1", [a.id]);
     let sum = 0;
     const gaps = new Set<string>();
@@ -350,21 +383,7 @@ async function brokerage(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
     r.missing.push(...gaps);
     if (total !== null && Number.isFinite(sum) && Math.abs(sum - total) > Math.max(1, total * 0.01)) warnings.push(`positions add up to ${Math.round(sum)}, totalValue is ${Math.round(total)}`);
   }
-  for (const t of r.list("tax")) {
-    const x = new Reader(t);
-    const year = x.need("year", x.num("year", { min: 2015, max: 2100 }));
-    await q(
-      `INSERT INTO tax_reports (account_id, year, currency, realised_gain, realised_loss, tax_withheld, dividends, dividend_tax, interest, loss_carried, form_867, as_of, pulled_on, source)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-       ON CONFLICT (account_id, year) DO UPDATE SET currency = EXCLUDED.currency, realised_gain = EXCLUDED.realised_gain, realised_loss = EXCLUDED.realised_loss, tax_withheld = EXCLUDED.tax_withheld,
-         dividends = EXCLUDED.dividends, dividend_tax = EXCLUDED.dividend_tax, interest = EXCLUDED.interest, loss_carried = EXCLUDED.loss_carried, form_867 = EXCLUDED.form_867,
-         as_of = EXCLUDED.as_of, pulled_on = EXCLUDED.pulled_on, source = EXCLUDED.source`,
-      [a.id, year, x.text("currency", 3, false) ?? "ILS", x.num("realisedGain", { min: 0 }), x.num("realisedLoss", { min: 0 }), x.num("taxWithheld", { min: 0 }), x.num("dividends", { min: 0 }), x.num("dividendTax", { min: 0 }),
-        x.num("interest", { min: 0 }), x.num("lossCarriedForward", { min: 0 }), x.bool("form867Received", true), asOf, ctx.pulledOn, ctx.source],
-    );
-    r.missing.push(...x.missing.map((m) => `tax ${year}: ${m}`));
-  }
-  if (!r.list("tax").length) r.missing.push("tax");
+  await saveTax(ctx, r, a.id, asOf);
   const status = total === null ? "saved" : await saveValue(ctx, a, total, asOf, null);
   return { status, accountId: a.id, warnings };
 }

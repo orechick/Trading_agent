@@ -29,7 +29,7 @@ export default async function SharesPage() {
         {list.map((h) => (
           <section key={h.account.id} className="card min-w-0" aria-label={h.account.name}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 dir="rtl" className="text-base font-semibold">{h.account.name}</h2>
+              <h2 dir="rtl" className="text-base font-semibold">{h.account.name}{h.account.provider ? <span className="text-sm font-normal text-muted"> · <bdi>{h.account.provider}</bdi></span> : null}</h2>
               {h.verified ? <Chip tone="pos">מאומת {dateLabel(h.account.verified_on)}</Chip> : <Chip tone="warn">לא מאומת</Chip>}
             </div>
             <dl className="mt-3 grid grid-cols-3 gap-2 text-sm">
@@ -37,7 +37,7 @@ export default async function SharesPage() {
               <div><dt className="text-xs text-muted">שווי</dt><dd className="font-semibold">{ils(h.account.value_ils)}</dd></div>
               <div><dt className="text-xs text-muted">מחיר מניה</dt><dd className="font-semibold"><bdi>{usd(h.price)}</bdi></dd><dd className="text-xs text-muted">{dateLabel(h.account.as_of)}</dd></div>
             </dl>
-            {h.verified ? null : <p className="mt-3 text-sm text-warn">המספר חושב מסכום מעוגל, ואולי כולל מניות שעוד לא הבשילו. הוא יוחלף כשיגיעו הנתונים מהברוקר.</p>}
+            {h.verified ? null : <p className="mt-3 text-sm text-warn">המספר חושב מסכום מעוגל, ואולי כולל מניות שעוד לא הבשילו. הוא יוחלף כשיגיעו הנתונים מ-<bdi>{h.account.provider || "הברוקר"}</bdi>.</p>}
             {h.missing.length ? <p className="mt-2 text-xs text-muted">חסר לתכנון מס: {h.missing.join(", ")}.</p> : null}
             {h.sales.length ? (
               <details className="mt-3"><summary className="cursor-pointer text-sm font-medium text-brand">מכירות ({h.sales.length})</summary>

@@ -70,7 +70,7 @@ export async function dataSources(): Promise<Source[]> {
     add(`rsu:${a.id}`, name, "מספר מניות × מחיר חי · כל יום", a.as_of, 5, 14, "מחיר המניה לא התקבל מפרויקט המסחר");
     const last = out[out.length - 1];
     if (last.level !== "ok") continue;
-    if (!a.verified_on) last.action = "מספר המניות לא מאומת. מחכה למשיכה של Muse מהברוקר";
+    if (!a.verified_on) last.action = `מספר המניות לא מאומת. מחכה למשיכה של Muse מ-${a.provider || "הברוקר"}`;
     else if (ageDays(a.verified_on) > STALE_DAYS) { last.level = "late"; last.action = `מספר המניות אומת לפני ${ageDays(a.verified_on)} ימים. לבקש מ-Muse משיכה חדשה`; }
   }
   if (nw.mortgage > 0) {

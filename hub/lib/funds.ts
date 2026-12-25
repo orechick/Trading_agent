@@ -48,7 +48,7 @@ export function fundFacts(a: Pick<InvestmentAccount, "details" | "notes">): Fund
 const PROVIDERS: [RegExp, string][] = [
   [/meitav|מיטב/i, "מיטב"], [/analyst|אנליסט/i, "אנליסט"], [/migdal|מגדל/i, "מגדל"], [/harel|הראל/i, "הראל"], [/phoenix|הפניקס/i, "הפניקס"],
   [/altshuler|אלטשולר/i, "אלטשולר שחם"], [/clal|כלל/i, "כלל"], [/menora|מנורה/i, "מנורה"], [/^(mor|more|מור)\b|^מור/i, "מור"],
-  [/\bibi\b/i, "IBI"], [/ibkr|interactive brokers/i, "IBKR"], [/e\s*\*?\s*trade/i, "E*TRADE"], [/\bubs\b/i, "UBS"],
+  [/\bibi\b/i, "IBI"], [/ibkr|interactive brokers/i, "IBKR"], [/\be[\s*-]*trade/i, "E*TRADE"], [/\bubs\b/i, "UBS"],
 ];
 /** One spelling per company, so that "Meitav" and "מיטב" meet. */
 export const providerName = (s: string) => PROVIDERS.find(([re]) => re.test(s.trim()))?.[1] ?? s.trim();
