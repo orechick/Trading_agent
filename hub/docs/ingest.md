@@ -64,7 +64,7 @@ Every section is optional. Send only what was pulled.
   }],
 
   "rsu": [{
-    "symbol": "ISRG", "broker": "E*TRADE", "vestedSharesHeld": 100, "unvestedShares": 50, "priceUsd": 430.1,
+    "symbol": "ISRG", "broker": "E*TRADE", "vestedSharesHeld": 100, "unvestedShares": 50, "priceUsd": 430.1, "note": "2 older grants are closed",
     "grants": [{
       "grantRef": "G-1", "grantDate": "2024-02-01", "sharesGranted": 100, "fmvAtGrantUsd": 380.2, "planType": "RSU", "taxTrack": "102 capital",
       "vests": [
@@ -107,7 +107,7 @@ Every section is optional. Send only what was pulled.
 | `funds` | `provider`, `externalRef`, `kind`, `balance` | `kind`: `pension`, `gemel`, `hishtalmut`, `gemel_invest`, `savings_policy`, `other`. `owner`: `self`, `spouse`, `child:<name>` (a child's fund is tracked but not added to net worth) |
 | `providerTotals` | `provider`, `total` | `fundsComplete: true` only when `funds` lists every fund of that provider. Funds left out are then set to 0, provided the list adds up to the total within 1% |
 | `loans` | `externalRef`, `name`, `kind` | `kind`: `pension_loan`, `car`, `bank`, `other`. `closed: true` ends a loan. The mortgage comes from RiseUp |
-| `rsu` | `symbol`, `broker`, `vestedSharesHeld`; per grant `grantRef`; per vest `vestDate`, `shares`; per sale `saleRef`, `saleDate`, `shares` | `vestedSharesHeld` excludes unvested and sold shares. `tax` has the same fields as under `brokerage` |
+| `rsu` | `symbol`, `broker`, `vestedSharesHeld`; per grant `grantRef`; per vest `vestDate`, `shares`; per sale `saleRef`, `saleDate`, `shares` | `vestedSharesHeld` excludes unvested and sold shares. `unvestedShares: 0` means nothing is left to vest; leave it out when the site does not say. `note` is shown next to the stock. `tax` has the same fields as under `brokerage` |
 | `brokerage` | `provider`; per position `symbol`, `value`; per tax row `year` | `currency`: `ILS`, `USD` |
 | `deadlines` | `key`, `title`, `dueDate` | |
 | `home.comparables` | `label`, `kind`, and `perSqm` or `price` with `sizeSqm`. An asking price may come without a size | `kind`: `deal`, `area` (the same street), `city` (wider average), `asking`. Only `deal` and `area` set the range. `checked: true` only if the page itself was read |

@@ -33,7 +33,7 @@ export function AlertList({ alerts }: { alerts: Alert[] }) {
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <AlertButton action={a.action} />
-            <form action={snoozeAlert}><input type="hidden" name="key" value={a.key} /><Submit className="px-1.5 text-xs text-muted hover:text-ink" pendingText="…">דחה חודש</Submit></form>
+            {a.firm ? null : <form action={snoozeAlert}><input type="hidden" name="key" value={a.key} /><Submit className="px-1.5 text-xs text-muted hover:text-ink" pendingText="…">דחה חודש</Submit></form>}
           </div>
         </li>
       ))}

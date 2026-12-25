@@ -336,10 +336,13 @@ async function rsu(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
     await q("INSERT INTO connector_readings (account_id, field, value, previous, as_of, site, status, source) VALUES ($1,'shares',$2,$3,$4,$5,'held',$6)", [a.id, held, a.shares, ctx.asOf, ctx.site, ctx.source]);
     return { status: "held", accountId: a.id, warnings };
   }
+  // A value already saved for a later day was computed with the old count, so it is recomputed too.
+  const later = await q1<{ day: string }>("SELECT to_char(max(as_of), 'YYYY-MM-DD') AS day FROM investment_snapshots WHERE account_id = $1 AND as_of > $2 HAVING max(as_of) IS NOT NULL", [a.id, ctx.asOf]);
   const reported = r.num("priceUsd", { min: 0, max: 1e5, want: false });
-  const quote = reported ? { price: reported, asOf: ctx.asOf } : await sharePrice(symbol);
+  const quote = reported && !later ? { price: reported, asOf: ctx.asOf } : (await sharePrice(symbol)) ?? (reported ? { price: reported, asOf: ctx.asOf } : null);
   if (!quote) throw new Bad(`no price for ${symbol}; send priceUsd`);
-  await q("UPDATE investment_accounts SET symbol = $2, shares = $3, shares_estimated = false, verified_on = $4, provider = $5 WHERE id = $1", [a.id, symbol, held, ctx.pulledOn, broker]);
+  await q("UPDATE investment_accounts SET symbol = $2, shares = $3, shares_estimated = false, verified_on = $4, provider = $5, unvested_shares = $6, broker_note = coalesce($7, broker_note) WHERE id = $1", [a.id, symbol, held, ctx.pulledOn, broker, unvested, r.text("note", 400, false)]);
+  if (later) await q("DELETE FROM investment_snapshots WHERE account_id = $1 AND as_of > $2 AND source = 'market'", [a.id, ctx.asOf]);
   const error = await writeSnapshot(a.id, held * quote.price, "USD", quote.asOf > today() ? today() : quote.asOf, "market", { pulledOn: ctx.pulledOn });
   if (error) throw new Bad(error);
   return { status: "saved", accountId: a.id, warnings };

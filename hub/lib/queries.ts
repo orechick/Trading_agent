@@ -288,6 +288,8 @@ export interface InvestmentAccount {
   shares: number | null;
   shares_estimated: boolean;
   verified_on: string | null;
+  unvested_shares: number | null;
+  broker_note: string | null;
   external_ref: string | null;
   /** When the value was fetched; as_of is the day it is correct for. */
   pulled_on: string | null;

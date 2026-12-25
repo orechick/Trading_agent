@@ -12,15 +12,18 @@ export default async function SharesPage() {
   const list = await holdings();
   const exp = await exposure(list);
   const now = today();
+  const unsure = list.filter((h) => !h.verified).map((h) => h.account.symbol).join(", ");
+  const settled = list.filter((h) => h.settled).map((h) => h.account.symbol).join(", ");
+  const unknown = list.filter((h) => !h.settled && !(h.verified && h.vests.length)).map((h) => h.account.symbol).join(", ");
   const next = list.flatMap((h) => h.coming.filter((v) => v.vest_on >= now).map((v) => ({ ...v, h }))).sort((a, b) => a.vest_on.localeCompare(b.vest_on));
   return (
     <>
       <PageHeader title="מניות מהעבודה" subtitle="כל הסכומים לפני מס. במכירה ינוכה מס, והסכום שיגיע לבנק יהיה נמוך יותר" />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="שווי המניות" value={ils(exp.stock)} hint={list.every((h) => h.verified) ? "מניות שהבשילו" : "לא מאומת, לפי אומדן"} tone={list.every((h) => h.verified) ? undefined : "warn"} />
+        <Stat label="שווי המניות" value={ils(exp.stock)} hint={unsure ? `${unsure} לפי אומדן, לא מאומת` : "מניות שהבשילו"} tone={unsure ? "warn" : undefined} />
         <Stat label="חלק מההשקעות והחיסכון" value={pct(exp.ofInvested)} hint="תלוי בשתי החברות שגם משלמות משכורת" tone={exp.ofInvested > 25 ? "warn" : undefined} />
         <Stat label="חשיפה לדולר" value={pct(exp.usdOfInvested)} hint={`${ils(exp.usd)} בנכסים דולריים ישירים`} />
-        <Stat label="עוד לא הבשילו" value={list.some((h) => h.verified) ? ils(exp.unvested) : "—"} hint="לא נספר בשווי הנקי" />
+        <Stat label="עוד לא הבשילו" value={unknown ? "—" : ils(exp.unvested)} hint={unknown ? `לוח ההבשלה של ${unknown} לא התקבל` : "לא נספר בשווי הנקי"} />
       </div>
       <p className="mt-2 text-xs text-muted">ירידה של 20% במניות האלה תוריד את השווי הנקי בכ-{ils(exp.stock * 0.2)}, ושינוי של 5% בשער הדולר ישנה אותו בכ-{ils(exp.usd * 0.05)}. קופות הגמל והפנסיה מחזיקות גם הן נכסים דולריים, והם לא נספרים כאן.</p>
 
@@ -38,15 +41,17 @@ export default async function SharesPage() {
               <div><dt className="text-xs text-muted">מחיר מניה</dt><dd className="font-semibold"><bdi>{usd(h.price)}</bdi></dd><dd className="text-xs text-muted">{dateLabel(h.account.as_of)}</dd></div>
             </dl>
             {h.verified ? null : <p className="mt-3 text-sm text-warn">המספר חושב מסכום מעוגל, ואולי כולל מניות שעוד לא הבשילו. הוא יוחלף כשיגיעו הנתונים מ-<bdi>{h.account.provider || "הברוקר"}</bdi>.</p>}
+            {h.settled ? <p className="mt-3 text-sm">כל המניות הבשילו, ואין הבשלות נוספות.</p> : null}
+            {h.account.broker_note ? <p className="mt-2 text-xs text-muted">{h.account.broker_note}</p> : null}
             {h.missing.length ? <p className="mt-2 text-xs text-muted">חסר לתכנון מס: {h.missing.join(", ")}.</p> : null}
             {h.sales.length ? (
               <details className="mt-3"><summary className="cursor-pointer text-sm font-medium text-brand">מכירות ({h.sales.length})</summary>
-                <div className="overflow-x-auto"><table className="tbl mt-2"><thead><tr><th>תאריך</th><th>מניות</th><th>מחיר</th><th>רווח</th><th>מס שנוכה</th></tr></thead><tbody>
-                  {h.sales.map((s) => <tr key={s.sale_ref}><td>{dateLabel(s.sold_on)}</td><td>{count(s.shares)}</td><td><bdi>{usd(s.price)}</bdi></td><td><bdi>{usd(s.gain_usd)}</bdi></td><td>{s.tax_withheld_ils === null ? "חסר" : ils(s.tax_withheld_ils)}</td></tr>)}
+                <div className="overflow-x-auto"><table className="tbl mt-2"><thead><tr><th>תאריך</th><th>מניות</th><th>מחיר</th><th>תמורה מחושבת</th><th>רווח</th><th>מס שנוכה</th></tr></thead><tbody>
+                  {h.sales.map((s) => <tr key={s.sale_ref}><td>{dateLabel(s.sold_on)}</td><td>{count(s.shares)}</td><td><bdi>{usd(s.price)}</bdi></td><td><bdi>{usd(s.proceeds_usd ?? (s.price === null ? null : s.price * s.shares))}</bdi></td><td><bdi>{usd(s.gain_usd)}</bdi></td><td>{s.tax_withheld_ils === null ? "חסר" : ils(s.tax_withheld_ils)}</td></tr>)}
                 </tbody></table></div>
               </details>
             ) : null}
-            {h.vests.length ? null : (
+            {h.vests.length || h.settled ? null : (
               <details className="mt-3">
                 <summary className="cursor-pointer text-sm font-medium text-brand">הזנה ידנית</summary>
                 <ActionForm action={setShares} className="mt-2">
@@ -85,7 +90,7 @@ export default async function SharesPage() {
               </tr>
             ))}
           </tbody></table>
-        ) : <p className="text-sm text-muted">לוח ההבשלה עוד לא התקבל.</p>}
+        ) : <p className="text-sm text-muted">{[unknown && `לוח ההבשלה של ${unknown} עוד לא התקבל.`, settled && `ל-${settled} אין הבשלות נוספות.`].filter(Boolean).join(" ")}</p>}
       </div>
 
       {list.some((h) => h.vests.length) ? (

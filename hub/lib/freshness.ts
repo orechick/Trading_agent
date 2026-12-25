@@ -60,6 +60,10 @@ export async function dataSources(): Promise<Source[]> {
   }
   const ibi = group(["brokerage"], /ibi/i);
   if (ibi.length) add("ibi", "תיק IBI", "דוח חודשי במייל או משיכה של Muse", oldestOf(ibi), STALE_DAYS, 65, "לא הגיע דוח חדש מ-IBI. לבדוק את המייל, כולל ספאם");
+  // Cash next to employer stock, and any other broker that Muse reads.
+  for (const a of group(["brokerage"]).filter((x) => !/ibi|ibkr|interactive/i.test(`${x.provider} ${x.name}`))) {
+    add(`brokerage:${a.id}`, a.name, "משיכה של Muse · חודשי", knownOn(a), STALE_DAYS, 65, "לבקש מ-Muse משיכה חדשה");
+  }
   const ibkr = group(["brokerage"], /ibkr|interactive/i);
   if (ibkr.length || !flexConfigured()) {
     add("ibkr", "Interactive Brokers", "דוח Flex · אוטומטי, כל יום", ibkr.length ? oldest(ibkr.map((a) => a.as_of)) : null, 5, 14,

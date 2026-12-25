@@ -3,7 +3,7 @@ import { Empty, PageHeader } from "@/components/ui";
 import { loadAlerts } from "@/lib/alerts";
 import { currentMonth } from "@/lib/format";
 
-const GROUPS = ["נתונים", "תוקף", "כסף", "מסמכים"] as const;
+const GROUPS = ["תוקף", "נתונים", "כסף", "מסמכים"] as const;
 
 export default async function AlertsPage() {
   const alerts = await loadAlerts(currentMonth());

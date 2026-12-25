@@ -69,10 +69,12 @@ export async function household() {
     employerStock: list.map((h) => ({
       symbol: h.account.symbol, broker: h.account.provider || null, verified: h.verified, verifiedOn: h.account.verified_on, shares: h.account.shares, priceUsd: r1(h.price * 100) / 100, valueIls: r(h.account.value_ils), priceDate: h.account.as_of,
       // Before the broker's data arrives the share count is the user's estimate, and may include unvested shares.
+      // 0 when the broker says nothing is left to vest, null when it is not known.
+      unvestedShares: h.settled ? 0 : h.verified && h.vests.length ? h.coming.reduce((s, v) => s + v.shares, 0) : null, note: h.account.broker_note,
       vestCalendar: h.coming.map(({ vest_on, shares }) => ({ date: vest_on, shares })),
       lots: h.vests.map((x) => ({ grantRef: x.grant_ref, grantDate: x.granted_on, fmvAtGrantUsd: x.grant_fmv, taxTrack: x.tax_track, vestDate: x.vest_on, shares: x.shares, vested: x.vested, fmvAtVestUsd: x.vest_fmv, sharesWithheld: x.shares_withheld, taxWithheldUsd: x.tax_withheld_usd, capitalTrackFrom: x.capital_from })),
       sales: h.sales.map((s) => ({ date: s.sold_on, shares: s.shares, priceUsd: s.price, grantRef: s.grant_ref, proceedsUsd: s.proceeds_usd, feesUsd: s.fees_usd, taxWithheldIls: s.tax_withheld_ils, realisedGainUsd: s.gain_usd })),
-      missing: h.missing.length > 0,
+      missing: h.missing.length > 0, missingFields: h.missing,
     })),
     concentration: { employerStockPctOfInvested: r1(exp.ofInvested), employerStockPctOfNetWorth: r1(exp.ofNet), directUsdPctOfInvested: r1(exp.usdOfInvested) },
     brokerage: nw.accounts.filter((a) => a.kind === "brokerage").map((a) => ({ name: a.name, provider: a.provider, valueIls: r(a.value_ils), asOf: a.as_of, positions: pos.filter((p) => p.account_id === a.id).map((p) => ({ symbol: p.symbol, quantity: p.quantity, value: p.value, currency: p.currency, costBasis: p.cost, unrealisedGain: p.gain })) })),

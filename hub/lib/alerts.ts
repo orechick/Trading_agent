@@ -29,6 +29,8 @@ export interface Alert {
   detail: string;
   href: string;
   tone: "neg" | "warn" | "muted";
+  /** Too close to its date to be postponed. */
+  firm?: boolean;
   action: AlertAction;
 }
 
@@ -75,18 +77,19 @@ export async function loadAlerts(now: string): Promise<Alert[]> {
     debts(),
   ]);
   const out: Alert[] = [];
+  // Legal deadlines come first: among equally urgent alerts the order here is kept.
+  for (const d of dates.filter((x) => !x.done && daysTo(x.due_on) <= 60)) {
+    const days = daysTo(d.due_on);
+    out.push({
+      key: `deadline:${d.key}:${d.due_on}`, group: "תוקף", text: `${d.title}: ${days < 0 ? `המועד עבר ב-${dateLabel(d.due_on)}` : days === 0 ? "היום" : `עד ${dateLabel(d.due_on)}`}`,
+      detail: d.note ?? "", href: "/tax", tone: days <= 14 ? "neg" : "warn", firm: days <= 31, action: { kind: "deadline", label: "בוצע", key: d.key },
+    });
+  }
   for (const s of sources) {
     const action = sourceAction(s);
     if (!action) continue;
     const text = s.level === "missing" ? `${iso(s.name)}: אין נתון` : s.level === "ok" ? `${iso(s.name)}: הנתון לא מאומת` : `${iso(s.name)}: לא עודכן כבר ${ageDays(s.asOf!)} ימים`;
     out.push({ key: `source:${s.key}:${s.level}`, group: "נתונים", text, detail: s.action, href: "/settings#freshness", tone: s.level === "stale" ? "neg" : s.level === "ok" ? "muted" : "warn", action });
-  }
-  for (const d of dates.filter((x) => !x.done && daysTo(x.due_on) <= 60)) {
-    const days = daysTo(d.due_on);
-    out.push({
-      key: `deadline:${d.key}:${d.due_on}`, group: "תוקף", text: `${d.title}: ${days < 0 ? `המועד עבר ב-${dateLabel(d.due_on)}` : days === 0 ? "היום" : `עד ${dateLabel(d.due_on)}`}`,
-      detail: d.note ?? "", href: "/tax", tone: days <= 14 ? "neg" : "warn", action: { kind: "deadline", label: "בוצע", key: d.key },
-    });
   }
   for (const h of stock) {
     const next = h.coming.filter((v) => daysTo(v.vest_on) >= 0 && daysTo(v.vest_on) <= 30);
@@ -166,5 +169,5 @@ export async function loadAlerts(now: string): Promise<Alert[]> {
   }
   const hidden = new Set(snoozed.map((s) => s.key));
   const rank = { neg: 0, warn: 1, muted: 2 };
-  return out.filter((a) => !hidden.has(a.key)).sort((a, b) => rank[a.tone] - rank[b.tone]);
+  return out.filter((a) => a.firm || !hidden.has(a.key)).sort((a, b) => rank[a.tone] - rank[b.tone]);
 }

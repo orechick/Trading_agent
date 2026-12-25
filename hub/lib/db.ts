@@ -327,6 +327,9 @@ ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS aggregate boolean N
 ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS counted boolean NOT NULL DEFAULT true;
 -- Set when a broker's own share count was received; until then shares are the user's estimate.
 ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS verified_on date;
+-- Shares still to vest as the broker reports them: 0 means nothing is coming, NULL means not known.
+ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS unvested_shares numeric(14,4);
+ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS broker_note text;
 ALTER TABLE hub.investment_snapshots ADD COLUMN IF NOT EXISTS pulled_on date;
 ALTER TABLE hub.investment_snapshots ADD COLUMN IF NOT EXISTS details jsonb;
 

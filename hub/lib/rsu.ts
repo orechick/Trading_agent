@@ -18,6 +18,8 @@ export interface Holding {
   sales: SaleRow[];
   /** Shares still to vest, from the broker's schedule or, before it arrives, from dates the user typed. */
   coming: { vest_on: string; shares: number; id: number | null }[];
+  /** The broker reported that nothing is left to vest. */
+  settled: boolean;
   missing: string[];
 }
 
@@ -43,9 +45,10 @@ export async function holdings(): Promise<Holding[]> {
     }));
     const open = mine.filter((v) => !v.vested);
     const vested = mine.filter((v) => v.vested);
+    const settled = Boolean(account.verified_on) && n(account.unvested_shares) === 0;
     const missing = [
       !account.verified_on && "מספר מניות מאומת מהברוקר",
-      !mine.length && "מענקים ולוח הבשלה",
+      !mine.length && (settled ? "פירוט המענקים: תאריך, מחיר ומסלול מס" : "מענקים ולוח הבשלה"),
       mine.some((v) => !v.granted_on) && "תאריכי הענקה",
       mine.some((v) => v.grant_fmv === null) && "מחיר המניה ביום ההענקה",
       mine.some((v) => !v.tax_track) && "מסלול המס (102 הוני או פירותי)",
@@ -55,8 +58,8 @@ export async function holdings(): Promise<Holding[]> {
     ].filter(Boolean) as string[];
     return {
       account, verified: Boolean(account.verified_on), price: account.shares ? account.value / account.shares : 0, rate: account.value ? account.value_ils / account.value : 0,
-      vests: mine, sales: sold, missing,
-      coming: mine.length ? open.map((v) => ({ vest_on: v.vest_on, shares: v.shares, id: null })) : typed.filter((v) => v.account_id === account.id).map((v) => ({ vest_on: v.vest_on, shares: Number(v.shares), id: v.id })),
+      vests: mine, sales: sold, missing, settled,
+      coming: settled ? [] : mine.length ? open.map((v) => ({ vest_on: v.vest_on, shares: v.shares, id: null })) : typed.filter((v) => v.account_id === account.id).map((v) => ({ vest_on: v.vest_on, shares: Number(v.shares), id: v.id })),
     };
   });
 }
