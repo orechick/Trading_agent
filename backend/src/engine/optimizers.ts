@@ -289,7 +289,8 @@ export function ensembleScores(w: Window, idx: number[], p: { horizon?: number }
   if (train.length < 6) return { scores: idx.map(() => 0), members: 0, kept: 0 };
   const now = mlFeatures(w.prices, T, idx), members: { s: number[]; ic: number }[] = [];
   const kinds = [...[0.3, 1, 3, 1, 3, 0.3].map((l2) => ({ l1: 0, l2, depth: 0 })), ...[0.005, 0.01, 0.02, 0.01].map((l1) => ({ l1, l2: 0.05, depth: 0 })), ...[2, 2, 3, 3, 2, 3].map((depth) => ({ l1: 0, l2: 0, depth }))];
-  kinds.forEach((k, m) => {
+  // four samples per kind of model: with one, the luck of the draw alone moved the return of four backtest years by ±0.7 points a year; four samples halve that
+  Array.from({ length: 4 }, () => kinds).flat().forEach((k, m) => {
     const boot = Array.from({ length: train.length }, () => train[Math.floor(rnd() * train.length)].b);
     const order = Array.from({ length: F }, (_, i) => i).sort(() => rnd() - 0.5), feats = [...new Set([m % F, ...order])].slice(0, 3);
     const f = k.depth ? treeFit(boot, feats, k.depth) : linearFit(boot, feats, k.l1, k.l2);
@@ -298,8 +299,8 @@ export function ensembleScores(w: Window, idx: number[], p: { horizon?: number }
     const ics = val.map(({ b }) => corr(rankOf(b.X.map(f)), rankOf(b.y))).filter(Number.isFinite);
     if (ics.length) members.push({ s: zscore(s), ic: mean(ics) });
   });
-  if (!members.length) return { scores: idx.map(() => 0), members: kinds.length, kept: 0 };
+  if (!members.length) return { scores: idx.map(() => 0), members: 4 * kinds.length, kept: 0 };
   const cut = mean(members.map((m) => m.ic)) - 1.5 * std(members.map((m) => m.ic));
   let kept = members.filter((m) => m.ic >= cut); if (kept.length < 3) kept = members;
-  return { scores: idx.map((_, i) => mean(kept.map((m) => m.s[i]))), members: kinds.length, kept: kept.length };
+  return { scores: idx.map((_, i) => mean(kept.map((m) => m.s[i]))), members: 4 * kinds.length, kept: kept.length };
 }
