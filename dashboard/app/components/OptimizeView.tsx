@@ -101,6 +101,7 @@ export default function OptimizeView({ onOpen }: { onOpen: (id: number) => void 
         </div>
         <button onClick={start} disabled={busy} data-testid="run-optimize" className="btn-primary w-full" style={busy ? { opacity: 0.6 } : undefined}>{busy ? <><Spinner /> {plainName(job.stage)}</> : "Run backtest"}</button>
         {busy && <div className="h-1 rounded-full" style={{ background: "var(--fill)" }}><div className="h-1 rounded-full transition-all" style={{ width: `${Math.round(job.progress * 100)}%`, background: "var(--accent)" }} /></div>}
+        {busy && <p className="text-[12px]" style={muted} data-testid="wait">New limits can take up to 10 minutes. You can leave this page. The result is saved here.</p>}
         {page && <div className="flex items-center gap-x-3 gap-y-2 flex-wrap text-[12px]" style={muted} data-testid="nightly"><span>A backtest changes nothing else. Every night uses {settingsText(page.nightly)}.</span>{differs && <button className="btn-outline text-xs sm:ml-auto" data-testid="use-nightly" disabled={asking || busy} onClick={everyNight}>{asking ? <Spinner /> : "Use the settings above every night"}</button>}</div>}
       </div>}
     </section>

@@ -32,7 +32,7 @@ function Race({ onOpen }: { onOpen: (id: number) => void }) {
 /** The four conditions of a switch, in words. All of them must hold. */
 const CHECK: Record<string, (c: any) => string> = {
   sure: (c) => `${pct(c.value, 0)} sure it is better, ${pct(c.need, 0)} needed`,
-  lead: (c) => `${(c.value * 100).toFixed(1)} points a year ahead, ${(c.need * 100).toFixed(0)} needed`,
+  lead: (c) => `${Math.abs(c.value * 100).toFixed(1)} points a year ${c.value < 0 ? "behind" : "ahead"}, ${(c.need * 100).toFixed(0)} ahead needed`,
   worth: (c) => `likely to earn ${usd(Math.max(0, c.value))}, moving costs ${usd(c.need)}`,
   days: (c) => `${c.value} ${c.value === 1 ? "day" : "days"} since the last change, ${c.need} needed`,
 };
