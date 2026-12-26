@@ -9,7 +9,7 @@
  */
 import { q, q1 } from "../db.js";
 import { addDays, loadMatrix, today } from "../data/prices.js";
-import { buildReviewPrompt, dailyReview, finishReview, gatherEvidence, REVIEW_LIMITS, REVIEW_SYSTEM, type AnalystView, type Evidence, type ReviewInput } from "./analyst.js";
+import { buildReviewPrompt, dailyReview, finishReview, gatherEvidence, KEPT_LIMITS, REVIEW_LIMITS, REVIEW_SYSTEM, type AnalystView, type Evidence, type ReviewInput } from "./analyst.js";
 import { markPaper, rebalancePaper } from "./learning.js";
 import { follow } from "./switching.js";
 import { setArchived } from "./portfolios.js";
@@ -35,14 +35,14 @@ export async function saveReviewed(parentId: number, weights: Record<string, num
   return row.id;
 }
 
-async function inputFor(id: number, weights?: Record<string, number>, candidates?: string[]): Promise<ReviewInput | null> {
+async function inputFor(id: number, weights?: Record<string, number>, candidates?: string[], kept = false): Promise<ReviewInput | null> {
   const row = await q1<any>(`SELECT * FROM portfolio_targets WHERE id = $1 AND deleted_at IS NULL`, [id]);
   if (!row) return null;
   const m = await loadMatrix({ start: addDays(today(), -500), includeInactive: true }), T = m.dates.length - 1, sel = row.explain?.selection ?? {}, w = weights ?? row.weights;
   const rule = await wealthRule().catch(() => null), avoid = new Set(rule?.avoid);
   // securities with the best news that the portfolio does not hold may be added
   const extra = candidates ?? (await currentViews()).filter((v) => v.view > 0.15 && !(v.symbol in w) && !avoid.has(v.symbol) && m.assets[v.symbol]?.active && m.prices[v.symbol]?.[T] != null).sort((a, b) => b.view - a.view).slice(0, 10).map((v) => v.symbol);
-  return { weights: w, m, riskLevel: row.risk_level, horizonDays: row.horizon_days, strategyName: row.explain?.strategy?.name ?? "own mix", mix: sel.mix ?? null, maxStock: sel.maxStock ?? undefined, candidates: extra, own: rule };
+  return { weights: w, m, riskLevel: row.risk_level, horizonDays: row.horizon_days, strategyName: row.explain?.strategy?.name ?? "own mix", mix: sel.mix ?? null, maxStock: sel.maxStock ?? undefined, candidates: extra, own: rule, limits: kept ? KEPT_LIMITS : REVIEW_LIMITS };
 }
 
 /** Ask for a review of any saved portfolio now, instead of waiting for the nightly one. */
@@ -61,7 +61,7 @@ export async function reviewPortfolio(id: number) {
 export async function openReview(targetId: number, weights: Record<string, number>, waitMin = CLAUDE_WAIT_MIN, kept = false) {
   const before = kept ? await q1<Packet>(`SELECT * FROM review_packets WHERE $1 IN (target_id, reviewed_id) AND settled_at > now() - interval '12 hours' ORDER BY created_at DESC LIMIT 1`, [targetId]) : null;
   if (before) return { status: "done", by: before.provider, facts: 0 };
-  const b = await inputFor(targetId, weights);
+  const b = await inputFor(targetId, weights, undefined, kept);
   if (!b) throw new Error(`portfolio ${targetId} not found`);
   const evidence = await gatherEvidence([...new Set([...Object.keys(b.weights), ...(b.candidates ?? [])])], b.m);
   await q(`UPDATE review_packets SET status = 'expired' WHERE status = 'waiting' AND target_id <> $1`, [targetId]);
@@ -90,9 +90,9 @@ export async function reviewPacket() {
   if (!p) return { needed: false, status: "none" };
   const head = { targetId: p.target_id, preparedAt: p.created_at, fallbackAt: p.fallback_at, reviewedBy: p.provider, reviewedId: p.reviewed_id };
   if (p.provider === "claude") return { needed: false, status: "delivered", ...head };
-  const b = await inputFor(p.target_id, p.weights, p.candidates);
+  const b = await inputFor(p.target_id, p.weights, p.candidates, p.kept);
   if (!b) return { needed: false, status: "deleted", ...head };
-  return { needed: true, status: p.status, ...head, limits: REVIEW_LIMITS, system: REVIEW_SYSTEM, prompt: buildReviewPrompt(b, p.evidence) };
+  return { needed: true, status: p.status, ...head, limits: b.limits, system: REVIEW_SYSTEM, prompt: buildReviewPrompt(b, p.evidence) };
 }
 
 // One result is written at a time, so a delivery and the fallback cannot both win.
@@ -145,7 +145,7 @@ export async function deliverReview(body: any) {
   if (!p) throw new BridgeError(404, "No review was asked for that portfolio.");
   if (p.provider === "claude") return { status: "exists", reviewedId: p.reviewed_id };
   if ((await latestPacket())?.target_id !== targetId) throw new BridgeError(409, "A newer daily portfolio exists. Fetch the packet again.");
-  const b = await inputFor(targetId, p.weights, p.candidates);
+  const b = await inputFor(targetId, p.weights, p.candidates, p.kept);
   if (!b) throw new BridgeError(410, "That portfolio was deleted.");
   const r = finishReview(review, b, p.evidence, { provider: "claude", model: "Claude session" });
   const kept = new Set(r.view.changes.map((c) => c.symbol)), asked = review.changes.map((c: any) => String(c?.symbol)).slice(0, 30);
@@ -160,7 +160,7 @@ export async function runFallback() {
   try {
     const p = await latestPacket();
     if (!p || p.status !== "waiting" || new Date(p.fallback_at).getTime() > Date.now()) return null;
-    const b = await inputFor(p.target_id, p.weights, p.candidates);
+    const b = await inputFor(p.target_id, p.weights, p.candidates, p.kept);
     if (!b) { await q(`UPDATE review_packets SET status = 'expired' WHERE target_id = $1`, [p.target_id]); return null; }
     const r = await dailyReview(b, p.evidence);
     return { targetId: p.target_id, view: r.view.status, error: r.view.error, ...(await settle(p.target_id, r.weights, r.view)) };

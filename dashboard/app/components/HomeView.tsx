@@ -29,12 +29,21 @@ function Race({ onOpen }: { onOpen: (id: number) => void }) {
   </div></Section>;
 }
 
+/** The four conditions of a switch, in words. All of them must hold. */
+const CHECK: Record<string, (c: any) => string> = {
+  sure: (c) => `${pct(c.value, 0)} sure it is better, ${pct(c.need, 0)} needed`,
+  lead: (c) => `${(c.value * 100).toFixed(1)} points a year ahead, ${(c.need * 100).toFixed(0)} needed`,
+  worth: (c) => `likely to earn ${usd(Math.max(0, c.value))}, moving costs ${usd(c.need)}`,
+  days: (c) => `${c.value} ${c.value === 1 ? "day" : "days"} since the last change, ${c.need} needed`,
+};
 function Tonight({ item, running, onOpen }: { item: any; running: boolean; onOpen: (id: number) => void }) {
   const [busy, setBusy] = useState(false), d = item.detail, x = d.decision, rev = d.review, cost = (x?.costUsd ?? 0) + (x?.taxUsd ?? 0), [word, tone] = MOVE[x?.action] ?? ["New", "accent" as const];
   const use = async () => { setBusy(true); try { onOpen((await api(`portfolios/${d.candidateId}/track`, { method: "POST" })).id); } catch { setBusy(false); } };
   return <Section title="Last night" right={<span className="text-[12px]" style={muted}>{running ? "Working now" : dateTime(item.ts)}</span>}><div className="space-y-3 text-xs" data-testid="today">
     <p className="flex items-center gap-2 flex-wrap"><Badge tone={tone}>{word}</Badge><button className="font-semibold hover:underline text-left" onClick={() => onOpen(rev?.targetId ?? d.targetId)}>{plainName(x?.strategy ?? d.strategy) || d.name}</button></p>
-    {x && <p style={{ color: "var(--text-secondary)" }} data-testid="decision">{x.reason}.{x.action === "keep" && x.candidate && <> The chance that {plainName(x.candidate)} is really better is {pct(x.sure, 0)}{x.sure < 0.9 ? ", and 90% is needed" : ""}. Moving would cost about {usd(cost)}{x.taxUsd >= 1 ? `, ${usd(x.taxUsd)} of it tax` : ""}.</>}{x.action !== "keep" && x.turnover > 0.005 && <> {pct(x.turnover, 0)} of the money moved, for about {usd(cost)}{x.taxUsd >= 1 ? ` with ${usd(x.taxUsd)} tax` : ""} on paper.</>}</p>}
+    {x && <p style={{ color: "var(--text-secondary)" }} data-testid="decision">{x.reason}.{x.action === "keep" && x.candidate && <> Tonight’s pick was {plainName(x.candidate)}.</>}</p>}
+    {x?.turnover != null && x.action !== "start" && <p data-testid="turnover"><b>{pct(x.turnover, 0)}</b> of the money {x.action === "keep" ? "would have moved" : "moved"}, for about <b>{usd(cost)}</b>{x.taxUsd >= 1 ? ` (${usd(x.taxUsd)} of it tax)` : ""}{x.action === "keep" ? ". Nothing was traded." : ", on paper."}</p>}
+    {arr(x?.checks).length > 0 && <ul className="grid sm:grid-cols-2 gap-x-6 gap-y-1.5" data-testid="checks" aria-label="What a switch needs">{arr(x.checks).map((c: any) => <li key={c.key} className="flex items-baseline gap-2"><span aria-label={c.ok ? "met" : "not met"} style={{ color: c.ok ? "var(--green)" : "var(--red)" }}>{c.ok ? "✓" : "✕"}</span><span style={{ color: "var(--text-secondary)" }}>{CHECK[c.key]?.(c)}</span></li>)}</ul>}
     {x?.action !== "keep" && (arr(d.added).length > 0 || arr(d.removed).length > 0) && <div className="space-y-1.5">{arr(d.added).length > 0 && <p className="flex gap-x-3 gap-y-1 flex-wrap"><span style={{ color: "var(--green)" }}>In</span>{arr<string>(d.added).map((s) => <Sym key={s} s={s} />)}</p>}{arr(d.removed).length > 0 && <p className="flex gap-x-3 gap-y-1 flex-wrap"><span style={{ color: "var(--red)" }}>Out</span>{arr<string>(d.removed).map((s) => <Sym key={s} s={s} />)}</p>}</div>}
     {rev?.status === "waiting" && <p style={muted} data-testid="review-waiting">Claude’s review is on its way. If it is not here by {dateTime(rev.until)}, Gemini writes it.</p>}
     {rev?.summary && <div className="rounded-2xl p-3.5" style={{ background: "var(--fill)" }} data-testid="today-review"><p className="flex items-center gap-x-3 gap-y-1 flex-wrap mb-1"><b>{rev.by}</b>{arr(rev.changes).map((c: any) => <span key={c.symbol}><Sym s={c.symbol} /> <span style={{ color: signColor(c.to - c.from) }}>{pct(c.to - c.from, 1, true)}</span></span>)}{arr(rev.changes).length === 0 && <span style={muted}>no change</span>}</p><p style={{ color: "var(--text-secondary)" }}>{rev.summary}</p></div>}

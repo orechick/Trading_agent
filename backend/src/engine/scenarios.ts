@@ -49,6 +49,13 @@ export interface InvestorView {
   deferredTax: number | null;
   ils: { cagr: number; vol: number; maxDrawdown: number; fxChange: number } | null;
 }
+/** One line of the ranking. `parts` add up to `score`; `learn` is the period the score is made from, `after` played no part. */
+export interface RankRow {
+  place: number; key: string; name: string; family: string; score: number;
+  parts: { early: number; late: number; uneven: number; trust: number };
+  marks: { early: number; late: number };
+  learn: { cagr: number; maxDrawdown: number }; after: { cagr: number; sharpe: number; maxDrawdown: number } | null;
+}
 export interface RiskLevelResult {
   riskLevel: number;
   best: Candidate;
@@ -64,6 +71,8 @@ export interface RiskLevelResult {
   forward?: ForwardRow[];
   unseen?: { start: string; end: string; equity: { date: string; value: number }[] };
   matched?: { metrics: Metrics | null; equity: { date: string; value: number }[] } | null;
+  /** The best strategies in score order, with what the score is made of and, for information only, how each did afterwards. */
+  ranking?: RankRow[];
   /** Where the pick landed among all strategies on the unseen days, by Sharpe ratio: 1 is best. */
   unseenRank?: { rank: number; of: number } | null;
   /** The strategy followed until now, measured the same way, and the chance that the new pick beats it. */
@@ -101,9 +110,23 @@ export interface ScenarioOptions {
   onProgress?: (done: number, total: number, name: string) => void;
 }
 
-/** Selection score: reward validation more than train, punish instability between them, nudge by learned trust. */
+export const SCORE = { early: 0.4, late: 0.6, uneven: 0.25, trust: 0.15 };
+/** What the selection score is made of: the later years count more than the early ones, a gap between them costs, learned trust nudges. */
+export function scoreParts(fTrain: number, fVal: number, metaWeight: number): RankRow["parts"] {
+  return { early: SCORE.early * fTrain, late: SCORE.late * fVal, uneven: -SCORE.uneven * Math.abs(fTrain - fVal), trust: SCORE.trust * Math.log(Math.max(metaWeight, 0.05)) };
+}
 export function selectionScore(fTrain: number, fVal: number, metaWeight: number): number {
-  return 0.4 * fTrain + 0.6 * fVal - 0.25 * Math.abs(fTrain - fVal) + 0.15 * Math.log(Math.max(metaWeight, 0.05));
+  const p = scoreParts(fTrain, fVal, metaWeight);
+  return p.early + p.late + p.uneven + p.trust;
+}
+/** The ranking as shown: in score order and nothing else. */
+export function rankRows(list: Candidate[], n = 10): RankRow[] {
+  return [...list].sort((a, b) => b.score - a.score).slice(0, n).map((c, i) => {
+    const { train: t, validation: v, test } = c.metrics;
+    return { place: i + 1, key: c.key, name: c.name, family: c.family, score: c.score, parts: scoreParts(c.fitness.train, c.fitness.validation, c.metaWeight), marks: { early: c.fitness.train, late: c.fitness.validation },
+      learn: { cagr: Math.pow((1 + t.totalReturn) * (1 + v.totalReturn), 1 / Math.max(t.years + v.years, 1e-9)) - 1, maxDrawdown: Math.min(t.maxDrawdown, v.maxDrawdown) },
+      after: test ? { cagr: test.cagr, sharpe: test.sharpe, maxDrawdown: test.maxDrawdown } : null };
+  });
 }
 
 const tick = () => new Promise<void>((r) => setImmediate(r));
@@ -265,7 +288,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
     if (parts.length === 3 && !opts.only) {
       const params = { components: parts.map((x) => ({ key: x.cand.key, weight: 0.333 })) };
       const spec: StrategySpec = { key: specKey("blend", params), name: `Ensemble: ${parts.map((x) => x.cand.name.split(" · ")[0]).join(" + ")}`, family: "blend", params, origin: "ensemble",
-        rationale: `Equal blend of the three best-scoring strategies at risk level ${level}, used when a single winner looks over-fitted.` };
+        rationale: `Equal blend of the three best-scoring strategies at risk level ${level}, used when it scores higher than any single one.` };
       const sched = { ...(await buildScheduleAsync(m, spec, evalStart, pool, "monthly", mix)), maxStock };
       const curve = simulate(m, sched, level, costBps);
       const mt = curve && sliceMetrics(curve, train.start, train.end), mv = curve && sliceMetrics(curve, validation.start, validation.end);
@@ -280,14 +303,14 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
         ensembles.push(spec);
         for (const [seg, met, fit] of [["train", mt, ft], ["validation", mv, fv], ["test", mtest, cand.fitness.test], ["full", mf, fitness(mf, level, fw)]] as const)
           if (met) rows.push({ strategy_key: spec.key, risk_level: level, period_start: met.start, period_end: met.end, segment: seg, metrics: met, fitness: fit });
-        const fragile = robustness != null && (robustness.verdict === "fragile" || (robustness.pbo ?? 0) > 0.4);
-        if (fragile || cand.score >= top.cand.score) {
+        // the blend is ranked like any other strategy: it wins only with the higher score
+        if (cand.score >= top.cand.score) {
           const er = returnsBetween(curve.dates, curve.equity, selStart, selEnd);
           await tick();
           if (er.length === len) robustness = assessRobustness([er, ...usable.map((i) => rets[i])], 0, selCagr(curve)) ?? robustness;
           list.unshift({ cand, curve });
           top = list[0]; method = "ensemble";
-        }
+        } else { list.push({ cand, curve }); list.sort((a, b) => b.cand.score - a.cand.score); }
       }
     }
     const fullPool: StrategySpec[] = [...allPool, ...ensembles];
@@ -304,6 +327,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
       forecast: horizonDistribution(top.curve.dates, top.curve.equity, horizonDays),
       weights: currentWeights(m, topSpec, fullPool, level, mix, maxStock),
       runnersUp: list.filter((x) => x.cand.key !== top.cand.key).slice(0, 5).map((x) => x.cand),
+      ranking: rankRows(list.map((x) => x.cand)),
       equity: downsample(top.curve.dates, top.curve.equity),
       unseen: { start: test.start, end: test.end, equity: ((i) => downsample(top.curve.dates.slice(i), top.curve.equity.slice(i)))(top.curve.dates.indexOf(test.start)) },
       forward: forwardWindows(top.curve, matched.line, validation.end), matched: matched.view,

@@ -1,7 +1,8 @@
 /**
  * Keep or switch. A new best strategy appears almost every night, and following each one costs money and tax for an
- * edge that is mostly noise. So the portfolio that is followed stays until its strategy is clearly beaten, it is due
- * for the monthly update the strategy was tested with, or the investor changed something.
+ * edge that is mostly noise. A steady portfolio comes first: it changes at most once in four weeks, and then only when
+ * another strategy is clearly ahead by every test below, or for the monthly update the strategy was tested with.
+ * New settings move the same strategy inside the new limits; they are no reason to jump to another one.
  */
 import { q1, getSetting, setSetting } from "../db.js";
 import { mixKey, type RegionMix } from "./regions.js";
@@ -9,14 +10,22 @@ import { seededRandom } from "./optimizers.js";
 import { MAX_STOCK } from "./strategies.js";
 import type { Profile } from "./learning.js";
 
-/** How sure the comparison has to be, how often the followed strategy is updated, and the price of a trade. */
-export const SWITCH_RULE = { sure: 0.9, everyDays: 28, costBps: 10 };
+/**
+ * How sure the comparison has to be, how far ahead the new strategy must be a year, the shortest time between two
+ * changes, the share of the money an update must move to be worth doing, and the price of a trade.
+ */
+export const SWITCH_RULE = { sure: 0.9, lead: 0.02, everyDays: 28, band: 0.05, costBps: 10 };
 
 export interface Followed { id: number; rootId: number; name: string | null; strategyKey: string; strategyName: string; weights: Record<string, number>; since: string; settings: string; dropped: boolean; pinned: boolean }
+export interface Move { nav: number; turnover: number; costUsd: number; taxUsd: number }
+/** One condition of a switch: what was found, what is needed, and whether it holds. */
+export interface Check { key: "sure" | "lead" | "days" | "worth"; value: number; need: number; ok: boolean }
 export interface Decision {
   action: "start" | "switch" | "update" | "keep"; reason: string; strategy: string; candidate: string | null;
   /** Chance that the new pick is really better than the followed one, on the years the choice may learn from. */
   sure: number | null; turnover: number; costUsd: number; taxUsd: number; days: number;
+  /** The conditions for a switch, when tonight's pick is another strategy. All of them must hold. */
+  checks: Check[];
 }
 
 export const settingsKey = (p: { riskLevel: number; horizonDays: number; learnUntil?: string | null; mix?: RegionMix | null; maxStock?: number | null; avoid?: string[] | null }) =>
@@ -65,22 +74,31 @@ export function chanceBetter(a: number[], b: number[], draws = 1000, block = 21)
 export interface SwitchInput {
   current: Pick<Followed, "strategyKey" | "strategyName" | "since" | "settings" | "dropped"> | null; settings: string;
   candidate: { key: string; name: string; cagr: number }; incumbent: { cagr: number; sure: number } | null;
-  move: { nav: number; turnover: number; costUsd: number; taxUsd: number }; horizonDays: number; unpriced: string[]; now?: Date;
+  /** What moving to the new pick takes, and what bringing the followed strategy up to date takes. */
+  move: Move; refresh?: Move; horizonDays: number; unpriced: string[]; now?: Date;
 }
 export function decideSwitch(x: SwitchInput): Decision {
-  const c = x.current, days = c ? Math.floor(((x.now ?? new Date()).getTime() - Date.parse(c.since)) / 86400000) : 0, sure = x.incumbent && c?.strategyKey !== x.candidate.key ? x.incumbent.sure : null;
-  const out = (action: Decision["action"], reason: string): Decision => ({ action, reason, strategy: action === "keep" || action === "update" ? c!.strategyName : x.candidate.name, candidate: c && x.candidate.key !== c.strategyKey ? x.candidate.name : null, sure, turnover: x.move.turnover, costUsd: x.move.costUsd, taxUsd: x.move.taxUsd, days });
+  const c = x.current, days = c ? Math.floor(((x.now ?? new Date()).getTime() - Date.parse(c.since)) / 86400000) : 0, other = !!c && c.strategyKey !== x.candidate.key, sure = x.incumbent && other ? x.incumbent.sure : null, refresh = x.refresh ?? x.move;
+  const checks: Check[] = [];
+  const out = (action: Decision["action"], reason: string): Decision => {
+    const stay = action === "keep" || action === "update", m = action === "update" || (action === "keep" && !other) ? refresh : x.move;
+    return { action, reason, strategy: stay ? c!.strategyName : x.candidate.name, candidate: other ? x.candidate.name : null, sure, turnover: m.turnover, costUsd: m.costUsd, taxUsd: m.taxUsd, days, checks };
+  };
   if (!c) return out("start", "First portfolio");
   if (c.dropped) return out("switch", "You removed the one followed before");
-  if (c.settings !== x.settings) return out("switch", "Your settings, or what you own elsewhere, changed");
   if (!x.incumbent) return out("switch", "Its strategy is no longer in the list");
-  if (sure != null && sure >= SWITCH_RULE.sure) {
+  const changed = c.settings !== x.settings, due = days >= SWITCH_RULE.everyDays;
+  if (other) {
     // past advantages shrink, so only half of this one is counted on
-    const gain = 0.5 * (x.candidate.cagr - x.incumbent.cagr) * (Math.min(365, x.horizonDays) / 365) * x.move.nav, price = x.move.costUsd + x.move.taxUsd;
-    if (gain > price) return out("switch", "Clearly better, and worth the cost of moving");
-    if (days < SWITCH_RULE.everyDays && !x.unpriced.length) return out("keep", "A better strategy exists, but moving costs more than it is likely to earn");
+    const lead = x.candidate.cagr - x.incumbent.cagr, gain = 0.5 * lead * (Math.min(365, x.horizonDays) / 365) * x.move.nav, price = x.move.costUsd + x.move.taxUsd;
+    checks.push({ key: "sure", value: sure!, need: SWITCH_RULE.sure, ok: sure! >= SWITCH_RULE.sure }, { key: "lead", value: lead, need: SWITCH_RULE.lead, ok: lead >= SWITCH_RULE.lead },
+      { key: "worth", value: gain, need: price, ok: gain > price }, { key: "days", value: days, need: SWITCH_RULE.everyDays, ok: due || changed });
+    if (checks.every((k) => k.ok)) return out("switch", changed ? "Your settings changed, and another strategy is clearly better for them" : "Clearly better, and worth the cost of moving");
   }
   if (x.unpriced.length) return out("update", `${x.unpriced.slice(0, 3).join(", ")} stopped trading`);
-  if (days >= SWITCH_RULE.everyDays) return out("update", "Monthly update of the same strategy");
-  return out("keep", sure == null ? "The same strategy is still the best" : "The new pick is not clearly better");
+  if (changed) return out("update", "Your settings, or what you own elsewhere, changed. The strategy stays the same");
+  if (due) return refresh.turnover >= SWITCH_RULE.band ? out("update", "Monthly update of the same strategy") : out("keep", "The monthly update would move too little to be worth trading");
+  if (!other) return out("keep", "The same strategy is still the best");
+  const failed = checks.filter((k) => !k.ok).map((k) => k.key);
+  return out("keep", failed.length === 1 && failed[0] === "days" ? "A better strategy exists, but the last change was too recent" : failed.length === 1 && failed[0] === "worth" ? "A better strategy exists, but moving costs more than it is likely to earn" : "The new pick is not clearly better");
 }

@@ -135,8 +135,8 @@ async function cycle(opts: CycleOptions) {
     const pick = result.levels.find((l) => l.riskLevel === profile.riskLevel) ?? result.levels[0], old = pick.incumbent ?? null, paper = await paperState(), px = current ? await latestUsdPrices(Object.keys(current.weights)) : {};
     const stopped = current ? Object.keys(current.weights).filter((s) => !px[s] || px[s].date < addDays(lastExpectedSession(), -14)) : [];
     const cost = (w: Record<string, number>) => switchCost(paper?.positions ?? [], paper?.cash ?? 0, dropDust(w), profile.taxRate);
-    let decision = decideSwitch({ current, settings: profileKey(profile, (await wealthRule().catch(() => null))?.avoid), candidate: { key: pick.best.key, name: pick.best.name, cagr: pick.best.metrics.full.cagr }, incumbent: old && { cagr: old.level.best.metrics.full.cagr, sure: old.sure }, move: cost(pick.weights), horizonDays: profile.horizonDays, unpriced: stopped });
-    if (decision.action === "update") decision = { ...decision, ...(({ turnover, costUsd, taxUsd }) => ({ turnover, costUsd, taxUsd }))(cost(old!.level.weights)) };
+    const rule = await wealthRule().catch(() => null), decision = decideSwitch({ current, settings: profileKey(profile, rule?.avoid), candidate: { key: pick.best.key, name: pick.best.name, cagr: pick.best.metrics.full.cagr },
+      incumbent: old && { cagr: old.level.best.metrics.full.cagr, sure: old.sure }, move: cost(pick.weights), refresh: old ? cost(old.level.weights) : undefined, horizonDays: profile.horizonDays, unpriced: stopped });
     const keep = decision.action === "keep";
 
     const proposal = await buildProposal(result, profile, { committee: keep ? false : opts.committee, origin: keep ? "candidate" : "daily", level: decision.action === "update" ? old!.level : undefined });

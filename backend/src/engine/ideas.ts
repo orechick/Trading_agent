@@ -99,13 +99,15 @@ export async function seedBoard(): Promise<void> {
 export interface PickRow {
   id: number; symbol: string; name: string; currency: string; analyst: string | null; firm: string | null; url: string; note: string | null; recommendedOn: string;
   entryDate: string | null; entryPrice: number | null; now: { ret: number; spy: number } | null; checkpoints: Checkpoint[];
+  /** Logged by the nightly run, with the firm's rating and price target. Picks entered by hand count as "buy". */
+  auto: boolean; rating: "buy" | "hold" | "sell" | null; grade: string | null; action: string | null; target: number | null; targetBefore: number | null;
 }
 export interface Score { of: number; hits: number; excess: number | null }
 export interface AnalystRow { analyst: string | null; firm: string | null; picks: number; now: Score; at: (Score & { months: number })[] }
 
 const MAX_GAP = 10;   // days between a recommendation and the first close after it
 /** The first full close on or after a day. A day that has not closed yet has none. */
-const firstClose = (symbol: string, day: string) =>
+export const firstClose = (symbol: string, day: string) =>
   q1<{ date: string; close: number }>(`SELECT date::text AS date, close FROM prices WHERE symbol = $1 AND date >= $2::date AND date <= $3::date ORDER BY date LIMIT 1`, [symbol, day, lastExpectedSession()]);
 
 export async function addPick(b: any): Promise<number> {
@@ -130,23 +132,26 @@ export async function addPick(b: any): Promise<number> {
 }
 export const removePick = async (id: number) => (await q(`UPDATE analyst_picks SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id`, [id])).length > 0;
 
-const score = (list: ({ ret: number | null; spy: number | null } | null)[]): Score => {
-  const d = list.flatMap((x) => (x && x.ret != null && x.spy != null ? [x.ret - x.spy] : []));
+/** Which way a pick has to go to be right: a buy ahead of SPY, a sell behind it. A hold makes no claim and is not scored. */
+const claim = (p: { auto?: boolean; rating?: string | null }) => (p.rating === "sell" ? -1 : p.rating === "buy" || (!p.auto && p.rating == null) ? 1 : 0);
+const score = (list: { sign: number; at: { ret: number | null; spy: number | null } | null }[]): Score => {
+  const d = list.flatMap(({ sign, at: x }) => (sign && x && x.ret != null && x.spy != null ? [sign * (x.ret - x.spy)] : []));
   return { of: d.length, hits: d.filter((x) => x > 0).length, excess: d.length ? d.reduce((a, b) => a + b, 0) / d.length : null };
 };
-/** Per analyst: how often a pick beat SPY at each checkpoint, and by how much on average. */
-export function analystScores(picks: Pick<PickRow, "analyst" | "firm" | "now" | "checkpoints">[]): AnalystRow[] {
+/** Per analyst: how often a pick went the right way against SPY at each checkpoint, and by how much on average. */
+export function analystScores(picks: (Pick<PickRow, "analyst" | "firm" | "now" | "checkpoints"> & Partial<Pick<PickRow, "auto" | "rating">>)[]): AnalystRow[] {
   const by = new Map<string, typeof picks>();
   for (const p of picks) { const k = `${p.analyst ?? ""}|${p.firm ?? ""}`.toLowerCase(); by.set(k, [...(by.get(k) ?? []), p]); }
-  return [...by.values()].map((g) => ({ analyst: g[0].analyst, firm: g[0].firm, picks: g.length, now: score(g.map((p) => p.now)), at: PICK_MONTHS.map((months) => ({ months, ...score(g.map((p) => p.checkpoints.find((c) => c.months === months && c.reached) ?? null)) })) }))
-    .sort((a, b) => b.picks - a.picks || (b.now.excess ?? -9) - (a.now.excess ?? -9));
+  return [...by.values()].map((g) => ({ analyst: g[0].analyst, firm: g[0].firm, picks: g.length, now: score(g.map((p) => ({ sign: claim(p), at: p.now }))), at: PICK_MONTHS.map((months) => ({ months, ...score(g.map((p) => ({ sign: claim(p), at: p.checkpoints.find((c) => c.months === months && c.reached) ?? null }))) })) }))
+    .sort((a, b) => b.now.of - a.now.of || b.picks - a.picks || (b.now.excess ?? -9) - (a.now.excess ?? -9));
 }
 
-export async function listPicks(): Promise<{ asOf: string | null; months: number[]; picks: PickRow[]; analysts: AnalystRow[] }> {
-  const rows = await q<any>(`SELECT p.*, p.recommended_on::text AS day, p.entry_date::text AS entry, a.name AS asset_name, a.currency FROM analyst_picks p JOIN assets a USING (symbol) WHERE p.deleted_at IS NULL ORDER BY p.recommended_on DESC, p.id DESC LIMIT 500`);
-  if (!rows.length) return { asOf: null, months: PICK_MONTHS, picks: [], analysts: [] };
+const SHOWN = 300;   // rows sent to the page; every logged pick counts in the hit rates
+export async function listPicks(): Promise<{ asOf: string | null; months: number[]; picks: PickRow[]; total: number; analysts: AnalystRow[] }> {
+  const rows = await q<any>(`SELECT p.*, p.recommended_on::text AS day, coalesce(p.entry_from, p.recommended_on)::text AS from_day, p.entry_date::text AS entry, a.name AS asset_name, a.currency FROM analyst_picks p JOIN assets a USING (symbol) WHERE p.deleted_at IS NULL ORDER BY p.recommended_on DESC, p.id DESC LIMIT 5000`);
+  if (!rows.length) return { asOf: null, months: PICK_MONTHS, picks: [], total: 0, analysts: [] };
   for (const r of rows) if (!r.entry) { // logged before that day's close was in
-    const e = await firstClose(r.symbol, r.day); if (!e) continue;
+    const e = await firstClose(r.symbol, r.from_day); if (!e) continue;
     await q(`UPDATE analyst_picks SET entry_date = $2, entry_price = $3 WHERE id = $1`, [r.id, e.date, e.close]); r.entry = e.date; r.entry_price = e.close;
   }
   const first = rows.reduce((a, r) => (r.day < a ? r.day : a), today());
@@ -156,7 +161,8 @@ export async function listPicks(): Promise<{ asOf: string | null; months: number
     const since = (s: string) => (i: number) => { const a = m.prices[s]?.[from], z = m.prices[s]?.[i]; return a != null && z != null ? z / a - 1 : null; };
     const ret = from >= 0 ? since(r.symbol)(T) : null, spy = from >= 0 ? since("SPY")(T) : null;
     return { id: r.id, symbol: r.symbol, name: r.asset_name, currency: r.currency, analyst: r.analyst, firm: r.firm, url: r.url, note: r.note, recommendedOn: r.day, entryDate: r.entry, entryPrice: r.entry_price == null ? null : Number(r.entry_price),
-      now: ret != null && spy != null && T > from ? { ret, spy } : null, checkpoints: checkpoints(from >= 0 ? m.dates : [], r.entry ?? r.day, PICK_MONTHS, since(r.symbol), since("SPY")) };
+      now: ret != null && spy != null && T > from ? { ret, spy } : null, checkpoints: checkpoints(from >= 0 ? m.dates : [], r.entry ?? r.day, PICK_MONTHS, since(r.symbol), since("SPY")),
+      auto: r.auto, rating: r.rating, grade: r.grade, action: r.action, target: r.target == null ? null : Number(r.target), targetBefore: r.target_before == null ? null : Number(r.target_before) };
   });
-  return { asOf: m.dates[T] ?? null, months: PICK_MONTHS, picks, analysts: analystScores(picks) };
+  return { asOf: m.dates[T] ?? null, months: PICK_MONTHS, picks: [...picks.filter((p) => !p.auto), ...picks.filter((p) => p.auto)].slice(0, SHOWN), total: picks.length, analysts: analystScores(picks) };
 }

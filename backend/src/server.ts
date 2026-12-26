@@ -15,6 +15,7 @@ import { authEnabled, rateLimit, requireApiToken } from "./auth.js";
 import { dbConfigured, dbError, dbReady, migrate } from "./db.js";
 import { listAssets, seedUniverse } from "./data/universe.js";
 import { seedBoard } from "./engine/ideas.js";
+import { seedBuilds } from "./engine/builds.js";
 import { getProviders } from "./data/providers.js";
 import { routeFor } from "./engine/llmRouter.js";
 
@@ -336,7 +337,7 @@ app.get("/api/google-finance/ticker/:symbol", async (req, res) => {
 });
 
 async function boot() {
-  const up = async () => { if (!(await migrate())) return false; await seedUniverse(); await seedBoard(); console.log("[db] schema ready, universe seeded"); return true; };
+  const up = async () => { if (!(await migrate())) return false; await seedUniverse(); await seedBoard(); await seedBuilds(); console.log("[db] schema ready, universe seeded"); return true; };
   if (!(await up())) {
     console.warn(`[db] not available: ${dbConfigured() ? dbError() : "DATABASE_URL not set"} — engine routes will return 503`);
     // The database can come up after this service; keep trying instead of needing a redeploy.

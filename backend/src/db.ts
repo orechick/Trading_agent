@@ -336,6 +336,21 @@ CREATE TABLE IF NOT EXISTS analyst_picks (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   deleted_at      TIMESTAMPTZ
 );
+ALTER TABLE analyst_picks ADD COLUMN IF NOT EXISTS auto BOOLEAN NOT NULL DEFAULT FALSE;   -- logged by the nightly run
+ALTER TABLE analyst_picks ADD COLUMN IF NOT EXISTS rating TEXT;                            -- buy, hold or sell; null on picks entered by hand, which count as buy
+ALTER TABLE analyst_picks ADD COLUMN IF NOT EXISTS grade TEXT;                             -- the firm's own word for it
+ALTER TABLE analyst_picks ADD COLUMN IF NOT EXISTS action TEXT;                            -- new, up, down or same
+ALTER TABLE analyst_picks ADD COLUMN IF NOT EXISTS target NUMERIC;
+ALTER TABLE analyst_picks ADD COLUMN IF NOT EXISTS target_before NUMERIC;
+ALTER TABLE analyst_picks ADD COLUMN IF NOT EXISTS entry_from DATE;                        -- the next day when it came out after the close
+CREATE TABLE IF NOT EXISTS build_runs (              -- every backtest made in Build, so none is lost when it is not tracked
+  id          SERIAL PRIMARY KEY,
+  settings    JSONB NOT NULL,
+  result      JSONB NOT NULL,                        -- everything but the first portfolio, which is a hidden row in portfolio_targets
+  target_id   INT,
+  tracked     JSONB NOT NULL DEFAULT '{}',           -- place in the result: the portfolio that tracks it
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE UNIQUE INDEX IF NOT EXISTS analyst_picks_once ON analyst_picks (symbol, recommended_on, lower(coalesce(analyst, '')), lower(coalesce(firm, ''))) WHERE deleted_at IS NULL;
 `;
 

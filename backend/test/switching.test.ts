@@ -15,23 +15,35 @@ import { race, valuePortfolios } from "../src/engine/valuation.js";
 import { fakeProvider, SMALL } from "./fixtures.js";
 
 const now = new Date("2026-12-24T23:00:00Z"), cheap = { nav: 29000, turnover: 0.4, costUsd: 23, taxUsd: 40 };
-const base: SwitchInput = { current: { strategyKey: "a", strategyName: "A", since: "2026-12-20T23:00:00Z", settings: "s", dropped: false }, settings: "s", candidate: { key: "b", name: "B", cagr: 0.2 }, incumbent: { cagr: 0.12, sure: 0.95 }, move: cheap, horizonDays: 365, unpriced: [], now };
+const base: SwitchInput = { current: { strategyKey: "a", strategyName: "A", since: "2026-11-20T23:00:00Z", settings: "s", dropped: false }, settings: "s", candidate: { key: "b", name: "B", cagr: 0.2 }, incumbent: { cagr: 0.12, sure: 0.95 }, move: cheap, horizonDays: 365, unpriced: [], now };
 const act = (x: Partial<SwitchInput>) => decideSwitch({ ...base, ...x });
 
+const young = { ...base.current!, since: "2026-12-20T23:00:00Z" }, small = { nav: 29000, turnover: 0.03, costUsd: 2, taxUsd: 0 };
 describe("keep or switch", () => {
-  it("switches only when the new pick is clearly better and worth the cost", () => {
-    expect(act({}).action).toBe("switch");
-    expect(act({ incumbent: { cagr: 0.12, sure: 0.8 } })).toMatchObject({ action: "keep", strategy: "A", candidate: "B", sure: 0.8, days: 4 });
-    expect(act({ move: { ...cheap, taxUsd: 3000 } }).action).toBe("keep");
-    expect(act({ candidate: { key: "a", name: "A", cagr: 0.2 }, incumbent: { cagr: 0.2, sure: 0.5 } })).toMatchObject({ action: "keep", candidate: null, sure: null });
+  it("switches only when the new pick is ahead by every test, and shows each one", () => {
+    const d = act({}); expect(d).toMatchObject({ action: "switch", turnover: 0.4 }); expect(d.checks.map((c) => [c.key, c.ok])).toEqual([["sure", true], ["lead", true], ["worth", true], ["days", true]]);
+    for (const [x, key] of [[{ incumbent: { cagr: 0.12, sure: 0.8 } }, "sure"], [{ incumbent: { cagr: 0.185, sure: 0.95 }, move: small }, "lead"], [{ move: { ...cheap, taxUsd: 3000 } }, "worth"], [{ current: young }, "days"]] as const) {
+      const k = act({ refresh: small, ...x } as Partial<SwitchInput>); expect(k.action).toBe("keep"); expect(k.checks.filter((c) => !c.ok).map((c) => c.key)).toEqual([key]);
+    }
   });
-  it("follows the investor's own changes, and updates the same strategy once a month", () => {
-    expect(act({ current: null }).action).toBe("start");
-    expect(act({ settings: "other", incumbent: { cagr: 0.1, sure: 0.5 } }).action).toBe("switch");
+  it("does not go back and forth: after a change nothing else changes for four weeks, however good the next pick looks", () => {
+    const d = act({ current: young, incumbent: { cagr: 0.01, sure: 1 } });
+    expect(d).toMatchObject({ action: "keep", strategy: "A", candidate: "B", sure: 1, days: 4, turnover: 0.4, costUsd: 23, taxUsd: 40 }); expect(d.reason).toMatch(/too recent/);
+    expect(act({ current: young, candidate: { key: "a", name: "A", cagr: 0.2 }, incumbent: { cagr: 0.2, sure: 0.5 }, refresh: small })).toMatchObject({ action: "keep", candidate: null, sure: null, checks: [], turnover: 0.03, costUsd: 2 });
+  });
+  it("new settings move the same strategy, and do not jump to another one", () => {
+    expect(act({ current: young, settings: "other", incumbent: { cagr: 0.12, sure: 0.62 }, refresh: { ...cheap, turnover: 0.3 } })).toMatchObject({ action: "update", strategy: "A", candidate: "B", turnover: 0.3 });
+    expect(act({ current: young, settings: "other" })).toMatchObject({ action: "switch", strategy: "B" });   // unless it is clearly better for them
+  });
+  it("updates the same strategy once a month, when there is something to trade", () => {
+    const weak = { incumbent: { cagr: 0.1, sure: 0.5 } };
+    expect(act({ ...weak })).toMatchObject({ action: "update", strategy: "A" }); expect(act({ ...weak, refresh: small })).toMatchObject({ action: "keep", turnover: 0.4 });
+    expect(act({ ...weak, current: young })).toMatchObject({ action: "keep", reason: "The new pick is not clearly better" });
+    expect(act({ ...weak, current: young, unpriced: ["X"] })).toMatchObject({ action: "update", reason: "X stopped trading" });
+  });
+  it("starts, and moves on when there is nothing left to follow", () => {
+    expect(act({ current: null }).action).toBe("start"); expect(act({ incumbent: null }).action).toBe("switch");
     expect(act({ current: { ...base.current!, dropped: true }, incumbent: { cagr: 0.1, sure: 0.5 } }).action).toBe("switch");
-    expect(act({ incumbent: null }).action).toBe("switch");
-    expect(act({ current: { ...base.current!, since: "2026-11-20T23:00:00Z" }, incumbent: { cagr: 0.1, sure: 0.5 } })).toMatchObject({ action: "update", strategy: "A" });
-    expect(act({ unpriced: ["X"], incumbent: { cagr: 0.1, sure: 0.5 } })).toMatchObject({ action: "update", reason: "X stopped trading" });
   });
   it("prices a move: 0.1% of what is traded, and tax on net gains only", () => {
     const pos = [{ symbol: "A", shares: 10, avg_cost: 50, price: 100 }, { symbol: "B", shares: 10, avg_cost: 120, price: 100 }];

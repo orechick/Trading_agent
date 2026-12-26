@@ -2,7 +2,7 @@
 
 import { useSafety } from "./Safety";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, arr, dateStr, errMsg, pct } from "@/lib/engine";
+import { ago, api, arr, dateStr, errMsg, pct, usd } from "@/lib/engine";
 import { Badge, Empty, ErrorBox, inputStyle, muted, rowBorder, Seg, signColor, Skeleton, Spinner, Table, Td, Th } from "./ui";
 import { Modal, Sym } from "./SymbolSheet";
 import WeightEditor from "./WeightEditor";
@@ -72,30 +72,44 @@ function PickForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => vo
 
 const Hit = ({ s }: { s: any }) => <td className="px-3 py-2.5 text-right mono text-xs whitespace-nowrap">{s?.of ? <><b>{pct(s.hits / s.of, 0)}</b> <span style={muted}>{s.hits}/{s.of}</span><span className="block text-[11px]" style={{ color: signColor(s.excess) }}>{pct(s.excess, 1, true)}</span></> : <span style={muted}>—</span>}</td>;
 
+const RATING = { buy: ["Buy", "green"], hold: ["Hold", "neutral"], sell: ["Sell", "red"] } as const, ACTION: Record<string, string> = { new: "started coverage", up: "upgraded", down: "downgraded" };
+/** Where the log comes from, and what it cannot cover, in plain words. */
+function Feed({ feed, busy, onRefresh }: { feed: any; busy: boolean; onRefresh: () => void }) {
+  const none = arr<string>(feed?.none), il = none.filter((s) => s.endsWith(".TA")).length, other = none.length - il;
+  return <div className="card !p-4 text-xs space-y-1.5" data-testid="feed"><div className="flex items-center gap-3 flex-wrap"><b>Filled every night from Yahoo Finance</b>{feed && <span style={muted}>{ago(feed.at)}</span>}<button className="underline ml-auto" style={muted} data-testid="feed-refresh" disabled={busy} onClick={onRefresh}>{busy ? <Spinner /> : "Update now"}</button></div>
+    <p style={{ color: "var(--text-secondary)" }}>{!feed ? "The first update has not run yet." : feed.ok ? <>Ratings by analyst firms on the US stocks in your portfolios and in the week’s picks: {feed.covered} of {feed.asked} covered.</> : <span style={{ color: "var(--yellow)" }}>Yahoo did not answer in the last update ({feed.error}). What was logged before is shown.</span>}</p>
+    <p style={muted}>No free source publishes ratings for Tel Aviv listings{il ? ` (${il} of yours)` : ""} or funds{other ? `, and Yahoo has none for ${none.filter((s) => !s.endsWith(".TA")).slice(0, 4).join(", ")}${other > 4 ? ` +${other - 4}` : ""}` : ""}. Add those by hand.</p></div>;
+}
+
 function Picks() {
-  const [d, setD] = useState<any>(null), [err, setErr] = useState<string | null>(null), [add, setAdd] = useState(false);
+  const [d, setD] = useState<any>(null), [err, setErr] = useState<string | null>(null), [add, setAdd] = useState(false), [busy, setBusy] = useState(false), [show, setShow] = useState<"all" | "buy" | "sell" | "hold">("all"), [n, setN] = useState(20), [firms, setFirms] = useState(false);
   const load = useCallback(() => { setErr(null); return api("picks").then(setD).catch((e) => setErr(errMsg(e))); }, []);
   useEffect(() => { load(); }, [load]);
   const { ask } = useSafety();
   const remove = async (p: any) => { if (!(await ask({ title: `Remove this ${p.symbol} recommendation?`, body: "It will no longer count in the hit rate.", action: "Remove" }))) return; try { await api(`picks/${p.id}`, { method: "DELETE" }); await load(); } catch (e) { setErr(errMsg(e)); } };
-  const months = arr<number>(d?.months), who = (x: any) => [x.analyst, x.firm].filter(Boolean).join(", ");
+  const refresh = async () => { setBusy(true); setErr(null); try { await api("picks/refresh", { method: "POST" }); await load(); } catch (e) { setErr(errMsg(e)); } setBusy(false); };
+  const months = arr<number>(d?.months), who = (x: any) => [x.analyst, x.firm].filter(Boolean).join(", "), kind = (p: any) => (p.rating ?? (p.auto ? null : "buy")) as keyof typeof RATING | null;
+  const list = arr(d?.picks).filter((p: any) => show === "all" || kind(p) === show), scored = arr(d?.analysts).filter((a: any) => a.now.of > 0 || a.at.some((x: any) => x.of > 0));
   return <div className="space-y-4">
-    <div className="flex items-center text-xs">{d?.asOf && <span style={muted}>Prices to {d.asOf}</span>}<button className="btn-primary text-xs ml-auto" data-testid="add-pick" onClick={() => setAdd(true)}>+ Log recommendation</button></div>
+    <div className="flex items-center gap-3 flex-wrap text-xs"><Seg label="Ratings shown" value={show} onChange={(v) => { setShow(v); setN(20); }} testid={(v) => `rating-${v}`} options={[["all", "All"], ["buy", "Buy"], ["hold", "Hold"], ["sell", "Sell"]] as const} />{d?.asOf && <span style={muted}>Prices to {d.asOf}</span>}<button className="btn-primary text-xs ml-auto" data-testid="add-pick" onClick={() => setAdd(true)}>+ Log recommendation</button></div>
     <ErrorBox error={err} onRetry={load} />
-    {!d && !err ? <Skeleton rows={4} height={64} /> : d && (d.picks.length === 0 ? <Empty>No recommendations logged yet.</Empty> : <>
-      <div className="card !p-3" data-testid="analysts"><h2 className="text-sm font-semibold px-2 pt-1 pb-2">Beat SPY</h2><Table>
-        <thead><tr style={rowBorder}><Th>Analyst</Th><Th right>Picks</Th><Th right>So far</Th>{months.map((m) => <Th key={m} right>{term(m)}</Th>)}</tr></thead>
-        <tbody>{arr(d.analysts).map((a: any) => <tr key={who(a)} style={rowBorder}><Td color="var(--text)">{who(a)}</Td><Td right mono>{a.picks}</Td><Hit s={a.now} />{arr(a.at).map((s: any) => <Hit key={s.months} s={s} />)}</tr>)}</tbody></Table>
-        <p className="text-[12px] px-2 pt-2" style={muted}>Share of picks that beat SPY, and the average gap below it.</p></div>
+    {!d && !err ? <Skeleton rows={4} height={64} /> : d && <><Feed feed={d.feed} busy={busy} onRefresh={refresh} />{list.length === 0 ? <Empty>{d.picks.length ? "None with this rating." : "Nothing is logged yet. The next nightly run adds the ratings of the last 30 days."}</Empty> : <>
       <div className="card !p-3" data-testid="picks"><Table>
-        <thead><tr style={rowBorder}><Th>Pick</Th><Th right>Entry</Th><Th right>So far</Th>{months.map((m) => <Th key={m} right>{term(m)}</Th>)}<Th /></tr></thead>
-        <tbody>{arr(d.picks).map((p: any) => <tr key={p.id} data-testid={`pick-${p.id}`} style={rowBorder}>
+        <thead><tr style={rowBorder}><Th>Recommendation</Th><Th>Rating</Th><Th right>Entry</Th><Th right>So far</Th>{months.map((m) => <Th key={m} right>{term(m)}</Th>)}<Th /></tr></thead>
+        <tbody>{list.slice(0, n).map((p: any) => { const k = kind(p), r = k && RATING[k]; return <tr key={p.id} data-testid={`pick-${p.id}`} style={rowBorder}>
           <td className="px-3 py-2.5 text-xs" style={{ minWidth: 170 }}><Sym s={p.symbol} /> <span style={muted}>{p.name !== p.symbol ? p.name : ""}</span><span className="block text-[12px]" title={p.note ?? undefined}><Source url={p.url}>{who(p)}</Source> <span style={muted}>· {dateStr(p.recommendedOn)}</span></span></td>
+          <td className="px-3 py-2.5 text-xs whitespace-nowrap">{r ? <Badge tone={r[1]}>{r[0]}</Badge> : <span style={muted}>{p.grade ?? "—"}</span>}{(ACTION[p.action] || p.target) && <span className="block text-[11px] mt-1" style={muted}>{[ACTION[p.action], p.target ? `target ${p.targetBefore && p.targetBefore !== p.target ? `${usd(p.targetBefore)} → ` : ""}${usd(p.target)}` : null].filter(Boolean).join(" · ")}</span>}</td>
           <td className="px-3 py-2.5 text-right mono text-xs whitespace-nowrap">{p.entryPrice == null ? <span style={muted}>after the close</span> : <>{p.currency === "ILA" ? "₪" : "$"}{(p.currency === "ILA" ? p.entryPrice / 100 : p.entryPrice).toFixed(2)}<span className="block text-[11px]" style={muted}>{p.entryDate}</span></>}</td>
           {p.now ? <Versus ret={p.now.ret} spy={p.now.spy} /> : <Td right>—</Td>}{arr(p.checkpoints).map((c: any) => <Point key={c.months} c={c} />)}
-          <td className="px-3 py-2.5 text-right"><button aria-label={`Remove ${p.symbol} recommendation`} className="px-1 text-xs" style={muted} onClick={() => remove(p)}>✕</button></td></tr>)}</tbody></Table>
-        <p className="text-[12px] px-2 pt-2" style={muted}>The small figure is the gap to SPY in percentage points. Entry is the first close on or after the recommendation, adjusted for dividends and splits. Returns are in dollars.</p></div>
-    </>)}
+          <td className="px-3 py-2.5 text-right"><button aria-label={`Remove ${p.symbol} recommendation`} className="px-1 text-xs" style={muted} onClick={() => remove(p)}>✕</button></td></tr>; })}</tbody></Table>
+        {list.length > n && <button className="text-xs underline px-2 pt-2" style={muted} data-testid="more-picks" onClick={() => setN(n + 40)}>Show more ({list.length - n})</button>}
+        <p className="text-[12px] px-2 pt-2" style={muted}>The small figure is the gap to SPY in percentage points. Entry is the first close after the recommendation. Returns are in dollars, with dividends.</p></div>
+      {scored.length > 0 && <div className="card !p-3" data-testid="analysts"><h2 className="text-sm font-semibold px-2 pt-1 pb-2">Who was right</h2><Table>
+        <thead><tr style={rowBorder}><Th>Analyst or firm</Th><Th right>Logged</Th><Th right>So far</Th>{months.map((m) => <Th key={m} right>{term(m)}</Th>)}</tr></thead>
+        <tbody>{(firms ? scored : scored.slice(0, 8)).map((a: any) => <tr key={who(a)} style={rowBorder}><Td color="var(--text)">{who(a)}</Td><Td right mono>{a.picks}</Td><Hit s={a.now} />{arr(a.at).map((s: any) => <Hit key={s.months} s={s} />)}</tr>)}</tbody></Table>
+        {scored.length > 8 && <button className="text-xs underline px-2 pt-2" style={muted} onClick={() => setFirms(!firms)}>{firms ? "Show fewer" : `Show all ${scored.length}`}</button>}
+        <p className="text-[12px] px-2 pt-2" style={muted}>A buy is right when it beats SPY, a sell when it falls behind; a hold is not counted. Below each share is the average gap. A few weeks say little, and these stocks are ones the app had already picked, so judge by the later checkpoints.</p></div>}
+    </>}</>}
     {add && <PickForm onClose={() => setAdd(false)} onSaved={() => { setAdd(false); load(); }} />}
   </div>;
 }

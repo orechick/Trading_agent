@@ -4,6 +4,7 @@
  * the `reports` table, shown in the dashboard, and sent to Telegram when a bot is configured.
  */
 import { q, q1 } from "../db.js";
+import { SWITCH_RULE } from "./switching.js";
 import { dataHealth } from "../data/prices.js";
 import { currentViews } from "./signals.js";
 import { paperState } from "./learning.js";
@@ -34,7 +35,7 @@ export async function generateReport(kind: "daily" | "manual" = "daily"): Promis
   const working = health.providers.filter((p) => p.successes48h > 0).map((p) => p.name);
   L.push(working.length ? `Working price sources in the last 48h: ${working.join(", ")}.` : `No price source delivered data in the last 48h — the proposal below is based on older closes.`);
 
-  if (step) L.push(``, `## Tonight`, `${step.action === "keep" ? "Kept" : step.action === "update" ? "Updated" : "Switched to"} ${step.strategy}: ${step.reason}.${step.candidate && step.action === "keep" ? ` The new pick was ${step.candidate}${step.sure != null ? `, better with ${pct(step.sure, 0)} confidence (90% is needed)` : ""}.` : ""}`);
+  if (step) L.push(``, `## Tonight`, `${step.action === "keep" ? "Kept" : step.action === "update" ? "Updated" : "Switched to"} ${step.strategy}: ${step.reason}.${step.candidate && step.action === "keep" ? ` The new pick was ${step.candidate}${step.sure != null ? `, better with ${pct(step.sure, 0)} confidence (${pct(SWITCH_RULE.sure, 0)} is needed)` : ""}.` : ""}${step.turnover != null ? ` ${step.action === "keep" ? "Moving would have traded" : "This traded"} ${pct(step.turnover, 0)} of the money, for about $${Math.round((step.costUsd ?? 0) + (step.taxUsd ?? 0))} with tax.` : ""}`);
 
   if (t) {
     const ex = t.explain ?? {}, m = t.metrics ?? {};

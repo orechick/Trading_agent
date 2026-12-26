@@ -362,3 +362,28 @@ Muse delivers three data sets with `BRIDGE_TOKEN`: company shares (`rsu`), the I
 **Privacy.** No figure goes to a model prompt, a log line or an error message. Validation problems name fields only. Alerts carry no amounts.
 
 **API added:** `POST /api/bridge/wealth` (`?dryRun=1`), `GET /api/bridge/wealth`, `GET /api/bridge/wealth/schema`, `GET /api/wealth`, `PUT /api/wealth/settings`, `DELETE /api/wealth`.
+
+## v9 — steadier portfolio, open ranking, kept backtests, automatic analyst log (2026-12-26)
+
+**Cause of the 50% move on 24 December.** A backtest in Build also saved its settings for the nightly run, and new settings skipped the confidence and cost tests. Both are fixed: only `PUT /api/profile` changes the nightly settings, and it moves the same strategy inside the new limits.
+
+**Switching rule** (`SWITCH_RULE` in `engine/switching.ts`, replaces the one in v7). All four must hold: 90% confidence, 2 points a year ahead, expected gain (half of the past lead) above trading costs and tax, 28 days since the last change. New settings waive only the 28 days. The monthly update runs only when at least 5% of the money would move. Each decision stores its `checks`, turnover and cost, and Home shows them. The news review of a kept portfolio may move 10% at most and add one holding.
+
+Replay from February 2019, average of five starting days, SPY 14.9% a year. It replaces the table in v7, which used one starting day:
+
+| Rule | US 30, Israel 45, world 25 | Default mix | No country limits | Switches a year (first mix) |
+|---|---|---|---|---|
+| Always take the top strategy | 11.8% | 15.1% | 19.2% | 1.5 |
+| 90% confidence | 13.0% | 17.5% | 21.8% | 0.2 |
+| 90%, 2 points, 28 days (used) | 12.7% | 17.5% | 21.8% | 0.1 |
+| Never switch | 11.9% | 15.4% | 18.6% | 0 |
+
+Only companies in the indexes today are in the data, so the returns are too high. The comparison between the rules is the useful part.
+
+**Ranking** (`scoreParts`, `rankRows` in `engine/scenarios.ts`). Score = 40% of the early learning years + 60% of the later ones − 25% of the gap between them, plus trust from past forecasts when there is no learning cut-off. The order follows the score with no exceptions, and the page shows each part. Returns after the learning years are shown but not used.
+
+**Backtests** (`engine/builds.ts`, table `build_runs`). Every run is kept with its settings, up to three options and the ranking. The form is saved as a draft.
+
+**Analyst log** (`engine/ratings.ts`, `data/yf_ratings.py`). Rating changes of the last 30 days from Yahoo Finance for the US stocks in the portfolios and the picks of the last week, every night, no key. Entry is the first close after publication; a rating after 21:00 UTC counts from the next day. A buy is right when it beats SPY, a sell when it falls behind, a hold is not scored. There is no free source for Tel Aviv listings or funds.
+
+**API added:** `GET /api/build`, `PUT /api/build/draft`, `GET /api/build/:id`, `POST /api/build/:id/track`, `POST /api/profile/preview`, `POST /api/picks/refresh`. `POST /api/optimize` no longer changes the profile, and its result is `{ id, targetId }`.

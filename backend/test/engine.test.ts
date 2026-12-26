@@ -119,7 +119,11 @@ describe("scenario sweep", () => {
     expect(r.levels.map((l) => l.riskLevel)).toEqual([2, 5, 9]);
     for (const l of r.levels) {
       expect(l.best.score).toBeCloseTo(selectionScore(l.best.fitness.train, l.best.fitness.validation, 1), 9);
-      if (l.method === "single") for (const u of l.runnersUp) expect(u.score).toBeLessThanOrEqual(l.best.score);
+      // one order for everything: by score, which is the sum of the parts shown
+      for (const u of l.runnersUp) expect(u.score).toBeLessThanOrEqual(l.best.score);
+      expect(l.ranking![0]).toMatchObject({ place: 1, key: l.best.key }); expect(l.ranking!.slice(1, 6).map((x) => x.key)).toEqual(l.runnersUp.map((x) => x.key).slice(0, l.ranking!.length - 1));
+      l.ranking!.forEach((x, i, all) => { expect(x.place).toBe(i + 1); if (i) expect(x.score).toBeLessThanOrEqual(all[i - 1].score); expect(x.parts.early + x.parts.late + x.parts.uneven + x.parts.trust).toBeCloseTo(x.score, 9); });
+      if (l.method === "single") expect(l.best.origin).not.toBe("ensemble");
       else { expect(l.best.family).toBe("blend"); expect(l.best.origin).toBe("ensemble"); }
       expect(l.robustness).not.toBeNull();
       expect(l.robustness!.deflatedSharpe).toBeGreaterThanOrEqual(0); expect(l.robustness!.deflatedSharpe).toBeLessThanOrEqual(1);

@@ -5,7 +5,7 @@ import { generateReport } from "../engine/report.js";
 import { FAMILY_LABELS, ML_FEATURES, requiredHistory, ridgeModel, type Family } from "../engine/strategies.js";
 import { allProviders } from "../data/providers.js";
 import { deactivateAsset, listAssets, normalizeSymbol, sectorOf, upsertAsset } from "../data/universe.js";
-import { currentWeights, latestScenarios, loadPool, runScenarios, runSingleBacktest } from "../engine/scenarios.js";
+import { currentWeights, latestScenarios, loadPool, runScenarios, runSingleBacktest, SCORE } from "../engine/scenarios.js";
 import { collectSignals, currentViews, DEFAULT_SOURCE_WEIGHTS } from "../engine/signals.js";
 import { llmStatus } from "../engine/llmRouter.js";
 import { DEFAULT_PROFILE, evalDays, getProfile, paperState, proposeStrategies, sweepOptions, type Profile } from "../engine/learning.js";
@@ -27,6 +27,9 @@ import { generateExecutionPlan } from "../services/execution.js";
 
 import { buyList } from "../engine/buylist.js";
 import { followed } from "../engine/switching.js";
+import { getDraft, listBuilds, openBuild, previewSettings, saveBuild, saveDraft, settingsOf, trackBuild, type BuildOption } from "../engine/builds.js";
+import { feedStatus, refreshRatings } from "../engine/ratings.js";
+import { DEFAULT_FITNESS } from "../engine/metrics.js";
 import { addDevice, listAlerts, markSeen, notify, pushKey, removeDevice } from "../engine/watch.js";
 export const engine = Router();
 
@@ -148,18 +151,24 @@ async function learnYears() {
   return { min: first + 4, max: new Date().getUTCFullYear() - 1 };
 }
 engine.get("/api/profile", h(async (_req, res) => { const p = await getProfile(); res.json({ profile: p, evalDays: evalDays(p.horizonDays), learnYears: await learnYears() }); }));
+const profileFrom = (b: any, cur: Profile): Profile => ({
+  riskLevel: clampInt(b.riskLevel, 1, 10, cur.riskLevel),
+  horizonDays: clampInt(b.horizonDays, 7, 3650, cur.horizonDays),
+  backtestYears: clampInt(b.backtestYears, 3, 15, cur.backtestYears),
+  capital: { usd: Math.max(0, Number(b.capital?.usd ?? cur.capital.usd)) || 0, ils: Math.max(0, Number(b.capital?.ils ?? cur.capital.ils)) || 0 },
+  taxRate: Number.isFinite(Number(b.taxRate)) ? Math.max(0, Math.min(0.6, Number(b.taxRate))) : cur.taxRate,
+  ...searchSettings(b, cur),
+});
+/** The settings of the nightly run. Nothing else changes them. */
 engine.put("/api/profile", h(async (req, res) => {
-  const cur = await getProfile(), b = req.body ?? {};
-  const profile: Profile = {
-    riskLevel: clampInt(b.riskLevel, 1, 10, cur.riskLevel),
-    horizonDays: clampInt(b.horizonDays, 7, 3650, cur.horizonDays),
-    backtestYears: clampInt(b.backtestYears, 3, 15, cur.backtestYears),
-    capital: { usd: Math.max(0, Number(b.capital?.usd ?? cur.capital.usd)) || 0, ils: Math.max(0, Number(b.capital?.ils ?? cur.capital.ils)) || 0 },
-    taxRate: Number.isFinite(Number(b.taxRate)) ? Math.max(0, Math.min(0.6, Number(b.taxRate))) : cur.taxRate,
-    ...searchSettings(b, cur),
-  };
+  const profile = profileFrom(req.body ?? {}, await getProfile());
   await setSetting("profile", profile);
   res.json({ profile, evalDays: evalDays(profile.horizonDays) });
+}));
+/** What these settings would move in the followed portfolio, before the investor agrees to them. */
+engine.post("/api/profile/preview", h(async (req, res) => {
+  if (cycleRunning() || Object.values(jobs).some((j) => j?.state === "running")) return res.status(409).json({ error: "Another calculation is still running. Try again when it finishes." });
+  res.json(await previewSettings(profileFrom(req.body ?? {}, await getProfile())));
 }));
 
 // ---------- strategies, scenarios, backtests ----------
@@ -264,7 +273,7 @@ async function optimize(b: any, j: OptimizeJob) {
   const profile: Profile = { ...cur, riskLevel: clampInt(b.riskLevel, 1, 10, cur.riskLevel), horizonDays: clampInt(b.horizonDays, 7, 3650, cur.horizonDays),
     capital: { usd: Math.max(0, Number(b.capital?.usd ?? cur.capital.usd)) || 0, ils: Math.max(0, Number(b.capital?.ils ?? cur.capital.ils)) || 0 }, ...searchSettings(b, cur) };
   if (profile.capital.usd + profile.capital.ils <= 0) throw new Error("Enter an amount to invest, in dollars or shekels.");
-  await setSetting("profile", profile);
+  // a backtest is an experiment: the nightly settings change only when the investor says so (PUT /api/profile)
   const family = typeof b.family === "string" && b.family in FAMILY_LABELS ? (b.family as Family) : null, key = typeof b.strategyKey === "string" && b.strategyKey ? b.strategyKey : null;
   const sweep = { ...sweepOptions(profile),
     onProgress: (d: number, n: number, name: string) => { j.progress = d / n; j.stage = `Testing ${name}`; } };
@@ -272,27 +281,35 @@ async function optimize(b: any, j: OptimizeJob) {
   if (family || key) result = await runScenarios({ ...sweep, only: key ? (s) => s.key === key : (s) => s.family === family, riskLevels: [profile.riskLevel], persist: false });
   else {
     const last = await latestScenarios();
-    reused = !!last && last.horizonDays === profile.horizonDays && (last.learnUntil ?? null) === sweep.learnUntil && mixKey(last.mix) === mixKey(profile.mix) && last.maxStock === profile.maxStock && Date.now() - Date.parse(last.finishedAt) < 20 * 3600 * 1000 && !b.fresh;
+    reused = !!last && last.horizonDays === profile.horizonDays && (last.learnUntil ?? null) === sweep.learnUntil && mixKey(last.mix) === mixKey(profile.mix) && last.maxStock === profile.maxStock && !!last.levels[0]?.ranking && Date.now() - Date.parse(last.finishedAt) < 20 * 3600 * 1000 && !b.fresh;
     result = reused ? last! : await runScenarios({ ...sweep, trigger: "optimize" });
   }
   j.stage = "Models are reviewing the portfolio"; j.progress = 0.95;
   const p = await buildProposal(result, profile, { committee: b.committee !== false, origin: "optimizer", name: family ? `${FAMILY_LABELS[family]} ${today()}` : undefined });
-  // second and third place, from different methods so the choice is a real one
-  const pool = await loadPool(), full = await loadMatrix(), rule = await wealthRule().catch(() => null), seen = new Set([p.level.best.family]), alternatives: any[] = [];
+  // two more to choose from, the best of other methods so the choice is a real one; each keeps its true place in the ranking
+  const pool = await loadPool(), full = await loadMatrix(), rule = await wealthRule().catch(() => null), seen = new Set([p.level.best.family]), ranking = p.level.ranking ?? [];
+  const placeOf = (k: string) => ranking.find((x) => x.key === k)?.place;
+  const target = (await describeTarget(`WHERE id = $1`, [p.targetId]))!;
+  const options: BuildOption[] = [{ place: placeOf(p.level.best.key) ?? 1, key: p.level.best.key, name: p.level.best.name, riskLevel: p.level.riskLevel, score: p.level.best.score, metrics: p.level.best.metrics.test, weights: target.weights, models: target.explain?.committee?.consensusScore ?? null }];
   for (const r of p.level.runnersUp) {
-    if (alternatives.length === 2) break;
+    if (options.length === 3) break;
     if (seen.has(r.family) && !(family || key)) continue;
-    const spec = pool.find((s) => s.key === r.key); if (!spec) continue;
+    const spec = pool.find((s) => s.key === r.key), place = placeOf(r.key); if (!spec || !place) continue;
     seen.add(r.family);
-    alternatives.push({ strategyKey: r.key, name: r.name, riskLevel: p.level.riskLevel, metrics: r.metrics, weights: applyWealth(currentWeights(full, spec, pool, p.level.riskLevel, profile.mix, profile.maxStock), full, rule).weights });
+    options.push({ place, key: r.key, name: r.name, riskLevel: p.level.riskLevel, score: r.score, metrics: r.metrics.test, weights: applyWealth(currentWeights(full, spec, pool, p.level.riskLevel, profile.mix, profile.maxStock), full, rule).weights });
   }
-  const target = await describeTarget(`WHERE id = $1`, [p.targetId]);
-  await hideDraft(p.targetId);   // nothing is kept until the investor tracks it
-  return { target, tracked: false, tested: result.strategiesTested, learnUntil: result.learnUntil ?? null, rank: p.level.unseenRank ?? null, alternatives, spy: result.benchmark?.unseen ?? null, unseen: p.level.unseen ?? null, matched: p.level.matched ?? null, scenariosReused: reused };
+  const id = await saveBuild(settingsOf(profile, key ? `s:${key}` : family ? `f:${family}` : ""), { options, ranking, tested: result.strategiesTested, learnUntil: result.learnUntil ?? null, segments: result.segments, rank: p.level.unseenRank ?? null, spy: result.benchmark?.unseen ?? null,
+    unseen: p.level.unseen ?? null, matched: p.level.matched ?? null, forward: p.level.forward ?? [], robustness: p.level.robustness }, p.targetId);
+  await hideDraft(p.targetId);   // out of the portfolio lists until the investor tracks it; the run itself is kept
+  return { id, targetId: p.targetId, scenariosReused: reused };
 }
 
 engine.post("/api/optimize", h(async (req, res) => startJob("optimize", !!req.body?.wait, res, (j) => optimize(req.body ?? {}, j))));
 engine.get("/api/optimize/status", h(async (_req, res) => res.json({ job: jobs.optimize ?? null })));
+engine.get("/api/build", h(async (_req, res) => { const p = await getProfile(); res.json({ draft: await getDraft(), nightly: settingsOf(p), learnYears: await learnYears(), runs: await listBuilds(), score: { ...SCORE, marks: DEFAULT_FITNESS } }); }));
+engine.put("/api/build/draft", h(async (req, res) => { if (!req.body || typeof req.body !== "object" || JSON.stringify(req.body).length > 4000) return res.status(400).json({ error: "That draft cannot be saved." }); await saveDraft(req.body); res.json({ ok: true }); }));
+engine.get("/api/build/:id", h(async (req, res) => { const b = await openBuild(clampInt(req.params.id, 0, 1e9, 0)); return b ? res.json(b) : res.status(404).json({ error: "Backtest not found" }); }));
+engine.post("/api/build/:id/track", h(async (req, res) => { const id = await trackBuild(clampInt(req.params.id, 0, 1e9, 0), clampInt(req.body?.place, 1, 1000, 1)); return id ? res.status(201).json({ id }) : res.status(404).json({ error: "Backtest not found" }); }));
 
 /** Choose a strategy on prices up to a year, or take the one given, and report how it did afterwards. Nothing is saved. */
 async function forwardTest(b: any, j: OptimizeJob) {
@@ -357,7 +374,6 @@ engine.post("/api/portfolios/:id/archive", h(async (req, res) => ((await setArch
 engine.post("/api/portfolios/:id/restore", h(async (req, res) => ((await setArchived(idOf(req), false)) ? res.json({ ok: true }) : gone(res))));
 engine.post("/api/portfolios/:id/track", h(async (req, res) => {
   const id = idOf(req); if (!(await trackDraft(id))) return gone(res);
-  if (jobs.optimize?.result?.target?.id === id) jobs.optimize.result.tracked = true;
   res.json({ id });
 }));
 engine.delete("/api/portfolios/:id", h(async (req, res) => { const r = await deletePortfolio(idOf(req)); return r ? res.json({ ok: true, ...r }) : gone(res); }));
@@ -371,7 +387,8 @@ engine.get("/api/board", h(async (_req, res) => res.json(await listBoard())));
 engine.post("/api/board", h(async (req, res) => res.status(201).json({ id: await addMix(req.body ?? {}) })));
 engine.post("/api/board/:id/adopt", h(async (req, res) => { const id = await adoptMix(idOf(req)); return id ? res.json({ portfolioId: id }) : res.status(404).json({ error: "Mix not found" }); }));
 engine.delete("/api/board/:id", h(async (req, res) => ((await removeMix(idOf(req))) ? res.json({ ok: true }) : res.status(404).json({ error: "Mix not found" }))));
-engine.get("/api/picks", h(async (_req, res) => res.json(await listPicks())));
+engine.get("/api/picks", h(async (_req, res) => res.json({ ...(await listPicks()), feed: await feedStatus() })));
+engine.post("/api/picks/refresh", h(async (_req, res) => res.json(await refreshRatings())));
 engine.post("/api/picks", h(async (req, res) => res.status(201).json({ id: await addPick(req.body ?? {}) })));
 engine.delete("/api/picks/:id", h(async (req, res) => ((await removePick(idOf(req))) ? res.json({ ok: true }) : res.status(404).json({ error: "Recommendation not found" }))));
 

@@ -6,6 +6,7 @@ import webpush from "web-push";
 import { q, q1, getSetting, setSetting } from "../db.js";
 import { addDays, lastExpectedSession, today } from "../data/prices.js";
 import { earningsDates } from "../data/yfinance.js";
+import { refreshRatings } from "./ratings.js";
 import type { Decision } from "./switching.js";
 import { trackedSymbols, valuePortfolios } from "./valuation.js";
 import { defaultName } from "./portfolios.js";
@@ -50,6 +51,7 @@ export async function watchHoldings(night?: { decision: Decision; name: string |
     if (d.action !== "keep") out.push({ kind: "decision", symbol: String(night.targetId), day: t, title: `${d.action === "update" ? "Updated" : d.action === "start" ? "Started with" : "Switched to"} ${plainName(d.strategy)}`, detail: `${d.reason}${cost >= 1 ? ` · about $${Math.round(cost)} in costs and tax on paper` : ""}` });
     const packet = await q1<{ evidence: any[] }>(`SELECT evidence FROM review_packets ORDER BY created_at DESC LIMIT 1`);
     for (const e of packet?.evidence ?? []) if (e.kind === "filing" && e.date) out.push({ kind: "filing", symbol: e.symbol, day: String(e.date).slice(0, 10), title: `${e.symbol} filed a report`, detail: String(e.text).split(":")[0].slice(0, 140), url: e.url ?? null });
+    try { const f = await refreshRatings(); console.log("[analysts]", JSON.stringify({ ok: f.ok, asked: f.asked, covered: f.covered, added: f.added, error: f.error })); } catch (e) { console.warn("[analysts] skipped:", e instanceof Error ? e.message : e); }
     try {
       const stocks = (await q<{ symbol: string }>(`SELECT symbol FROM assets WHERE symbol = ANY($1) AND kind = 'stock'`, [symbols])).map((x) => x.symbol), dates = await earningsDates(stocks.slice(0, 80));
       if (Object.keys(dates).length) await setSetting("earnings", { at: new Date().toISOString(), dates });

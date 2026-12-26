@@ -6,6 +6,7 @@ import { dbReady } from "./db.js";
 import { runFallback } from "./engine/reviews.js";
 import { intradayRefresh, runCycle } from "./engine/cycle.js";
 import { pushPending } from "./engine/watch.js";
+import { feedStatus, refreshRatings } from "./engine/ratings.js";
 
 let lastIndicatorRun: { indicators: Awaited<ReturnType<typeof evaluateAllIndicators>>; ts: number } | null = null;
 let lastNewsRun: { ts: number } | null = null;
@@ -81,6 +82,8 @@ export function catchUp() {
       await q(`UPDATE runs SET status = 'interrupted', finished_at = now() WHERE status = 'running'`);
       const last = await q1<{ at: string | null }>(`SELECT max(started_at) AS at FROM runs WHERE kind = 'cycle' AND status = 'done'`);
       if (!last?.at || Date.parse(last.at) < lastScheduledRun().getTime()) { console.log("[boot] the last daily run is missing, catching up"); await runDailyCycle(); }
+      // the analyst log fills itself at night; on a server that never did, start it now
+      else if (!(await feedStatus())?.ok) console.log("[boot] analyst log", JSON.stringify(await refreshRatings()));
     } catch (err) { console.error("[boot] first cycle failed:", err); }
   }, 5000);
 }
