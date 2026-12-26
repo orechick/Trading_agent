@@ -5,7 +5,7 @@ import { generateReport } from "../engine/report.js";
 import { FAMILY_LABELS, ML_FEATURES, requiredHistory, ridgeModel, type Family } from "../engine/strategies.js";
 import { allProviders } from "../data/providers.js";
 import { deactivateAsset, listAssets, normalizeSymbol, sectorOf, upsertAsset } from "../data/universe.js";
-import { currentWeights, latestScenarios, loadPool, runScenarios, runSingleBacktest, SCORE } from "../engine/scenarios.js";
+import { currentWeights, latestScenarios, loadPool, runScenarios, runSingleBacktest, sameScenarios, SCORE } from "../engine/scenarios.js";
 import { collectSignals, currentViews, DEFAULT_SOURCE_WEIGHTS } from "../engine/signals.js";
 import { llmStatus } from "../engine/llmRouter.js";
 import { DEFAULT_PROFILE, evalDays, getProfile, paperState, proposeStrategies, sweepOptions, type Profile } from "../engine/learning.js";
@@ -18,7 +18,7 @@ import { applyWealth } from "../wealth/limits.js";
 import { saveWealthSettings, wealthRule, wealthView } from "../wealth/view.js";
 import { paperMoney, pricesUpdatedAt, trackedSymbols, race } from "../engine/valuation.js";
 import { cleanNews } from "../data/newsFilter.js";
-import { cleanMaxStock, cleanMix, mixKey } from "../engine/regions.js";
+import { cleanMaxStock, cleanMix } from "../engine/regions.js";
 import { comparePortfolios, createPortfolio, deletePortfolio, getBook, hideDraft, listBook, PERIODS, portfolioPerformance, portfolioRow, saveBook, setArchived, trackDraft, undoDelete } from "../engine/portfolios.js";
 import { addMix, addPick, adoptMix, listBoard, listPicks, removeMix, removePick } from "../engine/ideas.js";
 import { analyzePortfolio, writeOverview } from "../engine/analysis.js";
@@ -280,9 +280,8 @@ async function optimize(b: any, j: OptimizeJob) {
   let result = null, reused = false;
   if (family || key) result = await runScenarios({ ...sweep, only: key ? (s) => s.key === key : (s) => s.family === family, riskLevels: [profile.riskLevel], persist: false });
   else {
-    const last = await latestScenarios();
-    reused = !!last && last.horizonDays === profile.horizonDays && (last.learnUntil ?? null) === sweep.learnUntil && mixKey(last.mix) === mixKey(profile.mix) && last.maxStock === profile.maxStock && !!last.levels[0]?.ranking && Date.now() - Date.parse(last.finishedAt) < 20 * 3600 * 1000 && !b.fresh;
-    result = reused ? last! : await runScenarios({ ...sweep, trigger: "optimize" });
+    const last = b.fresh ? null : await sameScenarios({ ...profile, learnUntil: sweep.learnUntil });
+    reused = !!last; result = last ?? await runScenarios({ ...sweep, trigger: "optimize" });
   }
   j.stage = "Models are reviewing the portfolio"; j.progress = 0.95;
   const p = await buildProposal(result, profile, { committee: b.committee !== false, origin: "optimizer", name: family ? `${FAMILY_LABELS[family]} ${today()}` : undefined });

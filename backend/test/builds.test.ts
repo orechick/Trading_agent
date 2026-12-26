@@ -11,6 +11,7 @@ import { seedBuilds } from "../src/engine/builds.js";
 import { getProfile, rebalancePaper } from "../src/engine/learning.js";
 import { entryFrom, headlineFor, logRatings } from "../src/engine/ratings.js";
 import { firmName, ratingOf, readHeadline } from "../src/engine/headlines.js";
+import { sameScenarios } from "../src/engine/scenarios.js";
 import { listPicks, removePick } from "../src/engine/ideas.js";
 import { createPortfolio } from "../src/engine/portfolios.js";
 import { follow } from "../src/engine/switching.js";
@@ -54,6 +55,13 @@ describe("build runs", () => {
     await api(`portfolios/${a.id}`, "DELETE"); expect((await api(`build/${run}`)).tracked).toEqual({ [String(other)]: c.id });
     expect((await api(`build/${run}/track`, "POST", { place: 1 })).id).not.toBe(a.id);   // deleted by the investor, so tracking starts again
     expect((await api(`build/${run}/track`, "POST", { place: 77 })).http).toBe(404);
+  });
+  it("reuses a recent search under the same limits, even when it is not the last one", async () => {
+    const put = (id: string, params: object, hours: number, ranking: unknown = []) => q(`INSERT INTO runs (kind, status, params, summary, started_at, finished_at) VALUES ('scenarios', 'done', $1, $2, now(), now() - make_interval(hours => $3))`, [JSON.stringify(params), JSON.stringify({ tag: id, levels: [{ ranking }] }), hours]);
+    const a = { horizonDays: 182, learnUntil: "2022-12-31", mix: { us: 0.3, il: 0.45, world: 0.25 }, maxStock: 0.08 }, b = { ...a, mix: { us: 0, il: 1, world: 0 } }, none = { horizonDays: 90, learnUntil: null, mix: null, maxStock: 0.08 };
+    await put("old", none, 30); await put("a", a, 3); await put("b", b, 1);
+    expect(await sameScenarios(a)).toMatchObject({ tag: "a" }); expect(await sameScenarios(b)).toMatchObject({ tag: "b" }); expect(await sameScenarios(none)).toBeNull(); expect(await sameScenarios({ ...a, maxStock: 0.05 })).toBeNull();
+    await q(`DELETE FROM runs WHERE summary ? 'tag'`);
   });
   it("keeps the form as a draft", async () => {
     expect((await api("build")).draft).toBeNull(); expect((await api("build/draft", "PUT", { riskLevel: 3 })).ok).toBe(true); expect((await api("build")).draft.value).toEqual({ riskLevel: 3 });

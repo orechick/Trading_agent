@@ -387,6 +387,14 @@ export async function latestScenarios(): Promise<(ScenarioResult & { finishedAt:
   return r ? { ...r.summary, finishedAt: r.finished_at } : null;
 }
 
+/** A finished search under the same limits from the last 20 hours, so going back to earlier settings takes seconds and not minutes. */
+export async function sameScenarios(x: { horizonDays: number; learnUntil?: string | null; mix?: RegionMix | null; maxStock?: number | null }): Promise<ScenarioResult | null> {
+  const rows = await q<{ id: number; params: any }>(`SELECT id, params FROM runs WHERE kind = 'scenarios' AND status = 'done' AND finished_at > now() - interval '20 hours' ORDER BY id DESC`);
+  const hit = rows.find(({ params: p }) => p.horizonDays === x.horizonDays && (p.learnUntil ?? null) === (x.learnUntil ?? null) && mixKey(p.mix ?? null) === mixKey(x.mix ?? null) && p.maxStock === x.maxStock);
+  const s = hit && (await q1<{ summary: ScenarioResult }>(`SELECT summary FROM runs WHERE id = $1`, [hit.id]))?.summary;
+  return s?.levels[0]?.ranking ? s : null;   // searches from before scores were kept are run again
+}
+
 /** What happened after a cut-off date: results per holding period, the test metrics and the plain alternative. */
 function unseenView(m: PriceMatrix, curve: Curve, learnUntil: string) {
   const end = curve.dates[curve.dates.length - 1], start = curve.dates.find((d) => d > learnUntil);
