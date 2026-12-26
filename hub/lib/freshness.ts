@@ -2,6 +2,7 @@ import { getSetting, q1 } from "./db";
 import { flexConfigured } from "./investments";
 import { FUND_KINDS } from "./funds";
 import { STALE_DAYS, knownOn, netWorth } from "./queries";
+import { recheckDate } from "./rsu";
 import { lastSync } from "./sync";
 
 export type Level = "ok" | "late" | "stale" | "missing";
@@ -14,6 +15,8 @@ export interface Source {
   level: Level;
   /** What the user should do; empty when nothing is needed. */
   action: string;
+  /** The action is a suggestion: the figure is good without it. */
+  optional?: boolean;
 }
 
 const DAY = 86_400_000;
@@ -31,12 +34,13 @@ const oldest = (dates: (string | null)[]) => (dates.some((d) => !d) ? null : ((d
 
 /** Every place the Hub's numbers come from, how current it is, and what to do when it falls behind. */
 export async function dataSources(): Promise<Source[]> {
-  const [nw, sync, synced, mail, lastDoc] = await Promise.all([
+  const [nw, sync, synced, mail, lastDoc, rateOn] = await Promise.all([
     netWorth(),
     lastSync(),
     q1<{ at: Date | null }>("SELECT max(finished_at) AS at FROM sync_log WHERE ok = true"),
     getSetting<string | null>("mail_checked_at", null),
     q1<{ at: Date | null }>("SELECT max(uploaded_at) AS at FROM documents"),
+    getSetting<string | null>("usd_ils_on", null),
   ]);
   const out: Source[] = [];
   const add = (key: string, name: string, how: string, asOf: string | null, late: number, stale: number, action: string) => {
@@ -62,20 +66,25 @@ export async function dataSources(): Promise<Source[]> {
   if (ibi.length) add("ibi", "תיק IBI", "דוח חודשי במייל או משיכה של Muse", oldestOf(ibi), STALE_DAYS, 65, "לא הגיע דוח חדש מ-IBI. לבדוק את המייל, כולל ספאם");
   // Cash next to employer stock, and any other broker that Muse reads.
   for (const a of group(["brokerage"]).filter((x) => !/ibi|ibkr|interactive/i.test(`${x.provider} ${x.name}`))) {
-    add(`brokerage:${a.id}`, a.name, "משיכה של Muse · חודשי", knownOn(a), STALE_DAYS, 65, "לבקש מ-Muse משיכה חדשה");
+    add(`brokerage:${a.id}`, a.name, a.source === "market" ? "מזומן קבוע × שער הדולר · כל יום" : "משיכה חד-פעמית של Muse", knownOn(a), a.source === "market" ? 5 : STALE_DAYS, a.source === "market" ? 14 : 65,
+      a.source === "market" ? "שער הדולר לא התעדכן" : "לבקש מ-Muse משיכה חדשה");
   }
   const ibkr = group(["brokerage"], /ibkr|interactive/i);
   if (ibkr.length || !flexConfigured()) {
     add("ibkr", "Interactive Brokers", "דוח Flex · אוטומטי, כל יום", ibkr.length ? oldest(ibkr.map((a) => a.as_of)) : null, 5, 14,
       flexConfigured() ? "המשיכה מ-IBKR נכשלת. הפרטים בהגדרות" : "להוסיף ב-Vercel את IBKR_FLEX_TOKEN ו-IBKR_FLEX_QUERY_ID");
   }
+  if (nw.accounts.some((a) => a.currency === "USD")) add("fx", "שער הדולר", "מחיר שוק · כל יום", rateOn, 5, 14, "השער לא התעדכן, והנכסים הדולריים מחושבים לפי שער ישן");
   for (const a of group(["rsu"])) {
     const name = a.symbol ? `מניות ${a.symbol}` : a.name;
-    add(`rsu:${a.id}`, name, "מספר מניות × מחיר חי · כל יום", a.as_of, 5, 14, "מחיר המניה לא התקבל מפרויקט המסחר");
+    add(`rsu:${a.id}`, name, "מניות × מחיר × שער הדולר · כל יום, בלי כניסה לברוקר", a.as_of, 5, 14, "מחיר המניה לא התקבל מפרויקט המסחר");
     const last = out[out.length - 1];
     if (last.level !== "ok") continue;
-    if (!a.verified_on) last.action = `מספר המניות לא מאומת. מחכה למשיכה של Muse מ-${a.provider || "הברוקר"}`;
-    else if (ageDays(a.verified_on) > STALE_DAYS) { last.level = "late"; last.action = `מספר המניות אומת לפני ${ageDays(a.verified_on)} ימים. לבקש מ-Muse משיכה חדשה`; }
+    if (!a.verified_on) last.action = `מספר המניות לא מאומת. מחכה למשיכה חד-פעמית של Muse מ-${a.provider || "הברוקר"}`;
+    else if (ageDays(recheckDate(a.verified_on)) >= 0) {
+      last.optional = true;
+      last.action = `רשות: עברה חצי שנה מהבדיקה ב-${a.provider || "ברוקר"}. אפשר לוודא מזומן מדיבידנדים, מענקים חדשים ומספר מניות`;
+    }
   }
   if (nw.mortgage > 0) {
     const home = group(["real_estate"]);

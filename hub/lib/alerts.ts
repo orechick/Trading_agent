@@ -41,6 +41,7 @@ const SOURCE_ACTION: Record<string, () => AlertAction> = {
   ibi: () => ({ kind: "link", label: "עדכן שווי", href: "/investments?update=1#bulk" }),
   ibkr: () => (flexConfigured() ? { kind: "flex", label: "משוך עכשיו" } : { kind: "link", label: "איך מחברים", href: "/settings#freshness" }),
   rsu: () => ({ kind: "link", label: "פתח מניות", href: "/shares" }),
+  fx: () => ({ kind: "link", label: "פרטים", href: "/settings#freshness" }),
   home: () => ({ kind: "link", label: "מלא שאלון", href: "/home" }),
 };
 /** Keys may name one item of a group, as in "fund:<company>". */
@@ -53,7 +54,7 @@ const iso = (s: string) => `\u2068${s}\u2069`;
 
 /** Everything that needs the user, most urgent first, without what they postponed. */
 export async function loadAlerts(now: string): Promise<Alert[]> {
-  const [biz, matches, unlinked, expiring, budgets, large, spikes, sources, snoozed, held, dates, stock, rates, owed] = await Promise.all([
+  const [biz, matches, unlinked, expiring, budgets, large, spikes, sources, snoozed, held, dates, stock, rates, owed, unrecorded] = await Promise.all([
     q<{ business_name: string }>(
       `SELECT t.business_name FROM transactions t JOIN tx_meta m USING (transaction_id)
        WHERE m.is_business AND NOT t.is_excluded AND t.cashflow_month >= $1
@@ -75,6 +76,11 @@ export async function loadAlerts(now: string): Promise<Alert[]> {
     holdings(),
     q<{ id: number; label: string; before_pct: string; after_pct: string; noticed_on: string }>("SELECT id, label, before_pct, after_pct, to_char(noticed_on, 'YYYY-MM-DD') AS noticed_on FROM rate_changes WHERE noticed_on > current_date - 30 ORDER BY id DESC LIMIT 4"),
     debts(),
+    // Money from a share sale after the broker pull, with no sale recorded in the three weeks before it.
+    q<{ transaction_id: string; amount: string; on_day: string }>(
+      `SELECT t.transaction_id, t.amount, to_char(t.tx_date, 'YYYY-MM-DD') AS on_day FROM cash_tx t
+       WHERE t.is_income AND t.income_kind = 'rsu' AND t.tx_date > (SELECT min(verified_on) FROM investment_accounts WHERE active AND kind = 'rsu')
+         AND NOT EXISTS (SELECT 1 FROM rsu_sales s WHERE s.sold_on BETWEEN t.tx_date - 21 AND t.tx_date) ORDER BY t.tx_date DESC LIMIT 3`),
   ]);
   const out: Alert[] = [];
   // Legal deadlines come first: among equally urgent alerts the order here is kept.
@@ -88,7 +94,7 @@ export async function loadAlerts(now: string): Promise<Alert[]> {
   for (const s of sources) {
     const action = sourceAction(s);
     if (!action) continue;
-    const text = s.level === "missing" ? `${iso(s.name)}: אין נתון` : s.level === "ok" ? `${iso(s.name)}: הנתון לא מאומת` : `${iso(s.name)}: לא עודכן כבר ${ageDays(s.asOf!)} ימים`;
+    const text = s.level === "missing" ? `${iso(s.name)}: אין נתון` : s.optional ? `${iso(s.name)}: אפשר לבדוק שוב אצל הברוקר` : s.level === "ok" ? `${iso(s.name)}: הנתון לא מאומת` : `${iso(s.name)}: לא עודכן כבר ${ageDays(s.asOf!)} ימים`;
     out.push({ key: `source:${s.key}:${s.level}`, group: "נתונים", text, detail: s.action, href: "/settings#freshness", tone: s.level === "stale" ? "neg" : s.level === "ok" ? "muted" : "warn", action });
   }
   for (const h of stock) {
@@ -98,6 +104,12 @@ export async function loadAlerts(now: string): Promise<Alert[]> {
     out.push({
       key: `vest:${h.account.id}:${next[0].vest_on}`, group: "כסף", text: `הבשלה ב-${dateLabel(next[0].vest_on)}: ${shares.toLocaleString("he-IL", { maximumFractionDigits: 1 })} מניות ${iso(h.account.symbol ?? "")}`,
       detail: `בערך ${ils(shares * h.price * h.rate)} לפני מס`, href: "/shares", tone: "warn", action: { kind: "link", label: "פרטים", href: "/shares" },
+    });
+  }
+  for (const s of unrecorded) {
+    out.push({
+      key: `rsu-sale:${s.transaction_id}`, group: "כסף", text: `נכנסו ${ils(Number(s.amount))} ממכירת מניות ב-${dateLabel(s.on_day)}`, detail: "המכירה לא רשומה, ולכן מספר המניות וה-RSU בשווי הנקי גבוהים מדי",
+      href: "/shares", tone: "warn", action: { kind: "link", label: "רשום מכירה", href: "/shares" },
     });
   }
   for (const c of rates) {

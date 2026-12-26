@@ -1,4 +1,4 @@
-import { getSetting, q, q1, setSetting } from "./db";
+import { getSetting, q, q1, setSetting, transaction } from "./db";
 import { sharePrice, usdIls } from "./backend";
 import { today } from "./format";
 
@@ -13,17 +13,19 @@ async function boiRate(): Promise<number | null> {
   }
 }
 
+const saveRate = (rate: number) => Promise.all([setSetting("usd_ils", rate), setSetting("usd_ils_on", today())]);
+
 export async function fxRate(currency: string): Promise<number | null> {
   if (currency === "ILS") return 1;
   if (currency !== "USD") return null;
   const live = await usdIls();
   if (live) {
-    await setSetting("usd_ils", live);
+    await saveRate(live);
     return live;
   }
   const official = await boiRate();
   if (official) {
-    await setSetting("usd_ils", official);
+    await saveRate(official);
     return official;
   }
   return getSetting<number | null>("usd_ils", null);
@@ -141,11 +143,70 @@ export const isSymbol = (s: string) => /^[A-Z][A-Z.]{0,9}$/.test(s);
 const plausible = (before: number, after: number) => before <= 0 || (after / before > 0.6 && after / before < 1.67);
 
 /**
+ * Share counts and vest schedules come from one broker pull and are not read again. A vest whose date has come joins
+ * the held shares here. Returns how much each account's count grew, as a ratio.
+ */
+export async function applyVests(): Promise<Map<number, number>> {
+  const grown = new Map<number, number>();
+  await transaction(async () => {
+    const due = await q<{ id: number; account_id: number; shares: string }>(
+      `UPDATE rsu_vests v SET vested = true, projected = true FROM rsu_grants g, investment_accounts a
+       WHERE g.id = v.grant_id AND a.id = g.account_id AND a.active AND a.verified_on IS NOT NULL AND NOT v.vested AND v.vest_on <= $1
+       RETURNING v.id, g.account_id, v.shares`, [today()]);
+    for (const accountId of new Set(due.map((d) => d.account_id))) {
+      const past = await q1<{ kept: string | null }>(
+        `SELECT 1 - sum(shares_withheld) / nullif(sum(shares), 0) AS kept FROM (
+           SELECT v.shares, v.shares_withheld FROM rsu_vests v JOIN rsu_grants g ON g.id = v.grant_id
+           WHERE g.account_id = $1 AND v.vested AND NOT v.projected AND v.shares_withheld IS NOT NULL ORDER BY v.vest_on DESC LIMIT 4) recent`, [accountId]);
+      const kept = past?.kept == null ? 1 : Math.min(1, Math.max(0, Number(past.kept)));
+      let gross = 0;
+      let net = 0;
+      for (const d of due.filter((x) => x.account_id === accountId)) {
+        const added = Math.round(Number(d.shares) * kept * 1e4) / 1e4;
+        gross += Number(d.shares);
+        net += added;
+        await q("UPDATE rsu_vests SET added_shares = $2 WHERE id = $1", [d.id, added]);
+      }
+      const row = await q1<{ shares: string }>(
+        "UPDATE investment_accounts SET shares = coalesce(shares, 0) + $2, unvested_shares = greatest(0, unvested_shares - $3) WHERE id = $1 RETURNING shares", [accountId, net, gross]);
+      const before = Number(row!.shares) - net;
+      if (before > 0) grown.set(accountId, Number(row!.shares) / before);
+    }
+  });
+  return grown;
+}
+
+/** What the Hub itself changed in a share count after a day: vests by the schedule, less sales the user typed. */
+export async function shareDrift(accountId: number, asOf: string): Promise<{ net: number; vested: number }> {
+  const r = await q1<{ added: string; vested: string; sold: string }>(
+    `SELECT (SELECT coalesce(sum(v.added_shares), 0) FROM rsu_vests v JOIN rsu_grants g ON g.id = v.grant_id WHERE g.account_id = $1 AND v.projected AND v.vest_on > $2) AS added,
+       (SELECT coalesce(sum(v.shares), 0) FROM rsu_vests v JOIN rsu_grants g ON g.id = v.grant_id WHERE g.account_id = $1 AND v.projected AND v.vest_on > $2) AS vested,
+       (SELECT coalesce(sum(shares), 0) FROM rsu_sales WHERE account_id = $1 AND sale_ref LIKE 'manual:%' AND sold_on > $2) AS sold`, [accountId, asOf]);
+  return { net: Number(r!.added) - Number(r!.sold), vested: Number(r!.vested) };
+}
+
+/** Dollar cash next to employer stock: the amount is fixed until the next broker check, the exchange rate is not. */
+async function refreshStaticCash(): Promise<string[]> {
+  const problems: string[] = [];
+  const rows = await q<{ id: number; name: string; value: string; pulled_on: string }>(
+    `SELECT a.id, a.name, s.value, to_char(coalesce(s.pulled_on, s.as_of), 'YYYY-MM-DD') AS pulled_on FROM investment_accounts a
+     JOIN LATERAL (SELECT value, pulled_on, as_of FROM investment_snapshots WHERE account_id = a.id ORDER BY as_of DESC LIMIT 1) s ON true
+     WHERE a.active AND a.kind = 'brokerage' AND a.currency = 'USD' AND a.agent_ref IS NOT NULL
+       AND EXISTS (SELECT 1 FROM positions p WHERE p.account_id = a.id) AND NOT EXISTS (SELECT 1 FROM positions p WHERE p.account_id = a.id AND p.symbol <> 'CASH')`);
+  for (const a of rows) {
+    const error = await writeSnapshot(a.id, Number(a.value), "USD", today(), "market", { pulledOn: a.pulled_on });
+    if (error) problems.push(`${a.name}: ${error}`);
+  }
+  return problems;
+}
+
+/**
  * Values accounts held as shares at the live price. An RSU account that has a dollar value but no share count yet gets
  * an estimate (value ÷ price), marked as such until the user enters the real number.
  */
 export async function syncShares(): Promise<string[]> {
-  const problems: string[] = [];
+  const grown = await applyVests();
+  const problems = await refreshStaticCash();
   const rows = await q<{ id: number; name: string; symbol: string | null; shares: string | null; value: string | null }>(
     `SELECT a.id, a.name, a.symbol, a.shares, s.value FROM investment_accounts a
      LEFT JOIN LATERAL (SELECT value FROM investment_snapshots WHERE account_id = a.id ORDER BY as_of DESC LIMIT 1) s ON true
@@ -166,7 +227,8 @@ export async function syncShares(): Promise<string[]> {
       continue;
     }
     const value = Number(a.shares) * quote.price;
-    if (!plausible(last, value)) {
+    // Compared per share, so that a large vest is not taken for a bad price.
+    if (!plausible(last * (grown.get(a.id) ?? 1), value)) {
       problems.push(`${symbol}: שינוי חריג במחיר, השווי לא עודכן`);
       continue;
     }

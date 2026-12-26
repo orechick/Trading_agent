@@ -426,6 +426,10 @@ CREATE TABLE IF NOT EXISTS hub.rsu_sales (
   gain_usd numeric(14,2),
   UNIQUE (account_id, sale_ref)
 );
+-- Vested by its date in the schedule since the last broker pull, not reported by the broker. added_shares is what
+-- joined the share count: the vest, less the part the broker withheld for tax at earlier vests.
+ALTER TABLE hub.rsu_vests ADD COLUMN IF NOT EXISTS projected boolean NOT NULL DEFAULT false;
+ALTER TABLE hub.rsu_vests ADD COLUMN IF NOT EXISTS added_shares numeric(14,4);
 
 -- What a brokerage account holds now (each pull replaces the previous one), and its yearly tax figures.
 CREATE TABLE IF NOT EXISTS hub.positions (

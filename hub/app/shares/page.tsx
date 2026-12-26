@@ -1,7 +1,8 @@
 import { ActionForm } from "@/components/ActionForm";
 import { Submit } from "@/components/Submit";
 import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
-import { addVests, deleteVest, setShares } from "@/lib/actions";
+import { addVests, deleteSale, deleteVest, recordSale, setShares } from "@/lib/actions";
+import { getSetting } from "@/lib/db";
 import { dateLabel, ils, pct, today } from "@/lib/format";
 import { daysTo, exposure, holdings } from "@/lib/rsu";
 
@@ -10,7 +11,7 @@ const usd = (n: number | null) => (n === null ? "חסר" : `$${n.toLocaleString(
 
 export default async function SharesPage() {
   const list = await holdings();
-  const exp = await exposure(list);
+  const [exp, rateOn] = await Promise.all([exposure(list), getSetting<string | null>("usd_ils_on", null)]);
   const now = today();
   const unsure = list.filter((h) => !h.verified).map((h) => h.account.symbol).join(", ");
   const settled = list.filter((h) => h.settled).map((h) => h.account.symbol).join(", ");
@@ -19,6 +20,7 @@ export default async function SharesPage() {
   return (
     <>
       <PageHeader title="מניות מהעבודה" subtitle="כל הסכומים לפני מס. במכירה ינוכה מס, והסכום שיגיע לבנק יהיה נמוך יותר" />
+      <p className="-mt-2 mb-4 text-sm text-muted">השווי מחושב כל יום: מספר מניות × מחיר המניה × שער הדולר{list[0]?.rate ? <> (<bdi>{list[0].rate.toFixed(3)}</bdi>{rateOn ? `, ${dateLabel(rateOn)}` : ""})</> : null}. מספר המניות ולוח ההבשלה נקראים מהברוקר פעם אחת.</p>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="שווי המניות" value={ils(exp.stock)} hint={unsure ? `${unsure} לפי אומדן, לא מאומת` : "מניות שהבשילו"} tone={unsure ? "warn" : undefined} />
         <Stat label="חלק מההשקעות והחיסכון" value={pct(exp.ofInvested)} hint="תלוי בשתי החברות שגם משלמות משכורת" tone={exp.ofInvested > 25 ? "warn" : undefined} />
@@ -41,14 +43,37 @@ export default async function SharesPage() {
               <div><dt className="text-xs text-muted">מחיר מניה</dt><dd className="font-semibold"><bdi>{usd(h.price)}</bdi></dd><dd className="text-xs text-muted">{dateLabel(h.account.as_of)}</dd></div>
             </dl>
             {h.verified ? null : <p className="mt-3 text-sm text-warn">המספר חושב מסכום מעוגל, ואולי כולל מניות שעוד לא הבשילו. הוא יוחלף כשיגיעו הנתונים מ-<bdi>{h.account.provider || "הברוקר"}</bdi>.</p>}
+            {h.verified ? (
+              <p className="mt-3 text-sm"><bdi>{count(h.account.shares ?? 0)} × {usd(h.price)} × {h.rate.toFixed(3)} = {ils(h.account.value_ils)}</bdi></p>
+            ) : null}
+            {h.cash ? <p className="mt-1 text-sm">מזומן בחשבון: <bdi>{usd(h.cash.value)}</bdi> ({ils(h.cash.value_ils)}), לפי הבדיקה ב-{dateLabel(h.cash.pulled_on)}. דיבידנדים שנכנסו מאז לא נספרים.</p> : null}
+            {(() => {
+              const p = h.vests.filter((v) => v.projected);
+              return p.length ? <p className="mt-1 text-sm">כולל {count(p.reduce((s, v) => s + (v.added_shares ?? 0), 0))} מניות שהבשילו לפי הלוח מאז הבדיקה{p.some((v) => v.added_shares !== null && v.added_shares < v.shares) ? ", אחרי ניכוי מניות למס לפי ההבשלות הקודמות" : ""}.</p> : null;
+            })()}
             {h.settled ? <p className="mt-3 text-sm">כל המניות הבשילו, ואין הבשלות נוספות.</p> : null}
             {h.account.broker_note ? <p className="mt-2 text-xs text-muted">{h.account.broker_note}</p> : null}
+            {h.recheckOn ? <p className="mt-2 text-xs text-muted">בדיקה נוספת אצל הברוקר היא רשות, החל מ-{dateLabel(h.recheckOn)}.</p> : null}
             {h.missing.length ? <p className="mt-2 text-xs text-muted">חסר לתכנון מס: {h.missing.join(", ")}.</p> : null}
             {h.sales.length ? (
               <details className="mt-3"><summary className="cursor-pointer text-sm font-medium text-brand">מכירות ({h.sales.length})</summary>
-                <div className="overflow-x-auto"><table className="tbl mt-2"><thead><tr><th>תאריך</th><th>מניות</th><th>מחיר</th><th>תמורה מחושבת</th><th>רווח</th><th>מס שנוכה</th></tr></thead><tbody>
-                  {h.sales.map((s) => <tr key={s.sale_ref}><td>{dateLabel(s.sold_on)}</td><td>{count(s.shares)}</td><td><bdi>{usd(s.price)}</bdi></td><td><bdi>{usd(s.proceeds_usd ?? (s.price === null ? null : s.price * s.shares))}</bdi></td><td><bdi>{usd(s.gain_usd)}</bdi></td><td>{s.tax_withheld_ils === null ? "חסר" : ils(s.tax_withheld_ils)}</td></tr>)}
+                <div className="overflow-x-auto"><table className="tbl mt-2"><thead><tr><th>תאריך</th><th>מניות</th><th>מחיר</th><th>תמורה מחושבת</th><th>רווח</th><th>מס שנוכה</th><th /></tr></thead><tbody>
+                  {h.sales.map((s) => <tr key={s.sale_ref}><td>{dateLabel(s.sold_on)}</td><td>{count(s.shares)}</td><td><bdi>{usd(s.price)}</bdi></td><td><bdi>{usd(s.proceeds_usd ?? (s.price === null ? null : s.price * s.shares))}</bdi></td><td><bdi>{usd(s.gain_usd)}</bdi></td><td>{s.tax_withheld_ils === null ? "חסר" : ils(s.tax_withheld_ils)}</td><td>{s.sale_ref.startsWith("manual:") ? <form action={deleteSale}><input type="hidden" name="account_id" value={h.account.id} /><input type="hidden" name="sale_ref" value={s.sale_ref} /><Submit className="btn-danger" pendingText="…">מחק</Submit></form> : null}</td></tr>)}
                 </tbody></table></div>
+              </details>
+            ) : null}
+            {h.verified ? (
+              <details className="mt-3">
+                <summary className="cursor-pointer text-sm font-medium text-brand">מכרתי מניות</summary>
+                <ActionForm action={recordSale} className="mt-2">
+                  <input type="hidden" name="account_id" value={h.account.id} />
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <label><span className="label">כמה מניות</span><input name="shares" type="number" min="0" step="any" className="input" required /></label>
+                    <label><span className="label">תאריך</span><input name="sold_on" type="date" max={now} className="input" required /></label>
+                    <label><span className="label">מחיר בדולר (רשות)</span><input name="price" type="number" min="0" step="any" className="input" /></label>
+                    <div className="self-end"><Submit>רשום</Submit></div>
+                  </div>
+                </ActionForm>
               </details>
             ) : null}
             {h.vests.length || h.settled ? null : (
@@ -98,7 +123,7 @@ export default async function SharesPage() {
           <div className="overflow-x-auto"><table className="tbl"><thead><tr><th>מענק</th><th>הענקה</th><th>הבשלה</th><th>מניות</th><th>מחיר בהענקה</th><th>מחיר בהבשלה</th><th>מס שנוכה</th><th>24 חודשים מההענקה</th></tr></thead><tbody>
             {list.flatMap((h) => h.vests.map((v) => (
               <tr key={`${h.account.id}:${v.grant_ref}:${v.vest_on}`}>
-                <td><bdi>{h.account.symbol} {v.grant_ref}</bdi></td><td>{dateLabel(v.granted_on) || "חסר"}</td><td>{dateLabel(v.vest_on)}</td><td>{count(v.shares)}</td><td><bdi>{usd(v.grant_fmv)}</bdi></td>
+                <td><bdi>{h.account.symbol} {v.grant_ref}</bdi></td><td>{dateLabel(v.granted_on) || "חסר"}</td><td>{dateLabel(v.vest_on)}{v.projected ? <span className="text-xs text-muted"> · לפי הלוח</span> : null}</td><td>{count(v.shares)}</td><td><bdi>{usd(v.grant_fmv)}</bdi></td>
                 <td>{v.vested ? <bdi>{usd(v.vest_fmv)}</bdi> : "—"}</td><td>{v.vested ? <bdi>{usd(v.tax_withheld_usd)}</bdi> : "—"}</td>
                 <td>{v.capital_from ? <Chip tone={v.capital_from <= now ? "pos" : "warn"}>{v.capital_from <= now ? "עברו" : dateLabel(v.capital_from)}</Chip> : "—"}</td>
               </tr>

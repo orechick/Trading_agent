@@ -300,9 +300,9 @@ export interface InvestmentAccount {
   included: boolean;
 }
 
-/** The day a value was last confirmed: its pull date, unless the report was already old then (same rule as account_values). */
-export const knownOn = (a: Pick<InvestmentAccount, "pulled_on" | "as_of">): string | null => {
-  if (!a.pulled_on || !a.as_of) return a.as_of;
+/** The day a value was last confirmed: the price date when the Hub computes it from a live price; else its pull date, unless the report was already old then (same rule as account_values). */
+export const knownOn = (a: Pick<InvestmentAccount, "pulled_on" | "as_of" | "source">): string | null => {
+  if (!a.pulled_on || !a.as_of || a.source === "market") return a.as_of;
   const published = new Date(Date.parse(a.as_of) + 45 * 86_400_000).toISOString().slice(0, 10);
   return a.pulled_on < published ? a.pulled_on : published;
 };

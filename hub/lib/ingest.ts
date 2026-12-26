@@ -3,7 +3,7 @@ import { q, q1, transaction } from "./db";
 import { today } from "./format";
 import { FUND_KINDS, providerName, type FundDetails } from "./funds";
 import { mergeHome } from "./home";
-import { LIQUID_KINDS, isSymbol, writeSnapshot } from "./investments";
+import { shareDrift, syncShares, LIQUID_KINDS, isSymbol, writeSnapshot } from "./investments";
 import { LOAN_KINDS } from "./loans";
 
 export const SCHEMA_VERSION = 1;
@@ -274,12 +274,20 @@ async function rsu(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
   } else if (known?.provider && providerName(known.provider) !== broker) {
     throw new Bad(`${symbol} is held at ${known.provider}, not ${broker}; if it moved, send "setBroker": true`);
   }
-  const held = r.need("vestedSharesHeld", r.num("vestedSharesHeld", { min: 0, max: 1e7 }));
+  const reportedHeld = r.need("vestedSharesHeld", r.num("vestedSharesHeld", { min: 0, max: 1e7 }));
   const unvested = r.num("unvestedShares", { min: 0, max: 1e7 });
   const warnings: string[] = [];
   const a = (await findAccount(r, `agent:rsu:${symbol}`, { provider: "", kinds: ["rsu"], owner: null, symbol })) ??
     (await q1<Row>("INSERT INTO investment_accounts (name, provider, kind, owner, currency, liquid, symbol, agent_ref) VALUES ($1,$2,'rsu','אור','USD',false,$3,$4) RETURNING id, currency, shares, shares_estimated, NULL AS last",
       [`RSU ${symbol}`, broker, symbol, `agent:rsu:${symbol}`]))!;
+
+  // The first broker count replaces the user's estimate; later ones are checked against the count the broker last gave.
+  // Nothing of a pull that waits for approval is stored, so that the schedule and the count always belong together.
+  if (!a.shares_estimated && odd(Number(a.shares ?? 0) - (await shareDrift(a.id, ctx.asOf)).net, reportedHeld)) {
+    await q("UPDATE connector_readings SET status = 'rejected' WHERE account_id = $1 AND status = 'held'", [a.id]);
+    await q("INSERT INTO connector_readings (account_id, field, value, previous, as_of, site, status, source) VALUES ($1,'shares',$2,$3,$4,$5,'held',$6)", [a.id, reportedHeld, a.shares, ctx.asOf, ctx.site, ctx.source]);
+    return { status: "held", accountId: a.id, warnings: ["only the share count waits for approval; send the pull again after it is approved, to store grants and sales"] };
+  }
 
   const grants = r.list("grants");
   if (!grants.length) r.missing.push("grants");
@@ -330,18 +338,18 @@ async function rsu(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
 
   await saveTax(ctx, r, a.id, ctx.asOf);
 
-  // The first broker count replaces the user's estimate; later ones are checked against the previous count.
-  if (!a.shares_estimated && odd(Number(a.shares ?? 0), held)) {
-    await q("UPDATE connector_readings SET status = 'rejected' WHERE account_id = $1 AND status = 'held'", [a.id]);
-    await q("INSERT INTO connector_readings (account_id, field, value, previous, as_of, site, status, source) VALUES ($1,'shares',$2,$3,$4,$5,'held',$6)", [a.id, held, a.shares, ctx.asOf, ctx.site, ctx.source]);
-    return { status: "held", accountId: a.id, warnings };
-  }
+  // Sales the user typed: the broker's list replaces those it covers, and later ones still reduce the count.
+  if (r.list("sales").length) await q("DELETE FROM rsu_sales WHERE account_id = $1 AND sale_ref LIKE 'manual:%' AND sold_on <= $2", [a.id, ctx.asOf]);
+  // Grants in this pull start again from its schedule; vests of the others that came later than it still count.
+  const drift = await shareDrift(a.id, ctx.asOf);
+  const held = Math.max(0, reportedHeld + drift.net);
+
   // A value already saved for a later day was computed with the old count, so it is recomputed too.
   const later = await q1<{ day: string }>("SELECT to_char(max(as_of), 'YYYY-MM-DD') AS day FROM investment_snapshots WHERE account_id = $1 AND as_of > $2 HAVING max(as_of) IS NOT NULL", [a.id, ctx.asOf]);
   const reported = r.num("priceUsd", { min: 0, max: 1e5, want: false });
   const quote = reported && !later ? { price: reported, asOf: ctx.asOf } : (await sharePrice(symbol)) ?? (reported ? { price: reported, asOf: ctx.asOf } : null);
   if (!quote) throw new Bad(`no price for ${symbol}; send priceUsd`);
-  await q("UPDATE investment_accounts SET symbol = $2, shares = $3, shares_estimated = false, verified_on = $4, provider = $5, unvested_shares = $6, broker_note = coalesce($7, broker_note) WHERE id = $1", [a.id, symbol, held, ctx.pulledOn, broker, unvested, r.text("note", 400, false)]);
+  await q("UPDATE investment_accounts SET symbol = $2, shares = $3, shares_estimated = false, verified_on = $4, provider = $5, unvested_shares = $6, broker_note = coalesce($7, broker_note) WHERE id = $1", [a.id, symbol, held, ctx.pulledOn, broker, unvested === null ? null : Math.max(0, unvested - drift.vested), r.text("note", 400, false)]);
   if (later) await q("DELETE FROM investment_snapshots WHERE account_id = $1 AND as_of > $2 AND source = 'market'", [a.id, ctx.asOf]);
   const error = await writeSnapshot(a.id, held * quote.price, "USD", quote.asOf > today() ? today() : quote.asOf, "market", { pulledOn: ctx.pulledOn });
   if (error) throw new Bad(error);
@@ -388,6 +396,8 @@ async function brokerage(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
   }
   await saveTax(ctx, r, a.id, asOf);
   const status = total === null ? "saved" : await saveValue(ctx, a, total, asOf, null);
+  // Days the Hub filled in with the previous cash amount give way to the new one.
+  if (total !== null && status === "saved") await q("DELETE FROM investment_snapshots WHERE account_id = $1 AND as_of > $2 AND source = 'market'", [a.id, asOf]);
   return { status, accountId: a.id, warnings };
 }
 
@@ -459,6 +469,10 @@ export async function ingest(body: Obj, actor: string): Promise<IngestResult | {
   } catch (e) {
     if (e instanceof Bad) return { error: e.message };
     throw e;
+  }
+  // Vests that came due since the pull, and today's price and exchange rate.
+  if (!dryRun && ctx.out.some((r) => r.status === "saved" && (r.section === "rsu" || r.section === "brokerage"))) {
+    await syncShares().catch((e) => console.error("[hub] share prices:", e));
   }
   if (!ctx.out.length) return { error: "nothing to store: send at least one of funds, providerTotals, loans, rsu, brokerage, deadlines, home" };
   return { ok: ctx.out.every((r) => r.status !== "failed"), dryRun, schemaVersion: SCHEMA_VERSION, results: ctx.out };

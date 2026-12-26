@@ -3,7 +3,7 @@ import { safeEqual } from "./auth";
 import { sharePrice } from "./backend";
 import { q, q1 } from "./db";
 import { ils, today } from "./format";
-import { writeSnapshot } from "./investments";
+import { shareDrift, writeSnapshot } from "./investments";
 
 const hash = (code: string) => createHash("sha256").update(code).digest("hex");
 
@@ -41,8 +41,9 @@ async function store(a: Account, field: string, value: number, asOf: string, sou
   if (field === "value") return writeSnapshot(a.id, value, a.currency, asOf, source, { details });
   const quote = a.symbol ? await sharePrice(a.symbol) : null;
   if (!quote) return `לא התקבל מחיר עבור ${a.symbol ?? "המניה"}`;
-  const error = await writeSnapshot(a.id, value * quote.price, a.currency, quote.asOf > today() ? today() : quote.asOf, "market");
-  if (!error) await q("UPDATE investment_accounts SET shares = $2, shares_estimated = false, verified_on = current_date WHERE id = $1", [a.id, value]);
+  const shares = Math.max(0, value + (await shareDrift(a.id, asOf)).net);
+  const error = await writeSnapshot(a.id, shares * quote.price, a.currency, quote.asOf > today() ? today() : quote.asOf, "market");
+  if (!error) await q("UPDATE investment_accounts SET shares = $2, shares_estimated = false, verified_on = $3 WHERE id = $1", [a.id, shares, asOf]);
   return error;
 }
 

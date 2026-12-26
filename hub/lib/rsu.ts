@@ -5,6 +5,8 @@ import { netWorth, type InvestmentAccount } from "./queries";
 export interface VestRow {
   account_id: number; grant_ref: string; granted_on: string | null; grant_fmv: number | null; tax_track: string | null; plan_type: string | null;
   vest_on: string; shares: number; vested: boolean; vest_fmv: number | null; shares_withheld: number | null; tax_withheld_usd: number | null;
+  /** Vested by its date in the schedule, not yet confirmed by the broker; added_shares is what joined the count. */
+  projected: boolean; added_shares: number | null;
   /** 24 months after the grant: earlier sales lose the capital-gains track of section 102. */
   capital_from: string | null;
 }
@@ -20,8 +22,19 @@ export interface Holding {
   coming: { vest_on: string; shares: number; id: number | null }[];
   /** The broker reported that nothing is left to vest. */
   settled: boolean;
+  /** Cash at the same broker, as of its last pull. */
+  cash: InvestmentAccount | null;
+  /** When an optional look at the broker's site is worthwhile. Null until the first pull. */
+  recheckOn: string | null;
   missing: string[];
 }
+
+/** Dividends, share plans and new grants do not show in a fixed schedule, so a rare check is suggested, never required. */
+export const recheckDate = (verifiedOn: string) => {
+  const d = new Date(`${verifiedOn}T00:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() + 6);
+  return d.toISOString().slice(0, 10);
+};
 
 const n = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
@@ -30,7 +43,7 @@ export async function holdings(): Promise<Holding[]> {
     netWorth(),
     q<Record<string, unknown>>(
       `SELECT g.account_id, g.grant_ref, to_char(g.granted_on, 'YYYY-MM-DD') AS granted_on, g.grant_fmv, g.tax_track, g.plan_type, to_char(v.vest_on, 'YYYY-MM-DD') AS vest_on, v.shares, v.vested,
-          v.vest_fmv, v.shares_withheld, v.tax_withheld_usd, to_char(g.granted_on + interval '24 months', 'YYYY-MM-DD') AS capital_from
+          v.vest_fmv, v.shares_withheld, v.tax_withheld_usd, v.projected, v.added_shares, to_char(g.granted_on + interval '24 months', 'YYYY-MM-DD') AS capital_from
        FROM rsu_vests v JOIN rsu_grants g ON g.id = v.grant_id ORDER BY v.vest_on, g.grant_ref`),
     q<Record<string, unknown>>(
       `SELECT account_id, sale_ref, to_char(sold_on, 'YYYY-MM-DD') AS sold_on, shares, price, grant_ref, proceeds_usd, fees_usd, tax_withheld_ils, gain_usd FROM rsu_sales ORDER BY sold_on DESC`),
@@ -38,7 +51,7 @@ export async function holdings(): Promise<Holding[]> {
   ]);
   return nw.accounts.filter((a) => a.kind === "rsu").map((account) => {
     const mine = vests.filter((v) => v.account_id === account.id).map((v) => ({
-      ...(v as unknown as VestRow), shares: Number(v.shares), grant_fmv: n(v.grant_fmv), vest_fmv: n(v.vest_fmv), shares_withheld: n(v.shares_withheld), tax_withheld_usd: n(v.tax_withheld_usd),
+      ...(v as unknown as VestRow), shares: Number(v.shares), grant_fmv: n(v.grant_fmv), vest_fmv: n(v.vest_fmv), shares_withheld: n(v.shares_withheld), tax_withheld_usd: n(v.tax_withheld_usd), added_shares: n(v.added_shares),
     }));
     const sold = sales.filter((s) => s.account_id === account.id).map((s) => ({
       ...(s as unknown as SaleRow), shares: Number(s.shares), price: n(s.price), proceeds_usd: n(s.proceeds_usd), fees_usd: n(s.fees_usd), tax_withheld_ils: n(s.tax_withheld_ils), gain_usd: n(s.gain_usd),
@@ -57,6 +70,8 @@ export async function holdings(): Promise<Holding[]> {
       sold.some((s) => s.gain_usd === null || s.tax_withheld_ils === null) && "רווח ומס במכירות",
     ].filter(Boolean) as string[];
     return {
+      cash: nw.accounts.find((a) => a.kind === "brokerage" && a.currency === "USD" && a.provider !== "" && a.provider === account.provider) ?? null,
+      recheckOn: account.verified_on ? recheckDate(account.verified_on) : null,
       account, verified: Boolean(account.verified_on), price: account.shares ? account.value / account.shares : 0, rate: account.value ? account.value_ils / account.value : 0,
       vests: mine, sales: sold, missing, settled,
       coming: settled ? [] : mine.length ? open.map((v) => ({ vest_on: v.vest_on, shares: v.shares, id: null })) : typed.filter((v) => v.account_id === account.id).map((v) => ({ vest_on: v.vest_on, shares: Number(v.shares), id: v.id })),

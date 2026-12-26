@@ -32,6 +32,10 @@ The agent signs in to the financial sites itself. The Hub receives dated numbers
 | Investment account and its tax figures | IBI | `brokerage` |
 | Pension, gemel and study funds | Mor, Meitav, Analyst, Migdal, Harel | `funds`, `providerTotals`, `loans` |
 
+**How often:** pension, gemel, study funds and loans once a month, IBI once a month. **E*TRADE and UBS once.** After that pull the Hub does not need the broker: every day it computes shares × market price × USD/ILS, and a vest joins the held shares on its date in the schedule. An optional check twice a year catches what a fixed schedule cannot show: dividends paid as cash, new grants, share-plan (ESPP) purchases and unrecorded sales.
+
+So the one-time pull has to be complete: every open grant with **all its future vest dates**, and `sharesWithheld` for past vests. When shares were withheld for tax at the last vests, the Hub assumes the same share of the next ones and marks them as projected. Send share-plan lots as grants with `"planType": "ESPP"`.
+
 Each employer stock has one broker. A pull that names another one is refused, so a wrong site cannot replace the right count. If the stock really moved, add `"setBroker": true`. A stock stays marked as unverified until the first pull from its own broker is stored.
 
 ## Body of `POST /api/ingest`

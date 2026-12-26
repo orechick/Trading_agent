@@ -6,7 +6,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
-import { getSetting, q, q1, setSetting } from "./db";
+import { getSetting, q, q1, setSetting, transaction } from "./db";
 import { homeData, refreshHome } from "./home";
 import { LOAN_KINDS } from "./loans";
 import { SESSION_COOKIE, SESSION_DAYS, authConfigured, newSession, safeEqual, validSession } from "./auth";
@@ -490,6 +490,61 @@ export async function addVests(_prev: string | null, f: FormData): Promise<strin
 export async function deleteVest(f: FormData) {
   await guard();
   await q("DELETE FROM share_vests WHERE id = $1", [intOrNull(f, "id")]);
+  done();
+}
+
+/** Records a sale since the broker pull: the share count is fixed, so nothing else would lower it. */
+export async function recordSale(_prev: string | null, f: FormData): Promise<string | null> {
+  await guard();
+  const id = intOrNull(f, "account_id");
+  const shares = numOf(f, "shares");
+  const on = str(f, "sold_on");
+  const price = str(f, "price") === "" ? null : numOf(f, "price");
+  if (!(shares > 0)) return "יש להזין מספר מניות";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(on) || Number.isNaN(Date.parse(on)) || on > today()) return "תאריך המכירה לא תקין";
+  if (price !== null && !(price > 0 && price < 1e5)) return "המחיר לא תקין";
+  const message = await transaction(async () => {
+    const a = await q1<{ symbol: string; shares: string; verified_on: string; provider: string }>(
+      "SELECT symbol, shares, provider, to_char(verified_on, 'YYYY-MM-DD') AS verified_on FROM investment_accounts WHERE id = $1 AND active AND kind = 'rsu' AND verified_on IS NOT NULL FOR UPDATE", [id]);
+    if (!a) return "אפשר לרשום מכירה רק אחרי שמספר המניות אומת";
+    if (on <= a.verified_on) return `המספר מ-${a.provider || "הברוקר"} כבר כולל מכירות עד ${a.verified_on.split("-").reverse().join(".")}`;
+    if (shares > Number(a.shares)) return `יש רק ${Number(a.shares).toLocaleString()} מניות`;
+    const row = await q1<{ id: number }>(
+      "INSERT INTO rsu_sales (account_id, sale_ref, sold_on, shares, price) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (account_id, sale_ref) DO NOTHING RETURNING id",
+      [id, `manual:${on}:${shares}:${price ?? ""}`, on, shares, price]);
+    if (!row) return "המכירה הזאת כבר רשומה";
+    await q("UPDATE investment_accounts SET shares = shares - $2 WHERE id = $1", [id, shares]);
+    await revalue(id!);
+    return null;
+  }).catch((e) => {
+    console.error("[hub] sale:", e);
+    return "המכירה לא נרשמה, כי לא התקבל מחיר למניה. אפשר לנסות שוב בעוד כמה דקות";
+  });
+  if (message) return message;
+  done();
+  return "המכירה נרשמה, והשווי עודכן";
+}
+
+/** Values the account again after its share count changed. */
+async function revalue(id: number): Promise<void> {
+  const a = (await q1<{ symbol: string; shares: string }>("SELECT symbol, shares FROM investment_accounts WHERE id = $1", [id]))!;
+  const last = await q1<{ value: string; as_of: string }>("SELECT value, to_char(as_of, 'YYYY-MM-DD') AS as_of FROM investment_snapshots WHERE account_id = $1 ORDER BY as_of DESC LIMIT 1", [id]);
+  const quote = await sharePrice(a.symbol);
+  if (!quote) throw new Error(`no price for ${a.symbol}`);
+  const day = quote.asOf > today() ? today() : quote.asOf;
+  const error = await writeSnapshot(id, Number(a.shares) * quote.price, "USD", last && last.as_of > day ? last.as_of : day, "market");
+  if (error) throw new Error(error);
+}
+
+/** Undoes a sale the user typed. Sales from the broker cannot be removed. */
+export async function deleteSale(f: FormData) {
+  await guard();
+  await transaction(async () => {
+    const s = await q1<{ account_id: number; shares: string }>("DELETE FROM rsu_sales WHERE account_id = $1 AND sale_ref = $2 AND sale_ref LIKE 'manual:%' RETURNING account_id, shares", [intOrNull(f, "account_id"), str(f, "sale_ref")]);
+    if (!s) return;
+    await q("UPDATE investment_accounts SET shares = shares + $2 WHERE id = $1", [s.account_id, s.shares]);
+    await revalue(s.account_id);
+  });
   done();
 }
 

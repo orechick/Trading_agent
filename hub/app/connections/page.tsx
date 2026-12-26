@@ -16,6 +16,7 @@ const agentPrompt = (hub: string) => `Send each pull of my financial data to my 
 2. POST ${hub}/api/ingest with the same header and a JSON body in the agreed format (schemaVersion 1). Send it first with "dryRun": true, read "missing", "warnings" and "error" in the reply, then send it for real.
 3. POST each source document to ${hub}/api/ingest/documents.
 Exact numbers only. Leave a field out when the site does not show it; never estimate. Never send a password, a one-time code or a full ID number: a payload with a credential field is refused.
+Pension, savings, loans and IBI are monthly. E*TRADE and UBS are read once, in full, with every future vest date; the Hub then computes the value itself every day.
 "held" in the reply means that the change is unusual and I have to approve it in the Hub.`;
 
 export default async function ConnectionsPage() {
