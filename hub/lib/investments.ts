@@ -34,9 +34,9 @@ export async function fxRate(currency: string): Promise<number | null> {
 /** Records an account's value on a date. Returns an error message, or null when it was saved. */
 export async function writeSnapshot(
   accountId: number, value: number, currency: string, asOf: string, source: string,
-  more: { pulledOn?: string; details?: object | null } = {},
+  more: { pulledOn?: string; details?: object | null; rate?: number | null } = {},
 ): Promise<string | null> {
-  const rate = await fxRate(currency);
+  const rate = more.rate || (await fxRate(currency));
   if (!rate) return "חסר שער דולר — יש להזין אותו בהגדרות";
   await q(
     `INSERT INTO investment_snapshots (account_id, as_of, value, value_ils, source, pulled_on, details) VALUES ($1,$2,$3,$4,$5,$6,$7)
@@ -186,7 +186,7 @@ export async function shareDrift(accountId: number, asOf: string): Promise<{ net
 }
 
 /** Dollar cash next to employer stock: the amount is fixed until the next broker check, the exchange rate is not. */
-async function refreshStaticCash(): Promise<string[]> {
+async function refreshStaticCash(rate: number | null): Promise<string[]> {
   const problems: string[] = [];
   const rows = await q<{ id: number; name: string; value: string; pulled_on: string }>(
     `SELECT a.id, a.name, s.value, to_char(coalesce(s.pulled_on, s.as_of), 'YYYY-MM-DD') AS pulled_on FROM investment_accounts a
@@ -194,7 +194,7 @@ async function refreshStaticCash(): Promise<string[]> {
      WHERE a.active AND a.kind = 'brokerage' AND a.currency = 'USD' AND a.agent_ref IS NOT NULL
        AND EXISTS (SELECT 1 FROM positions p WHERE p.account_id = a.id) AND NOT EXISTS (SELECT 1 FROM positions p WHERE p.account_id = a.id AND p.symbol <> 'CASH')`);
   for (const a of rows) {
-    const error = await writeSnapshot(a.id, Number(a.value), "USD", today(), "market", { pulledOn: a.pulled_on });
+    const error = await writeSnapshot(a.id, Number(a.value), "USD", today(), "market", { pulledOn: a.pulled_on, rate });
     if (error) problems.push(`${a.name}: ${error}`);
   }
   return problems;
@@ -206,7 +206,9 @@ async function refreshStaticCash(): Promise<string[]> {
  */
 export async function syncShares(): Promise<string[]> {
   const grown = await applyVests();
-  const problems = await refreshStaticCash();
+  // One rate for the whole run: the live source can fail between two accounts, and the fallback differs slightly.
+  const rate = await fxRate("USD");
+  const problems = await refreshStaticCash(rate);
   const rows = await q<{ id: number; name: string; symbol: string | null; shares: string | null; value: string | null }>(
     `SELECT a.id, a.name, a.symbol, a.shares, s.value FROM investment_accounts a
      LEFT JOIN LATERAL (SELECT value FROM investment_snapshots WHERE account_id = a.id ORDER BY as_of DESC LIMIT 1) s ON true
@@ -233,7 +235,7 @@ export async function syncShares(): Promise<string[]> {
       continue;
     }
     // Dated by the price; an old stored price must not look like today's value.
-    const error = await writeSnapshot(a.id, value, "USD", quote.asOf > today() ? today() : quote.asOf, "market");
+    const error = await writeSnapshot(a.id, value, "USD", quote.asOf > today() ? today() : quote.asOf, "market", { rate });
     if (error) problems.push(`${symbol}: ${error}`);
   }
   return problems;
