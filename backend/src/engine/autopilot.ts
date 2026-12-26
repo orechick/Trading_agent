@@ -110,7 +110,8 @@ async function work(b: ChangeInput, cleanPlan: (raw: any, cur: Profile) => Profi
     return { parent: row, weights: tidy(r.weights), profile: next, rules, what: `Switched to ${row.name ?? defaultName(row)}`, changes: planChanges(profile, next), own, switching: true, notes };
   }
   if (!current || !f) throw new Error("Autopilot has no portfolio yet. The first one arrives after the next nightly run.");
-  const held = await heldWeights(current.weights);
+  // after a switch the paper money moves only once the news review is in; until then the new portfolio is what a change builds on
+  const behind = await q1(`SELECT 1 FROM review_packets WHERE target_id = $1 AND status = 'waiting' AND NOT kept`, [current.id]), held = behind ? current.weights as Record<string, number> : await heldWeights(current.weights);
   if (b.plan) {
     const next = cleanPlan(b.plan, profile), weights = f.own ? held : (await strategyWeights(next, rules, f.strategyKey)) ?? held, changes = planChanges(profile, next);
     if (f.own) notes.push("Autopilot holds your own mix, so the plan changes nothing in it.");

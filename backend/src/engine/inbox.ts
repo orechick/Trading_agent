@@ -13,11 +13,11 @@ export async function inbox(day = today()): Promise<Need[]> {
   const out: Need[] = [];
   if (!plan) out.push({ id: "plan", kind: "plan", title: "Set your plan", detail: "How much, for how long, and how big a fall you can accept.", ifNot: "Autopilot uses a middle-of-the-road plan." });
   if (p) out.push({ id: `approve-${p.targetId}`, kind: "approve", ref: p.targetId, title: p.kind === "switch" || p.kind === "start" ? `Autopilot wants to switch to ${p.name}` : p.kind === "review" ? "The news review wants to change Autopilot" : `Autopilot wants to update ${p.name}`,
-    detail: `${p.reason}. It moves ${Math.round(p.turnover * 100)}% of the money and costs about $${Math.round(p.costUsd + p.taxUsd)}.`, ifNot: "Nothing changes.", moves: await pendingMoves(p.targetId) });
-  for (const r of rules) if (r.until && r.until <= addDays(day, 7)) out.push({ id: `rule-${r.id}-${r.until}`, kind: "rule", ref: r.id, title: `Your rule ends on ${nice(r.until)}`, detail: ruleText(r) + (r.reason ? ` (${r.reason})` : ""), ifNot: "The rule ends, and Autopilot decides again." });
-  if (last?.d && last.d < addDays(lastExpectedSession(), -5)) out.push({ id: `prices-${last.d}`, kind: "prices", title: "New prices are not arriving", detail: `The last US close is from ${nice(last.d)}.`, ifNot: controls.pausedUntil ? "Autopilot stays paused." : "The system keeps trying every two hours." });
+    detail: `${p.reason}. It moves ${Math.round(p.turnover * 100)}% of the money and costs about $${Math.round(p.costUsd + p.taxUsd)}.`, ifNot: "nothing changes.", moves: await pendingMoves(p.targetId) });
+  for (const r of rules) if (r.until && r.until <= addDays(day, 7)) out.push({ id: `rule-${r.id}-${r.until}`, kind: "rule", ref: r.id, title: `Your rule ends on ${nice(r.until)}`, detail: ruleText(r) + (r.reason ? ` (${r.reason})` : ""), ifNot: "the rule ends, and Autopilot decides again." });
+  if (last?.d && last.d < addDays(lastExpectedSession(), -5)) out.push({ id: `prices-${last.d}`, kind: "prices", title: "New prices are not arriving", detail: `The last US close is from ${nice(last.d)}.`, ifNot: controls.pausedUntil ? "Autopilot stays paused." : "the system keeps trying every two hours." });
   const w = await deliveryStatus().catch(() => null), missing = (w?.datasets ?? []).filter((d: any) => !d.asOf).map((d: any) => ({ rsu: "company shares", ibi: "the IBI account", networth: "net worth" } as Record<string, string>)[d.dataset] ?? d.dataset);
-  if (missing.length) out.push({ id: `wealth-${missing.length}`, kind: "wealth", title: "Real holdings are missing", detail: `Muse has not delivered ${missing.join(", ")}.`, ifNot: "Picks and tax ignore what you own elsewhere." });
+  if (missing.length) out.push({ id: `wealth-${missing.length}`, kind: "wealth", title: "Real holdings are missing", detail: `Muse has not delivered ${missing.length > 1 ? `${missing.slice(0, -1).join(", ")} or ${missing[missing.length - 1]}` : missing[0]}.`, ifNot: "picks and tax ignore what you own elsewhere." });
   return out.filter((n) => !(hidden[n.id] && hidden[n.id] >= day));
 }
 /** Hide an item for a month. An approval cannot be hidden: it is answered with yes or no. */

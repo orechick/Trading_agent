@@ -392,4 +392,40 @@ Only companies in the indexes today are in the data, so the returns are too high
 
 One opinion per firm and stock within three days. Entry is the first close after publication; a rating after 21:00 UTC counts from the next day. A buy is right when it beats SPY, a sell when it falls behind; a hold or a bare price target is not scored. There is no free rating feed for Tel Aviv listings or funds.
 
-**API added:** `GET /api/build`, `PUT /api/build/draft`, `GET /api/build/:id`, `POST /api/build/:id/track`, `POST /api/profile/preview`, `POST /api/picks/refresh`. `POST /api/optimize` no longer changes the profile, and its result is `{ id, targetId }`.
+**API added:** `GET /api/build`, `PUT /api/build/draft`, `GET /api/build/:id`, `POST /api/build/:id/track`, `POST /api/picks/refresh`. `POST /api/optimize` no longer changes the profile, and its result is `{ id, targetId }`.
+
+## v10 — one flow, owner controls, fairer backtest, full market (2026-12-26)
+
+**Words.** *Autopilot* is the one paper portfolio the system manages. *Watching* holds what the owner added; the system never changes or removes those. *Backtest* and *Check* save nothing on Home. These replace Tracked, Followed, Pinned and Mine.
+
+| Tab | Question it answers | What the owner does |
+|---|---|---|
+| Home | How are my portfolios doing, and do I need to act? | Answers **Needs you**, opens What to buy or Controls |
+| Build | Which portfolio fits me? | Sets a plan and runs a backtest, or checks an own mix; presses Watch |
+| Ideas | What do others recommend? | Compares, checks or watches |
+| Market | What exists, and what is moving? | Looks things up: table, heatmap, index pages, commodities, news |
+| Wealth | What do I really own? | Reads; Muse delivers the figures |
+
+**Owner controls** (`engine/autopilot.ts`, `engine/rules.ts`). Automatic or Ask me first, Pause until a date, Undo, a plan, and rules: never hold, at most, at least, for a security or a whole sector including its funds. Rules end after 90 days unless chosen otherwise and never change a backtest. Every change is previewed with what moves and what it costs (`POST /api/autopilot/preview`), then made (`/apply`). Undo is free until new closing prices arrive. A declined change is not asked again for 28 days.
+
+**Needs you** (`engine/inbox.ts`): plan not set, a change waiting for approval, a rule about to end, missing Wealth deliveries, prices not arriving. Each says what happens without an answer.
+
+**Check an idea** (`engine/check.ts`, `POST /api/check`): risk against the plan, past return against SPY and Autopilot, overlap, limits and rules it breaks, and a version that fits the rules.
+
+**Fairer backtest** (`data/members.ts`, table `index_members`). A US stock can be bought only on days it was in the S&P 500 or Nasdaq 100. Earlier versions let today's index members be bought for the whole past, which flattered every stock strategy. Same prices, learned to 2020, tested January 2021 to December 2026, SPY 13.9% a year:
+
+| Risk 5 | Return a year in the test years |
+|---|---|
+| Before: winner (12-month momentum, top 8) | 22.0% |
+| Now: winner (blend of three) | 8.9%, worst drop 17.2% |
+| Now: 6-month momentum, top 8 | 12.5% |
+
+About 140 companies that left an index have no free prices, and Tel Aviv has no membership history, so a small upward bias remains.
+
+**What keeps the test clean.** Weights on each day use only earlier prices; the strategy is chosen only on the learning years; trust from past forecasts and index membership no longer leak later knowledge. Build counts how many plans were tried on the same test years and warns from four, because picking the best of many tries is a form of overfitting no split can prevent. Results since a portfolio was added are the only clean test.
+
+**Silver and copper** (SLV, CPER) were tested as holdings and left the top score unchanged or slightly lower (risk 5: 1.212 against 1.216; risk 7: 1.351 both), so all new commodities are view only.
+
+**Market data.** `GET /api/market/table` returns every security with price, changes, size, volume, P/E and index membership; `GET /api/market/history/:symbol` an index line. Quotes come from Yahoo through `yfinance`; index lists from Wikipedia, checked monthly.
+
+**API removed:** `POST /api/profile/preview` (use `/api/autopilot/preview`).

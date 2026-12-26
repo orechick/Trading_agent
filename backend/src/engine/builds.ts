@@ -3,15 +3,11 @@
  * tracked later, and the form itself is kept as a draft. None of this touches the nightly settings.
  */
 import { q, q1, getSetting, setSetting } from "../db.js";
-import { loadMatrix } from "../data/prices.js";
-import { applyWealth } from "../wealth/limits.js";
-import { wealthRule } from "../wealth/view.js";
 import { drawdownBudget, type Metrics } from "./metrics.js";
 import type { RegionMix } from "./regions.js";
 import { capitalUsd, getProfile, paperState, type Profile } from "./learning.js";
 import { createPortfolio, trackDraft } from "./portfolios.js";
-import { currentWeights, loadPool } from "./scenarios.js";
-import { followed, profileKey, switchCost } from "./switching.js";
+import { switchCost } from "./switching.js";
 import { plainName } from "./strategies.js";
 
 export interface BuildSettings { riskLevel: number; horizonDays: number; learnUntilYear: number | null; mix: RegionMix | null; maxStock: number; capital: { usd: number; ils: number } | null; pick: string }
@@ -83,15 +79,4 @@ export async function trackBuild(id: number, place: number): Promise<number | nu
   }
   await q(`UPDATE build_runs SET tracked = tracked || jsonb_build_object($2::text, $3::int) WHERE id = $1`, [id, String(place), pid]);
   return pid;
-}
-
-/** What the followed portfolio would have to trade to follow these settings: its strategy stays, its limits change. */
-export async function previewSettings(p: Profile) {
-  const f = await followed(), rule = await wealthRule().catch(() => null);
-  if (!f || f.dropped) return { following: false as const };
-  if (f.settings === profileKey(p, rule?.avoid)) return { following: true as const, same: true, strategy: f.strategyName, turnover: 0, costUsd: 0, taxUsd: 0 };
-  const m = await loadMatrix(), pool = await loadPool(), spec = pool.find((s) => s.key === f.strategyKey), paper = await paperState();
-  if (!spec || !paper) return { following: true as const, same: false, strategy: f.strategyName, turnover: null, costUsd: null, taxUsd: null };
-  const { nav: _nav, ...move } = switchCost(paper.positions, paper.cash, applyWealth(currentWeights(m, spec, pool, p.riskLevel, p.mix, p.maxStock), m, rule).weights, p.taxRate);
-  return { following: true as const, same: false, strategy: f.strategyName, ...move };
 }

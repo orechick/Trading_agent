@@ -44,6 +44,9 @@ describe("the owner's rules", () => {
   it("never a sector, except a security with its own rule", async () => {
     const r = await on(rule("sector:Technology", "never"), rule("NVDA", "most", 0.05)); expect(r.weights.AAPL).toBeUndefined(); expect(r.weights.NVDA).toBeCloseTo(0.05, 9); expect(total(r.weights)).toBeCloseTo(1, 9);
   });
+  it("a sector rule covers the fund of that sector too", async () => {
+    const r = applyRules({ XLE: 0.2, SPY: 0.3, BND: 0.5 }, await ownerWith([rule("sector:Energy", "most", 0.05)])); expect(r.weights.XLE).toBeCloseTo(0.05, 9); expect(r.weights.SPY).toBeCloseTo(0.45, 9);
+  });
   it("at most and at least", async () => {
     expect((await on(rule("sector:Technology", "most", 0.1))).weights).toMatchObject({ AAPL: 0.05, NVDA: 0.05 });
     const r = await on(rule("GLD", "least", 0.1)); expect(r.weights.GLD).toBeCloseTo(0.1, 9); expect(r.weights.BND).toBeCloseTo(0.5, 9); expect(total(r.weights)).toBeCloseTo(1, 9);
@@ -55,13 +58,20 @@ describe("the owner's rules", () => {
 });
 
 describe("the controls", () => {
+  it("builds on the new portfolio when a switch still waits for its news review", async () => {
+    const id = (await api("autopilot")).following.id, [{ weights }] = await q<any>(`SELECT weights FROM portfolio_targets WHERE id = $1`, [id]), gone = Object.keys(weights).find((s) => s !== "NVDA" && s !== "GLD")!;
+    const next: any = { ...weights, GLD: weights[gone] }; delete next[gone]; const ask = async () => (await api("autopilot/preview", "POST", { rule: { subject: "NVDA", kind: "never" } })).moves.find((x: any) => x.symbol === gone)?.to;
+    await q(`UPDATE portfolio_targets SET weights = $2 WHERE id = $1`, [id, JSON.stringify(next)]); expect(await ask()).not.toBe(0);
+    await q(`INSERT INTO review_packets (target_id, weights, candidates, evidence, fallback_at, kept) VALUES ($1, $2, '[]', '[]', now() + interval '1 hour', FALSE)`, [id, JSON.stringify(next)]); expect(await ask()).toBe(0);
+    await q(`DELETE FROM review_packets WHERE target_id = $1`, [id]); await q(`UPDATE portfolio_targets SET weights = $2 WHERE id = $1`, [id, JSON.stringify(weights)]);
+  });
   it("shows a rule before it is made, makes it, and undoes it for free on the same prices", async () => {
     const before = await paperState(), p = await api("autopilot/preview", "POST", { rule: { subject: "nvda", kind: "never", reason: "I know something" } });
     expect(p.http).toBe(200); expect(p.turnover).toBeCloseTo(0.08, 2); expect(p.moves.find((x: any) => x.symbol === "NVDA").to).toBe(0); expect((await api("autopilot")).rules).toEqual([]);
     const a = await api("autopilot/apply", "POST", { rule: { subject: "NVDA", kind: "never", reason: "I know something", until: addDays(today(), 5) } }); expect(a.http).toBe(200);
     const s = await api("autopilot"); expect(s.following).toMatchObject({ id: a.id, own: false }); expect(s.rules[0]).toMatchObject({ subject: "NVDA", text: "Never hold NVDA", reason: "I know something" }); expect(s.undo).toMatchObject({ what: "Never hold NVDA", free: true });
     expect((await paperState())!.positions.some((x) => x.symbol === "NVDA")).toBe(false); expect((await q1(`SELECT archived_at IS NOT NULL AS gone FROM portfolio_targets WHERE id = $1`, [first]))!.gone).toBe(true);
-    expect((await api("inbox")).needs.find((n: any) => n.kind === "rule")).toMatchObject({ detail: "Never hold NVDA (I know something)", ifNot: "The rule ends, and Autopilot decides again." });
+    expect((await api("inbox")).needs.find((n: any) => n.kind === "rule")).toMatchObject({ detail: "Never hold NVDA (I know something)", ifNot: "the rule ends, and Autopilot decides again." });
     // the version keeps the time of the portfolio it came from, so a rule does not restart the four weeks
     const f = (await followed())!; expect(f.rootId).toBe(first); expect(f.settings).toContain("rules never NVDA");
     expect(await api("autopilot/undo", "POST")).toMatchObject({ id: first, free: true });
@@ -89,7 +99,7 @@ describe("the controls", () => {
   it("asks first: yes makes the change, no keeps everything and is remembered", async () => {
     expect((await api("autopilot", "PUT", { mode: "ask" })).mode).toBe("ask"); expect((await api("autopilot", "PUT", { pausedUntil: "2020-01-01" })).http).toBeGreaterThanOrEqual(400);
     const wait = async () => { const id = await system({ SPY: 0.5, BND: 0.5 }, "other", "candidate"); await q(`UPDATE portfolio_targets SET draft = TRUE, deleted_at = now() WHERE id = $1`, [id]); await askOwner({ targetId: id, kind: "switch", key: "other", name: "Other", reason: "Clearly better", at: new Date().toISOString(), turnover: 0.4, costUsd: 8, taxUsd: 2 }); return id; };
-    await wait(); expect((await api("inbox")).needs.find((n: any) => n.kind === "approve")).toMatchObject({ title: "Autopilot wants to switch to Other", detail: "Clearly better. It moves 40% of the money and costs about $10.", ifNot: "Nothing changes." });
+    await wait(); expect((await api("inbox")).needs.find((n: any) => n.kind === "approve")).toMatchObject({ title: "Autopilot wants to switch to Other", detail: "Clearly better. It moves 40% of the money and costs about $10.", ifNot: "nothing changes." });
     await api("autopilot/answer", "POST", { accept: false }); expect((await followed())!.id).toBe(first); expect((await api("inbox")).needs.some((n: any) => n.kind === "approve")).toBe(false);
     const id = await wait(); await api("autopilot/answer", "POST", { accept: true }); expect((await followed())!.id).toBe(id); expect((await api("autopilot")).undo.what).toBe("Switched to Other");
     await api("autopilot/undo", "POST"); expect((await followed())!.id).toBe(first); expect((await q1(`SELECT value->>'key' AS k FROM settings WHERE key = 'autopilot_declined'`))!.k).toBe("other");

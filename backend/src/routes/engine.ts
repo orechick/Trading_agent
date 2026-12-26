@@ -35,7 +35,7 @@ import { generateExecutionPlan } from "../services/execution.js";
 
 import { buyList } from "../engine/buylist.js";
 import { followed } from "../engine/switching.js";
-import { getDraft, listBuilds, openBuild, previewSettings, saveBuild, saveDraft, settingsOf, trackBuild, type BuildOption } from "../engine/builds.js";
+import { getDraft, listBuilds, openBuild, saveBuild, saveDraft, settingsOf, trackBuild, type BuildOption } from "../engine/builds.js";
 import { feedStatus, refreshRatings } from "../engine/ratings.js";
 import { DEFAULT_FITNESS } from "../engine/metrics.js";
 import { addDevice, listAlerts, markSeen, notify, pushKey, removeDevice } from "../engine/watch.js";
@@ -172,11 +172,6 @@ engine.put("/api/profile", h(async (req, res) => {
   const profile = profileFrom(req.body ?? {}, await getProfile());
   await setSetting("profile", profile);
   res.json({ profile, evalDays: evalDays(profile.horizonDays) });
-}));
-/** What these settings would move in the followed portfolio, before the investor agrees to them. */
-engine.post("/api/profile/preview", h(async (req, res) => {
-  if (cycleRunning() || Object.values(jobs).some((j) => j?.state === "running")) return res.status(409).json({ error: "Another calculation is still running. Try again when it finishes." });
-  res.json(await previewSettings(profileFrom(req.body ?? {}, await getProfile())));
 }));
 
 // ---------- strategies, scenarios, backtests ----------

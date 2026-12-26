@@ -24,7 +24,7 @@ const COLS = `id, subject, kind, value::float8 AS value, reason, until::text AS 
 export const activeRules = (day = today()) => q<Rule>(`SELECT ${COLS} FROM owner_rules WHERE ended_at IS NULL AND (until IS NULL OR until >= $1) ORDER BY id`, [day]);
 export const pastRules = () => q<Rule & { endedAt: string | null }>(`SELECT ${COLS}, ended_at AS "endedAt" FROM owner_rules WHERE ended_at IS NOT NULL OR until < current_date ORDER BY id DESC LIMIT 20`);
 const pc = (x: number) => `${Math.round(x * 1000) / 10}%`;
-export const subjectName = (s: string) => (s.startsWith(SECTOR) ? `${s.slice(SECTOR.length)} stocks` : s);
+export const subjectName = (s: string) => (s.startsWith(SECTOR) ? `${s.slice(SECTOR.length)} stocks and funds` : s);
 export const ruleText = (r: Pick<Rule, "subject" | "kind" | "value">) => (r.kind === "never" ? `Never hold ${subjectName(r.subject)}` : `${r.kind === "most" ? "At most" : "At least"} ${pc(r.value!)} in ${subjectName(r.subject)}`);
 /** Part of the settings a portfolio was made with, so a new or ended rule is noticed the same night. */
 export const rulesKey = (rules: Pick<Rule, "subject" | "kind" | "value">[]) => rules.map((r) => `${r.kind} ${r.subject}${r.value != null ? ` ${r.value}` : ""}`).sort().join("; ");
@@ -67,7 +67,7 @@ export const owner = async () => ownerWith(await activeRules());
 export function applyRules(w: Record<string, number>, o: Owner | null | undefined): { weights: Record<string, number>; moves: RuleMove[] } {
   if (!o?.rules.length) return { weights: w, moves: [] };
   const { rules, assets, priced } = o, out = { ...w }, why: Record<string, string> = {}, bySymbol = new Map(rules.map((r) => [r.subject, r]));
-  const inSector = (s: string) => rules.find((r) => r.subject.startsWith(SECTOR) && assets[s]?.kind === "stock" && SECTOR + sectorOf(assets[s]) === r.subject);
+  const inSector = (s: string) => rules.find((r) => r.subject.startsWith(SECTOR) && assets[s] && SECTOR + sectorOf(assets[s]) === r.subject);
   // a rule about one security comes before the rule about its sector
   const banned = (s: string) => (bySymbol.get(s) ?? inSector(s))?.kind === "never", bound = (s: string) => bySymbol.has(s) || !!inSector(s);
   const give = (amount: number, from: Asset | undefined, not: Set<string>) => {
