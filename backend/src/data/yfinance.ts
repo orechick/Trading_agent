@@ -70,7 +70,7 @@ export const earningsDates = (symbols: string[]): Promise<Record<string, string>
 
 export interface RawRating { at: string; firm: string; to: string; from: string; action: string; target: number | null; before: number | null }
 /** Rating changes by analyst firms since a day. `none` lists the symbols Yahoo has no analyst data for at all. */
-export const analystRatings = (symbols: string[], since: string): Promise<{ data: Record<string, RawRating[]>; none: string[]; failed: Record<string, string> }> =>
+export const analystRatings = (symbols: string[], since: string): Promise<{ data: Record<string, RawRating[]>; none: string[]; failed: Record<string, string>; newest?: string; rows?: number; sample?: unknown }> =>
   existsSync(python()) ? python3(fileURLToPath(new URL("./yf_ratings.py", import.meta.url)), { symbols, since }) : Promise.reject(new Error("yfinance is not installed here"));
 
 /** Requests made close together share one Python process, and only one process runs at a time. */

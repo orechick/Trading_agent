@@ -11,7 +11,7 @@ import { trackedSymbols } from "./valuation.js";
 
 export type Rating = "buy" | "hold" | "sell";
 export const FEED_DAYS = 30;
-export interface FeedStatus { at: string; ok: boolean; asked: number; covered: number; none: string[]; failed: number; added: number; error?: string }
+export interface FeedStatus { at: string; ok: boolean; asked: number; covered: number; none: string[]; failed: number; added: number; newest?: string; error?: string }
 type Source = typeof analystRatings;
 
 const WORDS: [Rating, RegExp][] = [
@@ -51,6 +51,7 @@ export async function logRatings(source: Source = analystRatings): Promise<FeedS
   try {
     const got = symbols.length ? await source(symbols, since) : { data: {}, none: [], failed: {} };
     status.none = [...noFeed, ...got.none].sort(); status.failed = Object.keys(got.failed).length; status.covered = Object.keys(got.data).length;
+    status.newest = got.newest; if (!Object.values(got.data).some((x) => x.length)) console.log("[analysts] nothing recent from Yahoo", JSON.stringify({ newest: got.newest, rows: got.rows, sample: got.sample, failed: Object.entries(got.failed).slice(0, 2) }));
     if (symbols.length && !status.covered) { status.ok = false; status.error = Object.values(got.failed)[0] ?? "Yahoo returned nothing"; }
     const news = await q<{ symbol: string; title: string; url: string | null; day: string }>(`SELECT symbol, title, url, published::date::text AS day FROM signals WHERE source = 'news' AND symbol = ANY($1) AND published >= $2::date`, [symbols, addDays(since, -1)]);
     for (const [symbol, rows] of Object.entries(got.data)) for (const x of rows) if (await store(symbol, x, news.filter((n) => n.symbol === symbol))) status.added++;
