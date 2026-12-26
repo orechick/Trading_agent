@@ -5,7 +5,7 @@ import { buildSchedule } from "../src/engine/backtest.js";
 import { backtestFixed, fixedCurve, sinceSaved } from "../src/engine/portfolios.js";
 import { hedgeQuote, marketCapOf, putPrice, spreadOf } from "../src/engine/analysis.js";
 import { parseFacts, trailing } from "../src/services/fundamentals.js";
-import { lastScheduledRun } from "../src/cron.js";
+import { lastScheduledRun, nightlyMissing } from "../src/cron.js";
 import { DEFAULT_UNIVERSE, sectorOf } from "../src/data/universe.js";
 import { dropDust } from "../src/engine/cycle.js";
 import { clip, decodeEntities } from "../src/engine/signals.js";
@@ -104,6 +104,8 @@ describe("portfolio book maths", () => {
   it("the daily run skips weekends", () => {
     expect(lastScheduledRun(new Date("2026-12-20T12:00:00Z")).toISOString()).toBe("2026-12-18T22:30:00.000Z");
     expect(lastScheduledRun(new Date("2026-12-22T22:29:00Z")).toISOString()).toBe("2026-12-21T22:30:00.000Z");
+    const sat = new Date("2026-12-26T07:35:00Z");
+    expect(nightlyMissing("2026-12-25T22:29:59.653Z", sat)).toBe(false); expect(nightlyMissing("2026-12-25T18:00:00Z", sat)).toBe(true); expect(nightlyMissing(null, sat)).toBe(true);
   });
 });
 

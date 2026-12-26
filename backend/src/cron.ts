@@ -71,6 +71,9 @@ export function lastScheduledRun(now = new Date()): Date {
   return d;
 }
 
+/** The timer can fire a moment early, so a run that began just before the hour is that night's run. */
+export const nightlyMissing = (last: string | null | undefined, now = new Date()) => !last || Date.parse(last) < lastScheduledRun(now).getTime() - 10 * 60_000;
+
 /**
  * A deploy or crash can cut the nightly run short. On start-up, close what was left open and catch up if the
  * last finished run is older than the last one that should have happened.
@@ -81,7 +84,7 @@ export function catchUp() {
       const { q, q1 } = await import("./db.js");
       await q(`UPDATE runs SET status = 'interrupted', finished_at = now() WHERE status = 'running'`);
       const last = await q1<{ at: string | null }>(`SELECT max(started_at) AS at FROM runs WHERE kind = 'cycle' AND status = 'done'`);
-      if (!last?.at || Date.parse(last.at) < lastScheduledRun().getTime()) { console.log("[boot] the last daily run is missing, catching up"); await runDailyCycle(); }
+      if (nightlyMissing(last?.at)) { console.log("[boot] the last daily run is missing, catching up"); await runDailyCycle(); }
       // the analyst log fills itself at night; on a server that never did, start it now
       else if (!(await feedStatus())?.ok) console.log("[boot] analyst log", JSON.stringify(await refreshRatings()));
     } catch (err) { console.error("[boot] first cycle failed:", err); }
