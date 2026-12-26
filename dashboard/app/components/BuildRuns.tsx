@@ -10,9 +10,9 @@ const whole = (x: number) => Math.round(x * 100);
 export const splitText = (m: any) => (!m ? "automatic split" : m.us >= 0.995 ? "only US" : m.il >= 0.995 ? "only Israel" : m.world >= 0.995 ? "only world" : `US ${whole(m.us)} / Israel ${whole(m.il)} / world ${whole(m.world)}`);
 /** The settings of a run in one line. */
 export const settingsText = (s: any) => [`risk ${s.riskLevel}`, s.learnUntilYear ? `learned to ${s.learnUntilYear}` : null, splitText(s.mix), s.maxStock ? `${whole(s.maxStock)}% a stock` : null, horizonLabel(s.horizonDays)].filter(Boolean).join(" · ");
-/** Scores are small fractions; a hundred times that is easier to read. */
 /** Before this moment a backtest could buy today's index members for the whole past, so its returns are too high. */
 export const isOlder = (at: string) => Date.parse(at) < Date.parse("2026-12-26T21:13:00Z");
+/** Scores are small fractions; a hundred times that is easier to read. */
 export const points = (x: unknown) => (typeof x === "number" ? num(x * 100, 1) : "—");
 
 function Compare({ runs }: { runs: any[] }) {
