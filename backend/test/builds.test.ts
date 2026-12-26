@@ -69,11 +69,11 @@ describe("build runs", () => {
   });
   it("says what new nightly settings would move before they are used", async () => {
     const id = (await api(`build/${run}`)).tracked["1"], row = await q1<any>(`SELECT weights FROM portfolio_targets WHERE id = $1`, [id]); await rebalancePaper(id, row.weights, 5000);
-    expect((await api("profile/preview", "POST", form)).following).toBe(false);
+    const see = (plan: any) => api("autopilot/preview", "POST", { plan });
     // the first option's own row carries the full selection, so following it makes its settings the ones in use
     await q(`UPDATE build_runs SET tracked = '{}'`); const first = (await q1<any>(`SELECT target_id FROM build_runs WHERE id = $1`, [run]))!.target_id; await q(`UPDATE portfolio_targets SET deleted_at = NULL WHERE id = $1`, [first]); await follow(first);
-    expect(await api("profile/preview", "POST", form)).toMatchObject({ same: true, turnover: 0 });
-    const p = await api("profile/preview", "POST", { ...form, mix: { us: 100, il: 0, world: 0 } }); expect(p).toMatchObject({ following: true, same: false }); expect(p.turnover).toBeGreaterThan(0.1); expect(p.costUsd).toBeGreaterThan(0);
+    await api("profile", "PUT", form); const same = await see(form); expect(same.changes).toEqual([]); expect(same.turnover).toBeLessThan(0.001);
+    const p = await see({ ...form, mix: { us: 100, il: 0, world: 0 } }); expect(p.changes.length).toBe(1); expect(p.turnover).toBeGreaterThan(0.1); expect(p.costUsd).toBeGreaterThan(0);
   });
   it("brings in backtests from before runs were kept, once", async () => {
     await q(`DELETE FROM build_runs`); await seedBuilds(); const n = (await api("build")).runs; expect(n.length).toBe(1); expect(n[0].top.name).toMatch(/Momentum/); await seedBuilds(); expect((await api("build")).runs.length).toBe(1);
