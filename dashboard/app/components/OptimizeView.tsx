@@ -5,7 +5,7 @@ import { api, arr, dateTime, errMsg, num, pct, plainName, usd } from "@/lib/engi
 import { Badge, EquityChart, ErrorBox, inputStyle, muted, Note, PALETTE, rowBorder, Seg, signColor, Skeleton, Spinner, SpyBadge, Stat, Table, Td, Th } from "./ui";
 import { Sym } from "./SymbolSheet";
 import { useSafety } from "./Safety";
-import BuildRuns, { points, settingsText } from "./BuildRuns";
+import BuildRuns, { isOlder, points, settingsText } from "./BuildRuns";
 import { ForwardTable, isPlan, planBody, PlanFields, planFrom, planKey, select, type Plan } from "./SearchControls";
 import MixEditor, { CheckResult, fromRows, toRows, totalOf, type Rows } from "./MixEditor";
 
@@ -111,6 +111,7 @@ export default function BuildView({ onOpen, incoming, onTaken, own: ownFirst }: 
     <section ref={at[1]} className="space-y-3 scroll-mt-20" data-testid="step-2"><Head n={2} title="Backtest">{run && <span className="text-[12px]" style={muted} data-testid="run-info">{dateTime(run.createdAt)} · {settingsText(run.settings)} <button className="underline ml-1" data-testid="reuse" onClick={() => { change({ ...planFrom({ ...run.settings, capital: run.settings.capital ?? page?.nightly.capital, learnUntilYear: run.settings.learnUntilYear ?? undefined }), pick: run.settings.pick ?? "" }); go(0); }}>Use this plan again</button></span>}</Head>
       {!run ? <div className="card text-xs text-center !py-8" style={muted}>{busy ? "Working on it." : "The strategy is chosen on the early years and tested on the years after, which the choice never saw."}</div> : <>
         <p className="text-xs" style={muted}>{year ? `Chosen on prices to the end of ${year}, then tested on the years after.` : "Tested on a period that played no part in choosing."}{run.tested > 1 ? ` ${run.tested} strategies compared.` : ""}{run.rank && run.rank.of > 2 ? ` By Sharpe in the tested years the pick came ${run.rank.rank} of ${run.rank.of}.` : ""}</p>
+        {isOlder(run.createdAt) && <Note tone="warn"><b>Made with an older method, so the returns are too high.</b> It could buy today’s index members years before they joined. Run it again for a fair result.</Note>}
         {behind && <Note tone="warn"><b>It did not beat SPY.</b> In the tested years it earned {pct(m.cagr)} a year against {pct(run.spy.cagr)}. {m.maxDrawdown > run.spy.maxDrawdown ? `Its worst fall was smaller: ${pct(-m.maxDrawdown, 0)} against ${pct(-run.spy.maxDrawdown, 0)}.` : ""}</Note>}
         {run.looks >= 4 && <div data-testid="looks"><Note tone="warn">You have tried {run.looks} plans on these same test years. The more you try, the more likely the best one is only lucky. Results since you added a portfolio are the clean test.</Note></div>}
         {run.robustness?.verdict === "fragile" && <Note tone="warn">The gap between the best strategies is small, so the first place may be luck.</Note>}

@@ -11,6 +11,8 @@ export const splitText = (m: any) => (!m ? "automatic split" : m.us >= 0.995 ? "
 /** The settings of a run in one line. */
 export const settingsText = (s: any) => [`risk ${s.riskLevel}`, s.learnUntilYear ? `learned to ${s.learnUntilYear}` : null, splitText(s.mix), s.maxStock ? `${whole(s.maxStock)}% a stock` : null, horizonLabel(s.horizonDays)].filter(Boolean).join(" · ");
 /** Scores are small fractions; a hundred times that is easier to read. */
+/** Before this moment a backtest could buy today's index members for the whole past, so its returns are too high. */
+export const isOlder = (at: string) => Date.parse(at) < Date.parse("2026-12-26T21:13:00Z");
 export const points = (x: unknown) => (typeof x === "number" ? num(x * 100, 1) : "—");
 
 function Compare({ runs }: { runs: any[] }) {
@@ -39,7 +41,7 @@ export default function BuildRuns({ runs, openId, onOpen }: { runs: any[]; openI
     <div className="flex items-center gap-3 flex-wrap"><h2 className="text-sm font-semibold">Earlier backtests</h2><span className="text-[12px]" style={muted}>{chosen.length === 1 ? "Tick one more to compare" : "All kept. Tick two or three to compare"}</span></div>
     <div className="card !p-2">{shown.map((r) => <div key={r.id} data-testid={`run-${r.id}`} className="flex items-start gap-3 px-2 py-3 text-xs" style={{ borderBottom: "1px solid var(--border)", background: r.id === openId ? "var(--fill)" : undefined }}>
       <input type="checkbox" className="mt-0.5" aria-label={`Compare the backtest of ${dateTime(r.createdAt)}`} checked={picked.includes(r.id)} onChange={() => toggle(r.id)} style={{ accentColor: "var(--accent)" }} />
-      <div className="min-w-0 flex-1"><p className="flex items-center gap-x-2 gap-y-1 flex-wrap"><b>{plainName(r.top?.name) || "No result"}</b><span className="mono">{pct(r.top?.cagr)} a year</span><SpyBadge ret={r.top?.cagr} spy={r.top?.spy} />{r.tracked && <Badge tone="accent">Watching</Badge>}</p>
+      <div className="min-w-0 flex-1"><p className="flex items-center gap-x-2 gap-y-1 flex-wrap"><b>{plainName(r.top?.name) || "No result"}</b><span className="mono">{pct(r.top?.cagr)} a year</span><SpyBadge ret={r.top?.cagr} spy={r.top?.spy} />{r.tracked && <Badge tone="accent">Watching</Badge>}{isOlder(r.createdAt) && <Badge tone="yellow">Older method, too high</Badge>}</p>
         <p className="text-[12px] mt-1" style={muted}>{dateTime(r.createdAt)} · {settingsText(r.settings)}</p></div>
       {r.id === openId ? <span style={muted}>Open above</span> : <button className="btn-outline text-xs" data-testid={`open-run-${r.id}`} onClick={() => onOpen(r.id)}>Open</button>}</div>)}</div>
     {runs.length > 6 && <button className="text-xs underline" style={muted} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${runs.length}`}</button>}
