@@ -9,7 +9,8 @@ import { addDays, refreshPrices, today } from "../src/data/prices.js";
 import { engine } from "../src/routes/engine.js";
 import { seedBuilds } from "../src/engine/builds.js";
 import { getProfile, rebalancePaper } from "../src/engine/learning.js";
-import { entryFrom, headlineFor, logRatings, ratingOf } from "../src/engine/ratings.js";
+import { entryFrom, headlineFor, logRatings } from "../src/engine/ratings.js";
+import { firmName, ratingOf, readHeadline } from "../src/engine/headlines.js";
 import { listPicks, removePick } from "../src/engine/ideas.js";
 import { createPortfolio } from "../src/engine/portfolios.js";
 import { follow } from "../src/engine/switching.js";
@@ -76,7 +77,19 @@ describe("analyst log", () => {
   it("reads the firms' words, and does not guess unknown ones", () => {
     for (const [w, r] of [["Strong Buy", "buy"], ["Sector Outperform", "buy"], ["Overweight", "buy"], ["Above Average", "buy"], ["Equal-Weight", "hold"], ["Market Perform", "hold"], ["In-Line", "hold"], ["Underperform", "sell"], ["Sector Underperform", "sell"], ["Underweight", "sell"], ["Below Average", "sell"], ["Not Rated", null], ["", null]] as const) expect(ratingOf(w), w).toBe(r);
     expect(entryFrom("2026-12-07 15:59:39")).toBe("2026-12-07"); expect(entryFrom("2026-12-07 21:30:00")).toBe("2026-12-08");
-    const news = [{ title: "BofA lifts Dell target", url: "https://n/1", day: "2026-12-08" }]; expect(headlineFor("B of A Securities", "2026-12-07", news)).toBe("https://n/1"); expect(headlineFor("Mizuho", "2026-12-07", news)).toBeNull(); expect(headlineFor("B of A Securities", "2026-11-01", news)).toBeNull();
+    const news = [{ title: "BofA lifts Dell target", url: "https://n/1", day: "2026-12-08" }]; expect(firmName("B of A Securities")).toBe("Bank of America"); expect(firmName("JP Morgan")).toBe("JPMorgan"); expect(firmName("Evercore ISI Group")).toBe("Evercore ISI"); expect(firmName("Some New Firm")).toBe("Some New Firm"); expect(headlineFor("Bank of America", "2026-12-07", news)).toBe("https://n/1"); expect(headlineFor("Mizuho", "2026-12-07", news)).toBeNull(); expect(headlineFor("Bank of America", "2026-11-01", news)).toBeNull();
+  });
+  it("reads ratings only from headlines that say them plainly", () => {
+    const h = (t: string, s = "FISV", n = "Fiserv Inc") => readHeadline(t, s, n);
+    expect(h("Truist Securities maintains Fiserv at Hold, lowers price target to $53 from $65 - TradingView")).toEqual({ firm: "Truist", grade: "Hold", rating: "hold", action: "same", target: 53, before: 65 });
+    expect(h("BMO Capital initiates ConAgra stock coverage with Market Perform rating - Investing.com", "CAG", "Conagra Brands")).toMatchObject({ firm: "BMO Capital", rating: "hold", action: "new" });
+    expect(h("TD Cowen maintains Buy on Teva, raises price target to $57 - scanx.trade", "TEVA.TA", "Teva Pharmaceutical")).toMatchObject({ firm: "TD Cowen", rating: "buy", target: 57 });
+    expect(h("Bank of America Securities Keeps Their Buy Rating on Vistra Corp (VST) - The Globe and Mail", "VST", "Vistra Corp")).toMatchObject({ firm: "Bank of America", rating: "buy" });
+    expect(h("Fiserv upgraded from Hold to Buy at Jefferies")).toMatchObject({ rating: "buy", action: "up" });
+    expect(h("Fiserv (NASDAQ:FISV) Given New $1,188.00 Price Target at Stephens - MarketBeat")).toMatchObject({ rating: null, target: 1188 });
+    for (const t of ["Fiserv Inc. stock outperforms competitors on strong trading day - MarketWatch", "Wells Fargo Keeps Their Hold Rating on Visa (V)", "Bank of America resets Fiserv stock price target after earnings", "Goldman Sachs and Citi raise Fiserv price target to $80",
+      "Top analyst calls: Goldman Sachs upgrades Fiserv to Buy", "Fiserv downgraded to Sell at Unknown Research", "Fiserv: The Comeback Is Real (Rating Upgrade) - Seeking Alpha"]) expect(h(t), t).toBeNull();
+    expect(readHeadline("Goldman Sachs price target raised to $900 at Citi", "GS", "Goldman Sachs Group")).toBeNull();
   });
   it("logs each rating once with its entry price, scores a sell the other way round, and says what has no source", async () => {
     await q(`DELETE FROM portfolio_targets`); await createPortfolio({ weights: { NVDA: 0.4, AAPL: 0.2, "LUMI.TA": 0.2, SPY: 0.2 } });
@@ -87,10 +100,14 @@ describe("analyst log", () => {
     const d = await listPicks(), by = (f: string) => d.picks.find((p) => p.firm === f)!, a = (f: string) => d.analysts.find((x) => x.firm === f)!;
     expect(by("Mizuho")).toMatchObject({ auto: true, rating: "buy", grade: "Outperform", action: "same", target: 100, targetBefore: 90 }); expect(by("Mizuho").entryPrice).toBeGreaterThan(0); expect(by("Mizuho").checkpoints.map((c) => c.months)).toEqual([3, 6, 12, 36]); expect(by("Mizuho").url).toContain("finance.yahoo.com/quote/NVDA");
     expect(a("Mizuho").now.excess! + a("Needham").now.excess!).toBeCloseTo(0, 9); expect(a("Mizuho").now.hits + a("Needham").now.hits).toBe(1); expect(a("Citigroup").now.of).toBe(0);
+    // a headline fills a gap of Yahoo, but not twice for one opinion, and never for a company it does not name
+    const story = (id: string, title: string, at: string, symbol = "NVDA") => q(`INSERT INTO signals (symbol, source, score, confidence, model, title, url, item_hash, published) VALUES ($1, 'news', 0, 0, 'none', $2, $3, $4, $5)`, [symbol, title, `https://news/${id}`, id, at]);
+    await story("a", "Citi reiterates Neutral on NVIDIA stock - X", `${addDays(day, 1)}T12:00:00Z`); await story("b", "Barclays upgrades NVIDIA to Overweight, price target to $250 from $200 - X", `${addDays(day, 5)}T21:30:00Z`); await story("c", "Barclays upgrades NVIDIA to Overweight - Y", `${addDays(day, 6)}T09:00:00Z`); await story("d", "UBS downgrades Tesla to Sell - Y", `${addDays(day, 6)}T09:00:00Z`);
+    expect(await logRatings(source)).toMatchObject({ added: 1, fromNews: 1 }); const n = (await listPicks()).picks.find((p) => p.firm === "Barclays")!; expect(n).toMatchObject({ rating: "buy", action: "up", target: 250, targetBefore: 200, url: "https://news/b" }); expect(n.entryDate! > addDays(day, 5)).toBe(true);
     await removePick(by("Mizuho").id); expect((await logRatings(source)).added).toBe(0);   // removed by hand stays removed
   });
   it("reports a source that does not answer, and keeps what was logged", async () => {
     const s = await logRatings(async () => { throw new Error("Too Many Requests"); }); expect(s).toMatchObject({ ok: false, error: "Too Many Requests" });
-    const d = await api("picks"); expect(d.feed.ok).toBe(false); expect(d.picks.length).toBe(2);
+    const d = await api("picks"); expect(d.feed.ok).toBe(false); expect(d.picks.length).toBe(3);
   });
 });

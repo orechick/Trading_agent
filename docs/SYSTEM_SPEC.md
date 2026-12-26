@@ -384,6 +384,11 @@ Only companies in the indexes today are in the data, so the returns are too high
 
 **Backtests** (`engine/builds.ts`, table `build_runs`). Every run is kept with its settings, up to three options and the ranking. The form is saved as a draft.
 
-**Analyst log** (`engine/ratings.ts`, `data/yf_ratings.py`). Rating changes of the last 30 days from Yahoo Finance for the US stocks in the portfolios and the picks of the last week, every night, no key. Entry is the first close after publication; a rating after 21:00 UTC counts from the next day. A buy is right when it beats SPY, a sell when it falls behind, a hold is not scored. There is no free source for Tel Aviv listings or funds.
+**Analyst log** (`engine/ratings.ts`, `engine/headlines.ts`, `data/yf_ratings.py`). Two free sources, no key:
+
+- Yahoo Finance: rating changes of the last 90 days for the US stocks in the portfolios and the picks of the last week. What Yahoo sends to a server can be weeks old (on 26 December its latest was from 12 November), so the page shows that date.
+- The headlines collected every night, for any stock. One counts only when it names one known firm, the company, and a rating or a price target.
+
+One opinion per firm and stock within three days. Entry is the first close after publication; a rating after 21:00 UTC counts from the next day. A buy is right when it beats SPY, a sell when it falls behind; a hold or a bare price target is not scored. There is no free rating feed for Tel Aviv listings or funds.
 
 **API added:** `GET /api/build`, `PUT /api/build/draft`, `GET /api/build/:id`, `POST /api/build/:id/track`, `POST /api/profile/preview`, `POST /api/picks/refresh`. `POST /api/optimize` no longer changes the profile, and its result is `{ id, targetId }`.

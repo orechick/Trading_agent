@@ -75,10 +75,12 @@ const Hit = ({ s }: { s: any }) => <td className="px-3 py-2.5 text-right mono te
 const RATING = { buy: ["Buy", "green"], hold: ["Hold", "neutral"], sell: ["Sell", "red"] } as const, ACTION: Record<string, string> = { new: "started coverage", up: "upgraded", down: "downgraded" };
 /** Where the log comes from, and what it cannot cover, in plain words. */
 function Feed({ feed, busy, onRefresh }: { feed: any; busy: boolean; onRefresh: () => void }) {
-  const none = arr<string>(feed?.none), il = none.filter((s) => s.endsWith(".TA")).length, other = none.length - il;
-  return <div className="card !p-4 text-xs space-y-1.5" data-testid="feed"><div className="flex items-center gap-3 flex-wrap"><b>Filled every night from Yahoo Finance</b>{feed && <span style={muted}>{ago(feed.at)}</span>}<button className="underline ml-auto" style={muted} data-testid="feed-refresh" disabled={busy} onClick={onRefresh}>{busy ? <Spinner /> : "Update now"}</button></div>
-    <p style={{ color: "var(--text-secondary)" }}>{!feed ? "The first update has not run yet." : feed.ok ? <>Ratings by analyst firms on the US stocks in your portfolios and in the week’s picks: {feed.covered} of {feed.asked} covered.</> : <span style={{ color: "var(--yellow)" }}>Yahoo did not answer in the last update ({feed.error}). What was logged before is shown.</span>}</p>
-    <p style={muted}>No free source publishes ratings for Tel Aviv listings{il ? ` (${il} of yours)` : ""} or funds{other ? `, and Yahoo has none for ${none.filter((s) => !s.endsWith(".TA")).slice(0, 4).join(", ")}${other > 4 ? ` +${other - 4}` : ""}` : ""}. Add those by hand.</p></div>;
+  const none = arr<string>(feed?.none), other = none.filter((s) => !s.endsWith(".TA")), late = feed?.newest && Date.now() - Date.parse(feed.newest) > 10 * 86400000;
+  return <div className="card !p-4 text-xs space-y-1.5" data-testid="feed"><div className="flex items-center gap-3 flex-wrap"><b>Filled every night</b>{feed && <span style={muted}>{ago(feed.at)}</span>}<button className="underline ml-auto" style={muted} data-testid="feed-refresh" disabled={busy} onClick={onRefresh}>{busy ? <Spinner /> : "Update now"}</button></div>
+    {!feed ? <p style={{ color: "var(--text-secondary)" }}>The first update has not run yet.</p> : <ul className="space-y-1.5" style={{ color: "var(--text-secondary)" }}>
+      <li><b>Yahoo Finance:</b> {feed.ok ? <>ratings on the US stocks in your portfolios and the week’s picks, {feed.covered} of {feed.asked} covered.{feed.newest && <span style={late ? { color: "var(--yellow)" } : undefined}> Its latest is from {dateStr(feed.newest)}{late ? ", so it is behind" : ""}.</span>}</> : <span style={{ color: "var(--yellow)" }}>did not answer in the last update ({feed.error}). What was logged before is shown.</span>}</li>
+      <li><b>News headlines:</b> any stock, when a headline names the firm and a rating or price target.</li></ul>}
+    <p style={muted}>No free source lists ratings for Tel Aviv stocks or funds{other.length ? `, and Yahoo has none for ${other.slice(0, 4).join(", ")}${other.length > 4 ? ` +${other.length - 4}` : ""}` : ""}. They appear only when a headline names them, or when you add them.</p></div>;
 }
 
 function Picks() {
@@ -93,12 +95,12 @@ function Picks() {
   return <div className="space-y-4">
     <div className="flex items-center gap-3 flex-wrap text-xs"><Seg label="Ratings shown" value={show} onChange={(v) => { setShow(v); setN(20); }} testid={(v) => `rating-${v}`} options={[["all", "All"], ["buy", "Buy"], ["hold", "Hold"], ["sell", "Sell"]] as const} />{d?.asOf && <span style={muted}>Prices to {d.asOf}</span>}<button className="btn-primary text-xs ml-auto" data-testid="add-pick" onClick={() => setAdd(true)}>+ Log recommendation</button></div>
     <ErrorBox error={err} onRetry={load} />
-    {!d && !err ? <Skeleton rows={4} height={64} /> : d && <><Feed feed={d.feed} busy={busy} onRefresh={refresh} />{list.length === 0 ? <Empty>{d.picks.length ? "None with this rating." : "Nothing is logged yet. The next nightly run adds the ratings of the last 30 days."}</Empty> : <>
+    {!d && !err ? <Skeleton rows={4} height={64} /> : d && <><Feed feed={d.feed} busy={busy} onRefresh={refresh} />{list.length === 0 ? <Empty>{d.picks.length ? "None with this rating." : "Nothing is logged yet. The next nightly run adds the ratings of the last 90 days."}</Empty> : <>
       <div className="card !p-3" data-testid="picks"><Table>
         <thead><tr style={rowBorder}><Th>Recommendation</Th><Th>Rating</Th><Th right>Entry</Th><Th right>So far</Th>{months.map((m) => <Th key={m} right>{term(m)}</Th>)}<Th /></tr></thead>
         <tbody>{list.slice(0, n).map((p: any) => { const k = kind(p), r = k && RATING[k]; return <tr key={p.id} data-testid={`pick-${p.id}`} style={rowBorder}>
           <td className="px-3 py-2.5 text-xs" style={{ minWidth: 170 }}><Sym s={p.symbol} /> <span style={muted}>{p.name !== p.symbol ? p.name : ""}</span><span className="block text-[12px]" title={p.note ?? undefined}><Source url={p.url}>{who(p)}</Source> <span style={muted}>· {dateStr(p.recommendedOn)}</span></span></td>
-          <td className="px-3 py-2.5 text-xs whitespace-nowrap">{r ? <Badge tone={r[1]}>{r[0]}</Badge> : <span style={muted}>{p.grade ?? "—"}</span>}{(ACTION[p.action] || p.target) && <span className="block text-[11px] mt-1" style={muted}>{[ACTION[p.action], p.target ? `target ${p.targetBefore && p.targetBefore !== p.target ? `${usd(p.targetBefore)} → ` : ""}${usd(p.target)}` : null].filter(Boolean).join(" · ")}</span>}</td>
+          <td className="px-3 py-2.5 text-xs whitespace-nowrap">{r ? <Badge tone={r[1]}>{r[0]}</Badge> : <span style={muted}>{p.grade ?? (p.target ? "Price target" : "—")}</span>}{(ACTION[p.action] || p.target) && <span className="block text-[11px] mt-1" style={muted}>{[ACTION[p.action], p.target ? `${r || p.grade ? "target " : ""}${p.targetBefore && p.targetBefore !== p.target ? `${usd(p.targetBefore)} → ` : ""}${usd(p.target)}` : null].filter(Boolean).join(" · ")}</span>}</td>
           <td className="px-3 py-2.5 text-right mono text-xs whitespace-nowrap">{p.entryPrice == null ? <span style={muted}>after the close</span> : <>{p.currency === "ILA" ? "₪" : "$"}{(p.currency === "ILA" ? p.entryPrice / 100 : p.entryPrice).toFixed(2)}<span className="block text-[11px]" style={muted}>{p.entryDate}</span></>}</td>
           {p.now ? <Versus ret={p.now.ret} spy={p.now.spy} /> : <Td right>—</Td>}{arr(p.checkpoints).map((c: any) => <Point key={c.months} c={c} />)}
           <td className="px-3 py-2.5 text-right"><button aria-label={`Remove ${p.symbol} recommendation`} className="px-1 text-xs" style={muted} onClick={() => remove(p)}>✕</button></td></tr>; })}</tbody></Table>
@@ -108,7 +110,7 @@ function Picks() {
         <thead><tr style={rowBorder}><Th>Analyst or firm</Th><Th right>Logged</Th><Th right>So far</Th>{months.map((m) => <Th key={m} right>{term(m)}</Th>)}</tr></thead>
         <tbody>{(firms ? scored : scored.slice(0, 8)).map((a: any) => <tr key={who(a)} style={rowBorder}><Td color="var(--text)">{who(a)}</Td><Td right mono>{a.picks}</Td><Hit s={a.now} />{arr(a.at).map((s: any) => <Hit key={s.months} s={s} />)}</tr>)}</tbody></Table>
         {scored.length > 8 && <button className="text-xs underline px-2 pt-2" style={muted} onClick={() => setFirms(!firms)}>{firms ? "Show fewer" : `Show all ${scored.length}`}</button>}
-        <p className="text-[12px] px-2 pt-2" style={muted}>A buy is right when it beats SPY, a sell when it falls behind; a hold is not counted. Below each share is the average gap. A few weeks say little, and these stocks are ones the app had already picked, so judge by the later checkpoints.</p></div>}
+        <p className="text-[12px] px-2 pt-2" style={muted}>A buy is right when it beats SPY, a sell when it falls behind; a hold is not counted. Below each share is the average gap. A few weeks say little, and many of these stocks were picked by the app because they had risen, so judge by the later checkpoints.</p></div>}
     </>}</>}
     {add && <PickForm onClose={() => setAdd(false)} onSaved={() => { setAdd(false); load(); }} />}
   </div>;
