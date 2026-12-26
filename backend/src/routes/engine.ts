@@ -356,7 +356,7 @@ engine.post("/api/portfolios/:id/review", h(async (req, res) => startJob("review
 engine.get("/api/reviews/status", h(async (_req, res) => res.json({ job: jobs.review ?? null })));
 const idOf = (req: Request) => clampInt(req.params.id, 0, 1e9, 0);
 const yearsOf = (v: unknown, d: number) => (PERIODS.includes(Number(v)) ? Number(v) : d);
-engine.get("/api/portfolios", h(async (req, res) => res.json(await listBook(req.query.view === "archive" ? "archive" : "active", req.query.years ? yearsOf(req.query.years, 3) : undefined))));
+engine.get("/api/portfolios", h(async (req, res) => res.json(await listBook(req.query.view === "archive" ? "archive" : "active", req.query.years ? yearsOf(req.query.years, 3) : 0))));   // how the weights did in the past is only worked out when asked for
 engine.put("/api/portfolios/settings", h(async (req, res) => res.json({ settings: await saveBook(req.body) })));
 engine.get("/api/portfolios/compare", h(async (req, res) => {
   const ids = String(req.query.ids ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 4);

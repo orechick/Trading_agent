@@ -86,22 +86,22 @@ export function sinceSaved(m: PriceMatrix, weights: Record<string, number>, save
 const matrixFor = async (years: number, symbols: Iterable<string>) => loadMatrix({ start: addDays(today(), -Math.round(years * 365.25) - 20), symbols: [...new Set([...symbols, "SPY", "BND"])], includeInactive: true });
 
 export interface BookRow {
-  id: number; name: string; origin: string; status: string; pinned: boolean; reviewer: string | null; note: string | null; strategy: string; riskLevel: number; createdAt: string;
+  id: number; followed: boolean; name: string; origin: string; status: string; pinned: boolean; reviewer: string | null; note: string | null; strategy: string; riskLevel: number; createdAt: string;
   archivedAt: string | null; archiveReason: string | null; parentId: number | null; top: { symbol: string; weight: number }[]; holdings: number;
   score: { cagr: number; sharpe: number; vol: number; maxDrawdown: number; benchmarkCagr: number | null; spyCagr: number | null; coverage: number; spark: number[] } | null;
   live: Omit<Money, "holdings"> & { best: Money["holdings"][number] | null; worst: Money["holdings"][number] | null };
 }
 
 export async function listBook(view: "active" | "archive" = "active", years?: number): Promise<{ settings: BookSettings; portfolios: BookRow[]; counts: { active: number; archive: number }; updatedAt: string | null }> {
-  const settings = await getBook(), y = years ?? settings.periodYears;
+  const settings = await getBook(), y = years ?? settings.periodYears, auto = (await getSetting<{ id: number } | null>("following", null))?.id ?? null;
   const rows = await q<any>(`SELECT * FROM portfolio_targets WHERE deleted_at IS NULL AND archived_at IS ${view === "archive" ? "NOT NULL" : "NULL"} ORDER BY id DESC LIMIT 100`);
   const counts = (await q1<any>(`SELECT count(*) FILTER (WHERE archived_at IS NULL)::int AS active, count(*) FILTER (WHERE archived_at IS NOT NULL)::int AS archive FROM portfolio_targets WHERE deleted_at IS NULL`))!;
-  const m = rows.length ? await matrixFor(y, rows.flatMap((r) => Object.keys(r.weights))) : null, money = await valuePortfolios(rows);
+  const m = rows.length && y > 0 ? await matrixFor(y, rows.flatMap((r) => Object.keys(r.weights))) : null, money = await valuePortfolios(rows);
   const portfolios = rows.map((r): BookRow => {
     const s = m && backtestFixed(m, r.weights, y), { holdings: parts, ...live } = money.get(r.id)!, ranked = [...parts].sort((a, b) => b.contribution - a.contribution);
     const w = Object.entries(r.weights as Record<string, number>).sort((a, b) => b[1] - a[1]);
     return {
-      id: r.id, name: r.name ?? defaultName(r), origin: r.origin, status: r.status, pinned: r.pinned, reviewer: r.explain?.analyst?.provider ?? null, note: r.note, strategy: r.explain?.strategy?.name ?? r.strategy_key, riskLevel: r.risk_level,
+      id: r.id, followed: r.id === auto, name: r.name ?? defaultName(r), origin: r.origin, status: r.status, pinned: r.pinned, reviewer: r.explain?.analyst?.provider ?? null, note: r.note, strategy: r.explain?.strategy?.name ?? r.strategy_key, riskLevel: r.risk_level,
       createdAt: r.created_at, archivedAt: r.archived_at, archiveReason: r.archive_reason, parentId: r.parent_id, top: w.slice(0, 5).map(([symbol, weight]) => ({ symbol, weight })), holdings: w.length,
       score: s ? { cagr: s.metrics.cagr, sharpe: s.metrics.sharpe, vol: s.metrics.vol, maxDrawdown: s.metrics.maxDrawdown, benchmarkCagr: s.benchmark?.cagr ?? null, spyCagr: s.spy?.cagr ?? null, coverage: s.coverage, spark: thin(s.equity.map((e) => e.value), 40) } : null,
       live: { ...live, best: ranked[0]?.contribution > 0 ? ranked[0] : null, worst: ranked[ranked.length - 1]?.contribution < 0 ? ranked[ranked.length - 1] : null },

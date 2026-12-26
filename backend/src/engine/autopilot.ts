@@ -32,6 +32,11 @@ export async function pending(): Promise<Pending | null> {
   const p = await getSetting<Pending | null>("autopilot_pending", null);
   return p && (await q1(`SELECT 1 FROM portfolio_targets WHERE id = $1`, [p.targetId])) ? p : null;
 }
+/** What a waiting change would move, largest first. */
+export async function pendingMoves(targetId: number) {
+  const to = ((await q1<{ weights: Record<string, number> }>(`SELECT weights FROM portfolio_targets WHERE id = $1`, [targetId]))?.weights ?? {}), from = await heldWeights({});
+  return [...new Set([...Object.keys(from), ...Object.keys(to)])].map((symbol) => ({ symbol, from: from[symbol] ?? 0, to: to[symbol] ?? 0 })).filter((x) => Math.abs(x.to - x.from) >= 0.002).sort((a, b) => Math.abs(b.to - b.from) - Math.abs(a.to - a.from)).slice(0, 12);
+}
 export const askOwner = (p: Pending) => setSetting("autopilot_pending", p);
 export const clearPending = () => setSetting("autopilot_pending", null);
 /** Something the owner said no to is not proposed again for four weeks. */

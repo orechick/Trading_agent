@@ -23,7 +23,7 @@ interface Ctx { open: (s: string) => void; stars: string[]; toggleStar: (s: stri
 const SymbolCtx = createContext<Ctx>({ open: () => {}, stars: [], toggleStar: () => {} });
 export const useSymbols = () => useContext(SymbolCtx);
 
-export function SymbolProvider({ children, onAdd }: { children: ReactNode; onAdd: (s: string) => void }) {
+export function SymbolProvider({ children, onAdd, onRule }: { children: ReactNode; onAdd: (s: string) => void; onRule: (s: string) => void }) {
   const [symbol, setSymbol] = useState<string | null>(null);
   const [stars, setStars] = useState<string[]>([]);
   useEffect(() => setStars(readStars()), []);
@@ -35,7 +35,7 @@ export function SymbolProvider({ children, onAdd }: { children: ReactNode; onAdd
   return (
     <SymbolCtx.Provider value={{ open: setSymbol, stars, toggleStar }}>
       {children}
-      {symbol && <Sheet key={symbol} symbol={symbol} onClose={() => setSymbol(null)} onAdd={(s) => { setSymbol(null); onAdd(s); }} />}
+      {symbol && <Sheet key={symbol} symbol={symbol} onClose={() => setSymbol(null)} onAdd={(s) => { setSymbol(null); onAdd(s); }} onRule={(s) => { setSymbol(null); onRule(s); }} />}
     </SymbolCtx.Provider>
   );
 }
@@ -95,7 +95,7 @@ export function Modal({ title, onClose, children, wide }: { title: ReactNode; on
 const big = (x: unknown) => (typeof x !== "number" ? "—" : Math.abs(x) >= 1e12 ? `${num(x / 1e12, 2)}T` : Math.abs(x) >= 1e9 ? `${num(x / 1e9, 1)}B` : `${num(x / 1e6, 0)}M`);
 export { big };
 
-function Sheet({ symbol, onClose, onAdd }: { symbol: string; onClose: () => void; onAdd: (s: string) => void }) {
+function Sheet({ symbol, onClose, onAdd, onRule }: { symbol: string; onClose: () => void; onAdd: (s: string) => void; onRule: (s: string) => void }) {
   const [d, setD] = useState<any>(null), [err, setErr] = useState(""), [brief, setBrief] = useState<any>(null);
   useEffect(() => {
     let on = true;
@@ -109,7 +109,7 @@ function Sheet({ symbol, onClose, onAdd }: { symbol: string; onClose: () => void
       <div className="space-y-4" data-testid="symbol-sheet">
         <div className="flex gap-2 flex-wrap">
           {symbolLinks(symbol, d?.exchange, d?.kind).map((l) => <a key={l.name} href={l.url} target="_blank" rel="noreferrer" className="btn-outline text-xs">{l.name} ↗</a>)}
-          <button onClick={() => onAdd(symbol)} className="btn-primary text-xs ml-auto">+ Add to portfolio</button>
+          <span className="flex gap-2 ml-auto"><button onClick={() => onRule(symbol)} data-testid="sheet-rule" className="btn-outline text-xs">Add a rule</button><button onClick={() => onAdd(symbol)} data-testid="sheet-add" className="btn-primary text-xs">+ My own mix</button></span>
         </div>
         {err && <p className="text-xs" style={{ color: "var(--red)" }}>{err}</p>}
         <div className="grid grid-cols-4 gap-2">

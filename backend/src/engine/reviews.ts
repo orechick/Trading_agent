@@ -53,7 +53,9 @@ export async function reviewPortfolio(id: number) {
   if (!b) return null;
   const r = await dailyReview(b);
   if (r.view.status === "unavailable") throw new Error(`The review could not run: ${r.view.error}`);
-  return { targetId: r.view.status === "changed" ? await saveReviewed(id, r.weights, r.view) : null, view: r.view };
+  const made = r.view.status === "changed" ? await saveReviewed(id, r.weights, r.view) : null;
+  if (made) await q(`UPDATE portfolio_targets SET pinned = TRUE WHERE id = $1`, [made]);   // the owner asked for it, so it stays in Watching
+  return { targetId: made, view: r.view };
 }
 
 /**

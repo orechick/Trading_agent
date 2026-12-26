@@ -2,8 +2,8 @@
 
 import type React from "react";
 import { useState } from "react";
-import { arr, pct } from "@/lib/engine";
-import { muted, signColor, Table, Td, Th, rowBorder } from "./ui";
+import { arr, HORIZONS, pct } from "@/lib/engine";
+import { inputStyle, muted, signColor, Table, Td, Th, rowBorder } from "./ui";
 
 export type Mix = { us: number; il: number; world: number };
 export interface Search { riskLevel: number; learnUntilYear: number; mix: Mix | null; maxStock: number }
@@ -12,7 +12,17 @@ export const fromProfile = (p: any): Search => ({
   riskLevel: p.riskLevel, learnUntilYear: p.learnUntilYear ?? START.learnUntilYear, maxStock: Math.round((p.maxStock ?? 0.08) * 100),
   mix: p.mix ? { us: Math.round(p.mix.us * 100), il: Math.round(p.mix.il * 100), world: 100 - Math.round(p.mix.us * 100) - Math.round(p.mix.il * 100) } : null,
 });
-export const toBody = (s: Search) => ({ riskLevel: s.riskLevel, learnUntilYear: s.learnUntilYear, mix: s.mix, maxStock: s.maxStock / 100 });
+
+/** The plan on a form: what the owner decides. Build tries one out, Autopilot follows one. */
+export interface Plan { s: Search; horizon: number; usd: string; ils: string }
+export const planFrom = (x: any): Plan => ({ s: fromProfile(x), horizon: x.horizonDays ?? 365, usd: x.capital ? String(x.capital.usd) : "", ils: x.capital ? String(x.capital.ils) : "" });
+const money = (v: string) => (v.trim() === "" ? undefined : Number(v.replace(/,/g, "")));
+export const planBody = (p: Plan) => ({ riskLevel: p.s.riskLevel, learnUntilYear: p.s.learnUntilYear, mix: p.s.mix, maxStock: p.s.maxStock / 100, horizonDays: p.horizon, capital: { usd: money(p.usd), ils: money(p.ils) } });
+/** Two plans that ask for the same thing have the same key. */
+export const planKey = (p: Plan) => JSON.stringify([p.s.riskLevel, p.s.learnUntilYear, p.s.maxStock, p.s.mix && [p.s.mix.us, p.s.mix.il, p.s.mix.world], p.horizon, Number(p.usd) || 0, Number(p.ils) || 0]);
+export const isPlan = (x: any): x is Plan => !!x && typeof x === "object" && typeof x.s?.riskLevel === "number" && typeof x.horizon === "number";
+/** The largest fall a risk level is built to stay within. */
+export const fallOf = (risk: number) => 6 + 4 * risk;
 
 /** Move one region and let the other two share the rest in their present proportion, always 100 in total. */
 export function moveMix(m: Mix, k: keyof Mix, v: number): Mix {
@@ -20,35 +30,40 @@ export function moveMix(m: Mix, k: keyof Mix, v: number): Mix {
   return { ...m, [k]: v, [a]: x, [b]: rest - x };
 }
 
-function Slide({ label, value, min, max, shown, onChange, hint }: { label: string; value: number; min: number; max: number; shown: string; onChange: (v: number) => void; hint?: string }) {
+export function Slide({ label, value, min, max, shown, onChange, hint }: { label: string; value: number; min: number; max: number; shown: string; onChange: (v: number) => void; hint?: string }) {
   return <label className="block text-xs font-semibold"><span className="flex justify-between gap-2"><span>{label}</span><span className="mono" style={{ color: "var(--accent-light)" }}>{shown}</span></span>
     <input type="range" aria-label={label} min={min} max={max} value={value} onChange={(e) => onChange(+e.target.value)} className="slider w-full mt-2" style={{ "--v": `${((value - min) / Math.max(1, max - min)) * 100}%` } as React.CSSProperties} />{hint && <span className="block font-normal text-[11px]" style={muted}>{hint}</span>}</label>;
 }
 const REGION = [["us", "United States"], ["il", "Israel"], ["world", "Rest of world"]] as const;
 type Where = "auto" | "split" | keyof Mix;
 const WHERE: [Where, string, string][] = [
-  ["auto", "Automatic", "The strategy decides."], ["split", "My split", "Your own split between the three."],
+  ["split", "My split", "Your own split between the three."], ["auto", "Automatic", "The strategy decides."],
   ["us", "Only US", "US stocks and funds."], ["il", "Only Israel", "Tel Aviv stocks and the EIS fund."], ["world", "Only world", "Country and region funds. The app has no single stocks there."],
 ];
 export const whereOf = (m: Mix | null): Where => (!m ? "auto" : (["us", "il", "world"] as const).find((k) => m[k] >= 100) ?? "split");
 const alone = (k: keyof Mix): Mix => ({ us: 0, il: 0, world: 0, [k]: 100 });
+const TIME: Record<string, string> = { "1m": "1 month", "3m": "3 months", "6m": "6 months", "1y": "1 year", "3y": "3 years", "5y": "5 years" };
+export const select = { ...inputStyle, background: "var(--bg-subtle)" };
 
-export function SearchControls({ value: s, onChange, years }: { value: Search; onChange: (s: Search) => void; years: { min: number; max: number } }) {
+/** Money, time, risk and where. Everything with a sensible default is folded under Advanced. */
+export function PlanFields({ value: p, onChange, years, children }: { value: Plan; onChange: (p: Plan) => void; years: { min: number; max: number }; children?: React.ReactNode }) {
   // a slider pushed to 100 stays a split while it is being moved
-  const [split, setSplit] = useState(false), where = split && s.mix ? "split" : whereOf(s.mix);
-  const set = (p: Partial<Search>) => onChange({ ...s, ...p }), y = Math.max(years.min, Math.min(years.max, s.learnUntilYear));
+  const [split, setSplit] = useState(false), s = p.s, where = split && s.mix ? "split" : whereOf(s.mix);
+  const put = (x: Partial<Plan>) => onChange({ ...p, ...x }), set = (x: Partial<Search>) => put({ s: { ...s, ...x } }), y = Math.max(years.min, Math.min(years.max, s.learnUntilYear));
   const choose = (w: Where) => { setSplit(w === "split"); set({ mix: w === "auto" ? null : w === "split" ? (whereOf(s.mix) === "split" ? s.mix : START.mix) : alone(w) }); };
-  return <div className="space-y-4" data-testid="search-controls">
-    <div className="grid sm:grid-cols-3 gap-x-6 gap-y-4">
-      <Slide label="Risk" value={s.riskLevel} min={1} max={10} shown={`${s.riskLevel}/10`} onChange={(v) => set({ riskLevel: v })} hint={`up to ${20 + 8 * s.riskLevel}% outside bonds`} />
-      <Slide label="Learn until" value={y} min={years.min} max={years.max} shown={`end of ${y}`} onChange={(v) => set({ learnUntilYear: v })} hint={`tested from ${y + 1} to today`} />
-      <Slide label="Most in one stock" value={s.maxStock} min={2} max={8} shown={`${s.maxStock}%`} onChange={(v) => set({ maxStock: v })} />
-    </div>
-    <div className="border-t pt-3 space-y-3" style={{ borderColor: "var(--border)" }}>
+  const cash = (k: "usd" | "ils", label: string) => <label className="text-xs font-semibold">{label}<input inputMode="decimal" data-testid={`money-${k}`} value={p[k]} onChange={(e) => put({ [k]: e.target.value })} className="w-full mt-1 mono" style={inputStyle} /></label>;
+  return <div className="space-y-5" data-testid="search-controls">
+    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">{cash("usd", "Money in dollars")}{cash("ils", "Money in shekels")}
+      <label className="text-xs font-semibold col-span-2 sm:col-span-1">For how long<select data-testid="horizon" value={p.horizon} onChange={(e) => put({ horizon: +e.target.value })} className="w-full mt-1" style={select}>{HORIZONS.map((h) => <option key={h.days} value={h.days}>{TIME[h.label] ?? h.label}</option>)}{!HORIZONS.some((h) => h.days === p.horizon) && <option value={p.horizon}>{p.horizon} days</option>}</select></label></div>
+    <Slide label="Largest fall you can accept" value={s.riskLevel} min={1} max={10} shown={`about ${fallOf(s.riskLevel)}%`} onChange={(v) => set({ riskLevel: v })} hint={`Risk ${s.riskLevel} of 10: up to ${20 + 8 * s.riskLevel}% outside bonds. A real fall can be larger.`} />
+    <div className="space-y-3">
       <div className="flex items-center gap-x-3 gap-y-2 flex-wrap text-xs"><b>Shares in</b><div className="flex gap-1.5 flex-wrap" role="group" aria-label="Where shares are invested">{WHERE.map(([w, name]) => <button key={w} type="button" className="choice" data-testid={`where-${w}`} aria-pressed={where === w} onClick={() => choose(w)}>{name}</button>)}</div></div>
       <p className="text-[12px]" style={muted} data-testid="where-hint">{WHERE.find(([w]) => w === where)![2]} Bonds and commodities are outside this split.</p>
       {where === "split" && s.mix && <div className="grid sm:grid-cols-3 gap-x-6 gap-y-4">{REGION.map(([k, n]) => <Slide key={k} label={n} value={s.mix![k]} min={0} max={100} shown={`${s.mix![k]}%`} onChange={(v) => { setSplit(true); set({ mix: moveMix(s.mix!, k, v) }); }} />)}</div>}
     </div>
+    <details className="text-xs" data-testid="advanced"><summary className="cursor-pointer font-semibold">Advanced</summary><div className="grid sm:grid-cols-2 gap-x-6 gap-y-4 mt-3">
+      <Slide label="Learn until" value={y} min={years.min} max={years.max} shown={`end of ${y}`} onChange={(v) => set({ learnUntilYear: v })} hint={`The strategy is chosen on prices up to then, and tested from ${y + 1} to today.`} />
+      <Slide label="Most in one stock" value={s.maxStock} min={2} max={8} shown={`${s.maxStock}%`} onChange={(v) => set({ maxStock: v })} />{children}</div></details>
   </div>;
 }
 

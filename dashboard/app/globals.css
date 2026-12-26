@@ -31,6 +31,8 @@
   /* chart lines, checked for colour-blind readers on each background */
   --c1: #338ced; --c2: #e76624; --c3: #00a888; --c4: #d28e05; --c5: #e24d8b;
   --context: #8a8ca1;
+  /* heatmap: two hues and a neutral middle, dark enough for white text */
+  --heat-up: #08805a; --heat-down: #c02b49; --heat-mid: #33343f; --heat-text: #ffffff;
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -59,6 +61,7 @@
   --cyan: #0e7490;
   --c1: #257de0; --c2: #f47230; --c3: #00b894; --c4: #f2a600; --c5: #ee7fac;
   --context: #77798a;
+  --heat-up: #53c497; --heat-down: #f58496; --heat-mid: #e3e3ea; --heat-text: #14141c;
 }
 
 * {

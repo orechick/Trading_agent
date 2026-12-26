@@ -30,9 +30,18 @@ export function SafetyProvider({ children }: { children: ReactNode }) {
 export function useDelete() {
   const { ask, toast } = useSafety();
   return async (id: number, name: string, restored: () => void): Promise<boolean> => {
-    if (!(await ask({ title: `Delete “${name}”?`, body: "It leaves Tracked and the Archive. To stop following it but keep it, use Archive.", action: "Delete" }))) return false;
+    if (!(await ask({ title: `Delete “${name}”?`, body: "It leaves the archive too. You can undo this for a few seconds.", action: "Delete" }))) return false;
     const { wasActive } = await api(`portfolios/${id}`, { method: "DELETE" });
     toast({ text: `Deleted “${name}”.`, undo: async () => { await api(`portfolios/${id}/undelete`, { body: { wasActive } }); restored(); } });
+    return true;
+  };
+}
+/** Move a watched portfolio to the archive at once, with a way back. Nothing is lost, so it does not ask. */
+export function useStop() {
+  const { toast } = useSafety();
+  return async (id: number, name: string, restored: () => void): Promise<boolean> => {
+    await api(`portfolios/${id}/archive`, { method: "POST" });
+    toast({ text: `“${name}” is in the archive.`, undo: async () => { await api(`portfolios/${id}/restore`, { method: "POST" }); restored(); } });
     return true;
   };
 }

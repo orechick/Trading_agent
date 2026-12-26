@@ -32,7 +32,7 @@ export function Finder({ onClose, go }: { onClose: () => void; go: (h: string) =
   useEffect(() => { let on = true; const t = setTimeout(() => { const u = new URLSearchParams({ page: "1", limit: "8" }); if (text.trim()) u.set("q", text.trim()); api(`market/browse?${u}`).then((d) => on && setFound(arr(d?.stocks))).catch(() => {}); }, 150); return () => { on = false; clearTimeout(t); }; }, [text]);
   const hits = useMemo((): Hit[] => {
     const q = text.trim().toLowerCase(), has = (s: string) => !q || s.toLowerCase().includes(q), leave = (f: () => void) => () => { onClose(); f(); };
-    const pages = ([["Home", "home"], ["Build a portfolio", "build"], ["Ideas: mixes and analysts", "ideas"], ["Market and news", "market"]] as const).filter(([l]) => has(l)).map(([label, h]) => ({ key: h, label, hint: "Page", run: leave(() => go(h)) }));
+    const pages = ([["Home", "home"], ["Build: find a portfolio", "build"], ["Build: my own mix", "build/own"], ["Ideas: what others recommend", "ideas"], ["Market", "market"], ["Market heatmap", "market/heatmap"], ["Commodities", "market/commodities"], ["News", "market/news"], ["Wealth: what I really own", "wealth"]] as const).filter(([l]) => has(l)).map(([label, h]) => ({ key: h, label, hint: "Page", run: leave(() => go(h)) }));
     const mine = books.filter((p) => has(`${p.name} ${p.strategy}`)).slice(0, q ? 5 : 3).map((p) => ({ key: `p${p.id}`, label: p.name, hint: "Portfolio", run: leave(() => go(`portfolio/${p.id}`)) }));
     const stocks = found.map((s) => ({ key: s.symbol, label: s.symbol, hint: s.name, symbol: s.symbol, run: leave(() => open(s.symbol)) }));
     return q ? [...stocks, ...mine, ...pages] : [...pages, ...mine, ...stocks];
@@ -63,17 +63,15 @@ export function AlertsSheet({ onClose, onSeen }: { onClose: () => void; onSeen: 
 
 // ---------- settings ----------
 const PUSH: Record<PushState, string> = { on: "Drops, reports, results and changes of portfolio, 08:00 to 22:00", off: "Also while the app is closed, 08:00 to 22:00", blocked: "Blocked in your browser’s settings for this site", install: "On iPhone: Share, Add to Home Screen, then open the app from there", unsupported: "This browser does not support notifications" };
-export function SettingsSheet({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
-  const [theme, setTheme] = useState<Theme>("auto"), [push, setPush] = useState<PushState | null>(null), [book, setBook] = useState<any>(null), [err, setErr] = useState<string | null>(null), [busy, setBusy] = useState(false);
-  useEffect(() => { setTheme(readTheme()); pushState().then(setPush).catch(() => setPush("unsupported")); api("portfolios?view=active").then((d) => setBook(d.settings)).catch((e) => setErr(errMsg(e))); }, []);
-  const save = async (b: object) => { setErr(null); try { setBook((await api("portfolios/settings", { method: "PUT", body: b })).settings); onChanged(); } catch (e) { setErr(errMsg(e)); } };
+export function SettingsSheet({ onClose }: { onClose: () => void }) {
+  const [theme, setTheme] = useState<Theme>("auto"), [push, setPush] = useState<PushState | null>(null), [err, setErr] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  useEffect(() => { setTheme(readTheme()); pushState().then(setPush).catch(() => setPush("unsupported")); }, []);
   const flip = async (on: boolean) => { setBusy(true); setErr(null); try { setPush(on ? await pushOn() : await pushOff()); } catch (e) { setErr(`Notifications could not be turned ${on ? "on" : "off"}: ${errMsg(e)}`); } setBusy(false); };
   const row = "flex items-center justify-between gap-4 py-3 text-xs flex-wrap", line = { borderBottom: "1px solid var(--border)" };
   return <Modal title="Settings" onClose={onClose}><div data-testid="settings"><ErrorBox error={err} />
     <div className={row} style={line}><span>Look</span><Seg label="Look" value={theme} onChange={(t) => { setTheme(t); applyTheme(t); }} testid={(t) => `theme-${t}`} options={[["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]] as const} /></div>
     <div className={row} style={line}><Switch testid="notify" label="Notifications on this device" on={push === "on"} disabled={busy || !push || !["on", "off"].includes(push)} onChange={flip} hint={push ? PUSH[push] : "Checking"} /></div>
-    {book && <><div className={row} style={line}><Switch label="Archive weak portfolios" hint="Those that trail a plain SPY/BND mix. Pinned ones stay." on={book.autoArchive} onChange={(x) => save({ autoArchive: x })} /></div>
-      <label className={row}>Keep at most<select value={book.maxActive} onChange={(e) => save({ maxActive: Number(e.target.value) })} style={{ ...inputStyle, background: "var(--bg-subtle)" }}>{[...new Set([5, 10, 15, 25, book.maxActive])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n} portfolios</option>)}</select></label></>}
+    <p className="text-[12px] pt-3" style={muted}>What Autopilot does is set on Home, under Controls.</p>
   </div></Modal>;
 }
 

@@ -30,7 +30,7 @@ function Compare({ runs }: { runs: any[] }) {
   </tbody></Table>{new Set(runs.map((r) => r.top?.from)).size > 1 && <p className="text-[12px] px-2 pt-2" style={muted}>Tested over different years, so compare the gap to SPY rather than the return.</p>}</div>;
 }
 
-/** Every backtest made here, kept whether it was tracked or not. */
+/** Every backtest made here, kept whether it was watched or not. */
 export default function BuildRuns({ runs, openId, onOpen }: { runs: any[]; openId: number | null; onOpen: (id: number) => void }) {
   const [all, setAll] = useState(false), [picked, setPicked] = useState<number[]>([]);
   const shown = all ? runs : runs.slice(0, 6), toggle = (id: number) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id].slice(-3)));
@@ -39,7 +39,7 @@ export default function BuildRuns({ runs, openId, onOpen }: { runs: any[]; openI
     <div className="flex items-center gap-3 flex-wrap"><h2 className="text-sm font-semibold">Earlier backtests</h2><span className="text-[12px]" style={muted}>{chosen.length === 1 ? "Tick one more to compare" : "All kept. Tick two or three to compare"}</span></div>
     <div className="card !p-2">{shown.map((r) => <div key={r.id} data-testid={`run-${r.id}`} className="flex items-start gap-3 px-2 py-3 text-xs" style={{ borderBottom: "1px solid var(--border)", background: r.id === openId ? "var(--fill)" : undefined }}>
       <input type="checkbox" className="mt-0.5" aria-label={`Compare the backtest of ${dateTime(r.createdAt)}`} checked={picked.includes(r.id)} onChange={() => toggle(r.id)} style={{ accentColor: "var(--accent)" }} />
-      <div className="min-w-0 flex-1"><p className="flex items-center gap-x-2 gap-y-1 flex-wrap"><b>{plainName(r.top?.name) || "No result"}</b><span className="mono">{pct(r.top?.cagr)} a year</span><SpyBadge ret={r.top?.cagr} spy={r.top?.spy} />{r.tracked && <Badge tone="accent">Tracked</Badge>}</p>
+      <div className="min-w-0 flex-1"><p className="flex items-center gap-x-2 gap-y-1 flex-wrap"><b>{plainName(r.top?.name) || "No result"}</b><span className="mono">{pct(r.top?.cagr)} a year</span><SpyBadge ret={r.top?.cagr} spy={r.top?.spy} />{r.tracked && <Badge tone="accent">Watching</Badge>}</p>
         <p className="text-[12px] mt-1" style={muted}>{dateTime(r.createdAt)} · {settingsText(r.settings)}</p></div>
       {r.id === openId ? <span style={muted}>Open above</span> : <button className="btn-outline text-xs" data-testid={`open-run-${r.id}`} onClick={() => onOpen(r.id)}>Open</button>}</div>)}</div>
     {runs.length > 6 && <button className="text-xs underline" style={muted} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${runs.length}`}</button>}

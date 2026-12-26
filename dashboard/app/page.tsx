@@ -9,29 +9,34 @@ import MarketView from "./components/MarketView";
 import OptimizeView from "./components/OptimizeView";
 import PortfolioDetail from "./components/PortfolioDetail";
 import HomeView from "./components/HomeView";
+import { ChangeProvider, RuleSheet } from "./components/Autopilot";
 import { SafetyProvider } from "./components/Safety";
 import { AlertsSheet, Finder, Icon, ICONS, SettingsSheet, useAlerts } from "./components/Shell";
 import WealthView from "./components/WealthView";
 import { SymbolProvider } from "./components/SymbolSheet";
-import WeightEditor from "./components/WeightEditor";
 
 const TABS = [{ id: "home", label: "Home", icon: ICONS.home }, { id: "build", label: "Build", icon: ICONS.build }, { id: "ideas", label: "Ideas", icon: ICONS.ideas }, { id: "market", label: "Market", icon: ICONS.market }, { id: "wealth", label: "Wealth", icon: ICONS.wealth }] as const;
 type Tab = (typeof TABS)[number]["id"];
 
-/** The address bar holds where you are (#build, #portfolio/12), so the browser's back button works. */
-function read(): { tab: Tab; id: number | null } {
-  const [a, b] = window.location.hash.slice(1).split("/");
-  if (a === "portfolio" && Number(b) > 0) return { tab: "home", id: Number(b) };
-  if (a === "optimize" || a === "backtest") return { tab: "build", id: null };   // old links
-  return { tab: TABS.find((t) => t.id === a)?.id ?? "home", id: null };
+/** The address bar holds where you are (#build, #market/heatmap, #portfolio/12), so the browser's back button works. */
+interface At { tab: Tab; id: number | null; sub: string }
+function read(): At {
+  const [a, ...rest] = window.location.hash.slice(1).split("/"), sub = rest.join("/");
+  if (a === "portfolio" && Number(sub) > 0) return { tab: "home", id: Number(sub), sub: "" };
+  if (a === "optimize" || a === "backtest") return { tab: "build", id: null, sub: "" };   // old links
+  return { tab: TABS.find((t) => t.id === a)?.id ?? "home", id: null, sub };
 }
 
+/** Everything inside the providers, so that any screen can propose a change and undo it. */
 export default function Dashboard() {
-  const [at, setAt] = useState<{ tab: Tab; id: number | null } | null>(null), [ok, setOk] = useState<boolean | null>(null), [guide, setGuide] = useState(false), [draft, setDraft] = useState<Record<string, number> | null>(null), [refresh, setRefresh] = useState(0), [sheet, setSheet] = useState<"find" | "alerts" | "settings" | null>(null), { unseen, reload } = useAlerts();
+  const [refresh, setRefresh] = useState(0), bump = useCallback(() => setRefresh((x) => x + 1), []);
+  return <SafetyProvider><ChangeProvider onChanged={bump}><Pages refresh={refresh} bump={bump} /></ChangeProvider></SafetyProvider>;
+}
+function Pages({ refresh, bump }: { refresh: number; bump: () => void }) {
+  const [at, setAt] = useState<At | null>(null), [ok, setOk] = useState<boolean | null>(null), [guide, setGuide] = useState(false), [incoming, setIncoming] = useState<{ weights: Record<string, number>; replace: boolean } | null>(null), [rule, setRule] = useState<string | null>(null), [sheet, setSheet] = useState<"find" | "alerts" | "settings" | null>(null), { unseen, reload } = useAlerts();
   useEffect(() => {
-    const f = () => { setAt(read()); window.scrollTo(0, 0); }; f();
+    const f = () => { setAt((old) => { const next = read(); if (old?.tab !== next.tab || old?.id !== next.id) window.scrollTo(0, 0); return next; }); }; f();
     window.addEventListener("hashchange", f);
-    try { if (!localStorage.getItem("guideSeen")) { setGuide(true); localStorage.setItem("guideSeen", "1"); } } catch { /* private window */ }
     const key = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setSheet("find"); } };
     const mode = matchMedia("(prefers-color-scheme: light)"), look = () => readTheme() === "auto" && applyTheme("auto");
     window.addEventListener("keydown", key); mode.addEventListener("change", look);
@@ -44,18 +49,20 @@ export default function Dashboard() {
       try {
         setOk((await api("health"))?.status === "ok");
         const top = arr((await api("portfolios/feed"))?.items)[0];
-        if (last !== null && top && top.id > last) setRefresh((x) => x + 1);
+        if (last !== null && top && top.id > last) bump();
         last = top?.id ?? 0;
       } catch { setOk(false); }
     };
     check(); const t = setInterval(check, 300_000); return () => clearInterval(t);
-  }, []);
+  }, [bump]);
   const go = useCallback((h: string) => { window.location.hash = h; }, []);
   const open = useCallback((id: number) => go(`portfolio/${id}`), [go]);
+  const toMix = useCallback((weights: Record<string, number>, replace = true) => { setIncoming({ weights, replace }); go("build/own"); }, [go]);
+  const taken = useCallback(() => setIncoming(null), []);
   if (!at) return null;
   const close = () => setSheet(null);
   return (
-    <SafetyProvider><SymbolProvider onAdd={(s) => setDraft((d) => ({ ...(d ?? {}), [s]: 0.1 }))}>
+    <SymbolProvider onAdd={(s) => toMix({ [s]: 0.1 }, false)} onRule={setRule}>
       <div className="min-h-screen flex flex-col">
         <header className="sticky top-0 z-50" style={{ background: "var(--bg-nav)", borderBottom: "1px solid var(--border)", backdropFilter: "saturate(180%) blur(18px)", WebkitBackdropFilter: "saturate(180%) blur(18px)", paddingTop: "env(safe-area-inset-top)" }}>
           <div className="max-w-5xl mx-auto px-4 flex items-center h-14 gap-2">
@@ -70,13 +77,13 @@ export default function Dashboard() {
           </div>
         </header>
         <main className="flex-1 max-w-5xl mx-auto w-full px-4 py-5 pb-28 md:pb-10">
-          {at.id ? <PortfolioDetail key={at.id} id={at.id} onBack={() => go("home")} onOpen={open} /> : at.tab === "home" ? <HomeView refresh={refresh} onOpen={open} onNew={() => setDraft({})} onBuild={() => go("build")} onAlerts={() => setSheet("alerts")} /> : at.tab === "build" ? <OptimizeView onOpen={open} /> : at.tab === "ideas" ? <IdeasView onOpen={open} /> : at.tab === "wealth" ? <WealthView /> : <MarketView />}
+          {at.id ? <PortfolioDetail key={at.id} id={at.id} onBack={() => go("home")} onOpen={open} onCheck={(w) => toMix(w)} /> : at.tab === "home" ? <HomeView refresh={refresh} onOpen={open} onBuild={() => go("build")} onAlerts={() => setSheet("alerts")} onChanged={bump} go={go} /> : at.tab === "build" ? <OptimizeView key={at.sub} onOpen={open} incoming={incoming} onTaken={taken} own={at.sub === "own"} /> : at.tab === "ideas" ? <IdeasView onOpen={open} onCheck={(w) => toMix(w)} /> : at.tab === "wealth" ? <WealthView /> : <MarketView at={at.sub} go={go} />}
         </main>
         <nav className="md:hidden fixed bottom-0 inset-x-0 z-50 flex justify-around pt-1.5" style={{ background: "var(--bg-nav)", borderTop: "1px solid var(--border)", backdropFilter: "saturate(180%) blur(18px)", WebkitBackdropFilter: "saturate(180%) blur(18px)", paddingBottom: "max(6px, env(safe-area-inset-bottom))" }}>{TABS.map((t) => <button key={t.id} data-testid={`m-tab-${t.id}`} aria-current={at.tab === t.id ? "page" : undefined} onClick={() => go(t.id)} className="flex flex-col items-center gap-0.5 py-1 px-2 min-w-[60px]" style={{ color: at.tab === t.id ? "var(--accent-light)" : "var(--text-muted)" }}><Icon size={21} d={t.icon} /><span className="text-[11px] font-medium">{t.label}</span></button>)}</nav>
       </div>
-      {sheet === "find" && <Finder onClose={close} go={go} />}{sheet === "alerts" && <AlertsSheet onClose={close} onSeen={reload} />}{sheet === "settings" && <SettingsSheet onClose={close} onChanged={() => setRefresh((x) => x + 1)} />}
-      {draft && <WeightEditor key={Object.keys(draft).join()} title="New portfolio" weights={draft} onClose={() => setDraft(null)} onSaved={(id) => { setDraft(null); open(id); }} />}
+      {sheet === "find" && <Finder onClose={close} go={go} />}{sheet === "alerts" && <AlertsSheet onClose={close} onSeen={reload} />}{sheet === "settings" && <SettingsSheet onClose={close} />}
+      {rule && <RuleSheet subject={rule} sectors={[]} onClose={() => setRule(null)} onSaved={() => { setRule(null); go("home"); }} />}
       {guide && <Guide onClose={() => setGuide(false)} />}
-    </SymbolProvider></SafetyProvider>
+    </SymbolProvider>
   );
 }

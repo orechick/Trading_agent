@@ -3,9 +3,9 @@ import { q, q1, getSetting, setSetting } from "../db.js";
 import { addDays, lastExpectedSession, today } from "../data/prices.js";
 import { deliveryStatus } from "../wealth/store.js";
 import { activeRules, ruleText } from "./rules.js";
-import { getControls, pending } from "./autopilot.js";
+import { getControls, pending, pendingMoves } from "./autopilot.js";
 
-export interface Need { id: string; kind: "plan" | "approve" | "rule" | "wealth" | "prices"; title: string; detail: string; ifNot: string; ref?: number }
+export interface Need { id: string; kind: "plan" | "approve" | "rule" | "wealth" | "prices"; title: string; detail: string; ifNot: string; ref?: number; moves?: { symbol: string; from: number; to: number }[] }
 const nice = (d: string) => new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
 
 export async function inbox(day = today()): Promise<Need[]> {
@@ -13,7 +13,7 @@ export async function inbox(day = today()): Promise<Need[]> {
   const out: Need[] = [];
   if (!plan) out.push({ id: "plan", kind: "plan", title: "Set your plan", detail: "How much, for how long, and how big a fall you can accept.", ifNot: "Autopilot uses a middle-of-the-road plan." });
   if (p) out.push({ id: `approve-${p.targetId}`, kind: "approve", ref: p.targetId, title: p.kind === "switch" || p.kind === "start" ? `Autopilot wants to switch to ${p.name}` : p.kind === "review" ? "The news review wants to change Autopilot" : `Autopilot wants to update ${p.name}`,
-    detail: `${p.reason}. It moves ${Math.round(p.turnover * 100)}% of the money and costs about $${Math.round(p.costUsd + p.taxUsd)}.`, ifNot: "Nothing changes." });
+    detail: `${p.reason}. It moves ${Math.round(p.turnover * 100)}% of the money and costs about $${Math.round(p.costUsd + p.taxUsd)}.`, ifNot: "Nothing changes.", moves: await pendingMoves(p.targetId) });
   for (const r of rules) if (r.until && r.until <= addDays(day, 7)) out.push({ id: `rule-${r.id}-${r.until}`, kind: "rule", ref: r.id, title: `Your rule ends on ${nice(r.until)}`, detail: ruleText(r) + (r.reason ? ` (${r.reason})` : ""), ifNot: "The rule ends, and Autopilot decides again." });
   if (last?.d && last.d < addDays(lastExpectedSession(), -5)) out.push({ id: `prices-${last.d}`, kind: "prices", title: "New prices are not arriving", detail: `The last US close is from ${nice(last.d)}.`, ifNot: controls.pausedUntil ? "Autopilot stays paused." : "The system keeps trying every two hours." });
   const w = await deliveryStatus().catch(() => null), missing = (w?.datasets ?? []).filter((d: any) => !d.asOf).map((d: any) => ({ rsu: "company shares", ibi: "the IBI account", networth: "net worth" } as Record<string, string>)[d.dataset] ?? d.dataset);
