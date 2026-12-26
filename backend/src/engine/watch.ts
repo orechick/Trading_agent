@@ -33,7 +33,7 @@ async function save(list: Alert[]): Promise<number> {
 }
 
 /** Runs after every price refresh. The nightly run also passes its decision, which adds reports and the earnings calendar. */
-export async function watchHoldings(night?: { decision: Decision; name: string | null; targetId: number }) {
+export async function watchHoldings(night?: { decision: Decision; name: string | null; targetId: number; waiting?: boolean }) {
   const symbols = await trackedSymbols(), out: Alert[] = [], t = today(), expected = lastExpectedSession();
   const bars = await q<{ symbol: string; date: string; close: number }>(`SELECT symbol, date::text AS date, close::float8 AS close FROM prices WHERE symbol = ANY($1) AND date >= $2::date ORDER BY symbol, date`, [symbols, addDays(t, -110)]);
   const by = new Map<string, typeof bars>(); for (const b of bars) { const l = by.get(b.symbol); if (l) l.push(b); else by.set(b.symbol, [b]); }
@@ -48,7 +48,7 @@ export async function watchHoldings(night?: { decision: Decision; name: string |
 
   if (night) {
     const d = night.decision, cost = d.costUsd + d.taxUsd;
-    if (d.action !== "keep") out.push({ kind: "decision", symbol: String(night.targetId), day: t, title: `${d.action === "update" ? "Updated" : d.action === "start" ? "Started with" : "Switched to"} ${plainName(d.strategy)}`, detail: `${d.reason}${cost >= 1 ? ` · about $${Math.round(cost)} in costs and tax on paper` : ""}` });
+    if (d.action !== "keep") out.push({ kind: "decision", symbol: String(night.targetId), day: t, title: night.waiting ? `Autopilot asks: ${d.action === "switch" ? "switch to" : "update"} ${plainName(d.strategy)}?` : `${d.action === "update" ? "Updated" : d.action === "start" ? "Started with" : "Switched to"} ${plainName(d.strategy)}`, detail: `${d.reason}${cost >= 1 ? ` · about $${Math.round(cost)} in costs and tax on paper` : ""}` });
     const packet = await q1<{ evidence: any[] }>(`SELECT evidence FROM review_packets ORDER BY created_at DESC LIMIT 1`);
     for (const e of packet?.evidence ?? []) if (e.kind === "filing" && e.date) out.push({ kind: "filing", symbol: e.symbol, day: String(e.date).slice(0, 10), title: `${e.symbol} filed a report`, detail: String(e.text).split(":")[0].slice(0, 140), url: e.url ?? null });
     try { const f = await refreshRatings(); console.log("[analysts]", JSON.stringify({ ok: f.ok, asked: f.asked, covered: f.covered, added: f.added, error: f.error })); } catch (e) { console.warn("[analysts] skipped:", e instanceof Error ? e.message : e); }

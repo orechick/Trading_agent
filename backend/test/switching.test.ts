@@ -102,7 +102,7 @@ describe("a kept portfolio on the database", () => {
 
   it("is recognised from the last packet, with the age of the daily portfolio it came from", async () => offline(async () => {
     expect(await followed()).toBeNull();
-    root = await createPortfolio({ weights: W, name: "Daily" }); await q(`UPDATE portfolio_targets SET origin = 'daily', pinned = FALSE, created_at = now() - interval '9 days' WHERE id = $1`, [root]);
+    root = await createPortfolio({ weights: W, name: "Daily" }); await q(`UPDATE portfolio_targets SET origin = 'daily', strategy_key = 'momentum:test', pinned = FALSE, created_at = now() - interval '9 days' WHERE id = $1`, [root]);
     await openReview(root, W); const p: any = await reviewPacket(), ev = p.prompt.match(/\[(E\d+)\] news [^\n]*Nvidia/)[1];
     const r: any = await deliverReview({ targetId: root, review: { summary: "cut", changes: [{ symbol: "NVDA", delta: -0.02, reason: "guidance", evidence: [ev] }] } }); first = r.reviewedId;
     await q(`UPDATE review_packets SET settled_at = now() - interval '1 day', created_at = now() - interval '1 day'`);
@@ -144,7 +144,7 @@ describe("a kept portfolio on the database", () => {
     const a = await listAlerts(); expect(a.items.find((x: any) => x.kind === "drop")).toMatchObject({ symbol: "NVDA", title: "NVDA fell 15.0%", seen: false }); expect(a.items.some((x: any) => x.title === "Switched to B")).toBe(true);
     await markSeen(); expect((await listAlerts()).unseen).toBe(0); expect(await pushPending(new Date("2026-12-24T23:00:00Z"))).toBeNull();
     await expect(addDevice({ endpoint: "https://evil.example.com/x", keys: { p256dh: "a", auth: "b" } })).rejects.toThrow();
-    await q(`UPDATE portfolio_targets SET created_at = now() - interval '40 days' WHERE id = $1`, [root]);
+    await q(`UPDATE portfolio_targets SET created_at = now() - interval '40 days', archived_at = NULL WHERE id = $1`, [root]);
     const r = await race(), spy = r.series[0], old = r.series.find((s) => s.id === root)!;
     expect(spy.name).toBe("SPY"); expect(old.points.length).toBe(r.dates.length);
     const at = old.points.findIndex((x) => x != null); expect(old.points[at]).toBeCloseTo(spy.points[at]!, 9);

@@ -10,9 +10,11 @@
 import { q, q1 } from "../db.js";
 import { addDays, loadMatrix, today } from "../data/prices.js";
 import { buildReviewPrompt, dailyReview, finishReview, gatherEvidence, KEPT_LIMITS, REVIEW_LIMITS, REVIEW_SYSTEM, type AnalystView, type Evidence, type ReviewInput } from "./analyst.js";
-import { markPaper, rebalancePaper } from "./learning.js";
-import { follow } from "./switching.js";
-import { setArchived } from "./portfolios.js";
+import { getProfile, markPaper, paperState, rebalancePaper } from "./learning.js";
+import { follow, followed, switchCost } from "./switching.js";
+import { applyRules, owner } from "./rules.js";
+import { askOwner, declined, getControls, remember, tidyBook } from "./autopilot.js";
+import { hideDraft, setArchived } from "./portfolios.js";
 import { currentViews } from "./signals.js";
 import { valuePortfolios } from "./valuation.js";
 import { wealthRule } from "../wealth/view.js";
@@ -39,9 +41,9 @@ async function inputFor(id: number, weights?: Record<string, number>, candidates
   const row = await q1<any>(`SELECT * FROM portfolio_targets WHERE id = $1 AND deleted_at IS NULL`, [id]);
   if (!row) return null;
   const m = await loadMatrix({ start: addDays(today(), -500), includeInactive: true }), T = m.dates.length - 1, sel = row.explain?.selection ?? {}, w = weights ?? row.weights;
-  const rule = await wealthRule().catch(() => null), avoid = new Set(rule?.avoid);
+  const rule = await wealthRule().catch(() => null), avoid = new Set(rule?.avoid), mine = await owner(), barred = (s: string) => avoid.has(s) || !((applyRules({ [s]: 1 }, mine).weights[s] ?? 0) > 0);
   // securities with the best news that the portfolio does not hold may be added
-  const extra = candidates ?? (await currentViews()).filter((v) => v.view > 0.15 && !(v.symbol in w) && !avoid.has(v.symbol) && m.assets[v.symbol]?.active && m.prices[v.symbol]?.[T] != null).sort((a, b) => b.view - a.view).slice(0, 10).map((v) => v.symbol);
+  const extra = candidates ?? (await currentViews()).filter((v) => v.view > 0.15 && !(v.symbol in w) && !barred(v.symbol) && m.assets[v.symbol]?.active && m.prices[v.symbol]?.[T] != null).sort((a, b) => b.view - a.view).slice(0, 10).map((v) => v.symbol);
   return { weights: w, m, riskLevel: row.risk_level, horizonDays: row.horizon_days, strategyName: row.explain?.strategy?.name ?? "own mix", mix: sel.mix ?? null, maxStock: sel.maxStock ?? undefined, candidates: extra, own: rule, limits: kept ? KEPT_LIMITS : REVIEW_LIMITS };
 }
 
@@ -102,17 +104,18 @@ function settle(targetId: number, weights: Record<string, number>, view: Analyst
     const p = await q1<Packet>(`SELECT * FROM review_packets WHERE target_id = $1`, [targetId]);
     if (!p) throw new BridgeError(404, "No review was asked for that portfolio.");
     if (p.provider === "claude" || (p.status === "done" && view.provider !== "claude")) return { status: "exists" as const, reviewedId: p.reviewed_id };
-    if (p.kept) return settleKept(p, weights, view);
+    if (view.status === "changed") weights = applyRules(weights, await owner()).weights;   // a review cannot break the owner's rules
+    // the owner may have moved Autopilot since the packet was made; then the review is only kept to read
+    const cur = await followed(), held = !!cur && !cur.dropped && [targetId, p.reviewed_id].includes(cur.id);
+    if (p.kept) return settleKept(p, weights, view, held);
     const id = view.status === "unavailable" ? null : await saveReviewed(targetId, weights, view);
-    if (p.reviewed_id && id) {
-      const old = await q1<any>(`SELECT id FROM portfolio_targets WHERE id = $1 AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [p.reviewed_id]);
-      if (old) await setArchived(old.id, true, `Replaced by ${reviewerName(view.provider)}'s review`);
-    }
+    // the version a review replaces leaves the list, the strategy's own weights stay one click away as its parent
+    if (id) for (const x of [p.reviewed_id, held ? targetId : null]) if (x && (await q1(`SELECT 1 FROM portfolio_targets WHERE id = $1 AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [x]))) await setArchived(x, true, `Replaced by ${reviewerName(view.provider)}'s review`);
     await q(`UPDATE review_packets SET status = 'done', provider = $2, reviewed_id = $3, settled_at = now() WHERE target_id = $1`, [targetId, id ? view.provider : null, id]);
     await noteInFeed(targetId, { targetId: id, by: reviewerName(view.provider), status: view.status, summary: view.summary ?? view.error ?? null, changes: view.changes.map((c) => ({ symbol: c.symbol, from: c.from, to: c.to })) });
     const cap = await q1<{ capital_usd: string }>(`SELECT capital_usd FROM portfolio_targets WHERE id = $1`, [targetId]);
-    await rebalancePaper(id ?? targetId, weights, Number(cap!.capital_usd));
-    await follow(id ?? targetId);
+    if (held) { await rebalancePaper(id ?? targetId, weights, Number(cap!.capital_usd)); await follow(id ?? targetId, cur!.since); }
+    await tidyBook();
     return { status: "saved" as const, reviewedId: id };
   });
   queue = job.catch(() => {});
@@ -120,19 +123,28 @@ function settle(targetId: number, weights: Record<string, number>, view: Analyst
 }
 
 /** The followed portfolio was kept. Only a review that changes something makes a new version; otherwise nothing is traded. */
-async function settleKept(p: Packet, weights: Record<string, number>, view: AnalystView) {
-  const by = reviewerName(view.provider), old = p.reviewed_id;
+async function settleKept(p: Packet, weights: Record<string, number>, view: AnalystView, held: boolean) {
+  const by = reviewerName(view.provider), old = p.reviewed_id, controls = await getControls(), cur = await followed();
+  // paused, the owner's own mix, or a recent no: the review is noted and nothing moves
+  const still = !held || controls.pausedUntil != null || !!cur?.own || (await declined()) === "review", ask = !still && controls.mode === "ask" && view.status === "changed";
   let id: number | null = null;
-  if (view.status === "changed") {
+  if (view.status === "changed" && !still) {
     const row = await q1<any>(`SELECT * FROM portfolio_targets WHERE id = $1`, [p.target_id]), now = (await valuePortfolios([row])).get(p.target_id)!;
     id = await saveReviewed(p.target_id, weights, view, now.value);
+  }
+  if (id && ask) {
+    const paper = await paperState(), cost = switchCost(paper?.positions ?? [], paper?.cash ?? 0, weights, (await getProfile()).taxRate);
+    await hideDraft(id); await askOwner({ targetId: id, kind: "review", key: "review", name: `${by}'s review`, reason: view.summary ?? "The news review suggests a change", at: new Date().toISOString(), turnover: cost.turnover, costUsd: cost.costUsd, taxUsd: cost.taxUsd });
+    await q(`UPDATE review_packets SET status = 'done', provider = $2, settled_at = now() WHERE target_id = $1`, [p.target_id, view.provider]);
+    await noteInFeed(p.target_id, { targetId: null, by, status: "asked", summary: view.summary ?? null, changes: view.changes.map((c) => ({ symbol: c.symbol, from: c.from, to: c.to })) }); await markPaper();
+    return { status: "saved" as const, reviewedId: null };
   }
   const free = async (x: number) => !!(await q1(`SELECT 1 FROM portfolio_targets WHERE id = $1 AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [x]));
   for (const x of [old, id ? p.target_id : null]) if (x && (await free(x))) await setArchived(x, true, `Replaced by ${by}'s review`);
   if (old && !id && view.status !== "unavailable") await q(`UPDATE portfolio_targets SET archived_at = NULL, archive_reason = NULL WHERE id = $1`, [p.target_id]);   // a later review took the change back
   await q(`UPDATE review_packets SET status = 'done', provider = $2, reviewed_id = $3, settled_at = now() WHERE target_id = $1`, [p.target_id, view.status === "unavailable" ? null : view.provider, id]);
-  await noteInFeed(p.target_id, { targetId: id, by, status: view.status, summary: view.summary ?? view.error ?? null, changes: view.changes.map((c) => ({ symbol: c.symbol, from: c.from, to: c.to })) });
-  if (id || old) { await rebalancePaper(id ?? p.target_id, id ? weights : p.weights, 0); await follow(id ?? p.target_id); } else await markPaper();
+  await noteInFeed(p.target_id, { targetId: id, by, status: view.status === "changed" && still ? "noted" : view.status, summary: view.summary ?? view.error ?? null, changes: view.changes.map((c) => ({ symbol: c.symbol, from: c.from, to: c.to })) });
+  if (held && !still && (id || old)) { await remember(id ? `${by}'s news review` : `${by} took a change back`); await rebalancePaper(id ?? p.target_id, id ? weights : p.weights, 0); await follow(id ?? p.target_id, cur!.since); } else await markPaper();
   return { status: "saved" as const, reviewedId: id };
 }
 

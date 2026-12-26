@@ -289,6 +289,17 @@ CREATE TABLE IF NOT EXISTS quotes (                    -- the latest quote of ev
   data    JSONB NOT NULL,
   ts      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS owner_rules (               -- never hold | at most | at least: what the owner knows and the data does not
+  id          SERIAL PRIMARY KEY,
+  subject     TEXT NOT NULL,                           -- a symbol, or sector:Energy
+  kind        TEXT NOT NULL,
+  value       NUMERIC,
+  reason      TEXT,
+  until       DATE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ended_at    TIMESTAMPTZ
+);
+ALTER TABLE paper_trades ADD COLUMN IF NOT EXISTS undone BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE TABLE IF NOT EXISTS review_packets (            -- one per daily portfolio: what the reviewer gets, and who answered
   target_id    INT PRIMARY KEY REFERENCES portfolio_targets(id) ON DELETE CASCADE,
   weights      JSONB NOT NULL,

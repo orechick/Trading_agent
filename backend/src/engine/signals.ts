@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import Parser from "rss-parser";
 import { q, getSetting } from "../db.js";
 import { listAssets, type Asset } from "../data/universe.js";
+import { isAbout, isQuotePage } from "../data/newsFilter.js";
 import { callLLM, parseJson, routeFor } from "./llmRouter.js";
 import { MAX_STOCK } from "./strategies.js";
 
@@ -35,7 +36,7 @@ async function googleNews(a: Asset): Promise<RawItem[]> {
   const il = a.market === "IL";
   const query = a.kind === "stock" ? `"${a.name}" stock` : `${a.symbol} ETF`;
   const feed = await parser.parseURL(`https://news.google.com/rss/search?q=${encodeURIComponent(query + " when:7d")}&hl=en-US&gl=${il ? "IL" : "US"}&ceid=${il ? "IL" : "US"}:en`);
-  return (feed.items ?? []).slice(0, 8).map((it) => ({ symbol: a.symbol, source: "news", title: (it.title ?? "").trim(), url: it.link ?? "", published: new Date(it.isoDate ?? it.pubDate ?? Date.now()) }));
+  return (feed.items ?? []).filter((it) => !isQuotePage(it.title ?? "") && isAbout(it.title ?? "", a)).slice(0, 8).map((it) => ({ symbol: a.symbol, source: "news", title: (it.title ?? "").trim(), url: it.link ?? "", published: new Date(it.isoDate ?? it.pubDate ?? Date.now()) }));
 }
 
 async function stocktwits(a: Asset): Promise<RawItem[]> {

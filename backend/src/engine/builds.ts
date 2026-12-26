@@ -54,12 +54,20 @@ export async function listBuilds(limit = 200) {
   });
 }
 
+/**
+ * How often the same later years were looked at: different settings whose test covers most of the days this one covers.
+ * The more backtests are compared on the same years, the more likely the best of them is only luck.
+ */
+export async function looksAt(learnUntilYear: number | null): Promise<number> {
+  return (await q1<{ n: number }>(`SELECT count(DISTINCT settings - 'capital')::int AS n FROM build_runs WHERE coalesce((settings->>'learnUntilYear')::int, 9999) BETWEEN $1::int - 1 AND $1::int + 1`, [learnUntilYear ?? 9999]))?.n ?? 0;
+}
+
 /** One stored backtest, with what moving the followed portfolio to each option would take today. */
 export async function openBuild(id: number) {
   const r = await q1<any>(`SELECT * FROM build_runs WHERE id = $1`, [id]); if (!r) return null;
   const [paper, profile, alive] = [await paperState(), await getProfile(), await stillTracked([r.tracked])];
   const moves = paper ? (r.result.options as BuildOption[]).map((o) => switchCost(paper.positions, paper.cash, o.weights, profile.taxRate)) : null;
-  return { id: r.id as number, createdAt: r.created_at as string, settings: r.settings as BuildSettings, ...r.result, dropLimit: drawdownBudget(r.settings.riskLevel), tracked: only(r.tracked, alive), moves };
+  return { id: r.id as number, createdAt: r.created_at as string, settings: r.settings as BuildSettings, ...r.result, dropLimit: drawdownBudget(r.settings.riskLevel), tracked: only(r.tracked, alive), moves, looks: await looksAt(r.settings.learnUntilYear ?? null) };
 }
 
 /** Track one option of a stored backtest. Asking twice gives the same portfolio. */

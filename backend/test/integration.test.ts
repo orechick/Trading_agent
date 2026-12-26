@@ -9,7 +9,8 @@ import { dataHealth, liveQuote, loadMatrix, refreshPrices, refreshQueue, refresh
 import { runScenarios, latestScenarios, runSingleBacktest } from "../src/engine/scenarios.js";
 import { deliverReview, openReview, reviewPacket, reviewPortfolio, runFallback } from "../src/engine/reviews.js";
 import { buildProposal, describeTarget } from "../src/engine/cycle.js";
-import { archiveWeak, createPortfolio, listBook, setArchived } from "../src/engine/portfolios.js";
+import { follow } from "../src/engine/switching.js";
+import { createPortfolio, listBook, setArchived } from "../src/engine/portfolios.js";
 import { addMix, addPick, adoptMix, listBoard, listPicks, removeMix, seedBoard } from "../src/engine/ideas.js";
 import { analyzePortfolio } from "../src/engine/analysis.js";
 import { evaluateDueForecasts, getProfile, paperState, sweepOptions, rebalancePaper, recordForecasts, updateMetaWeights } from "../src/engine/learning.js";
@@ -205,7 +206,7 @@ describe("daily review over the bridge", () => {
   });
   it("lets Gemini review after the deadline, and a late Claude review replace it", async () => {
     const old = await daily(); await openReview(old.id, old.w, 60);
-    const { id, w } = await daily(); await openReview(id, w, 0);
+    const { id, w } = await daily(); await follow(id); await openReview(id, w, 0);
     const f: any = await runFallback(); expect(gemini).toBe(1); expect(f).toMatchObject({ targetId: id, status: "saved" }); expect(await feed(id)).toMatchObject({ by: "Gemini" });
     expect(await runFallback()).toBeNull();
     await expect(deliverReview({ targetId: old.id, review: { summary: "late", changes: [] } })).rejects.toMatchObject({ status: 409 });
@@ -333,17 +334,6 @@ describe("portfolio book on the database", () => {
     expect((await listBook("archive")).portfolios.find((p) => p.id === id)!.archiveReason).toMatch(/Replaced/);
     expect(await setArchived(id, false)).toBe(true);
     const row = (await listBook("active", 1)).portfolios.find((p) => p.id === id)!; expect(row.pinned).toBe(true); expect(row.score!.spark.length).toBeGreaterThan(10);
-  });
-  it("archives weak daily portfolios with a reason, but never pinned, chosen or today's", async () => {
-    const add = async (weights: object, extra = "") => (await q1<{ id: number }>(`INSERT INTO portfolio_targets (risk_level,horizon_days,capital_usd,strategy_key,weights,base_weights,metrics,forecast,origin,pinned,status) VALUES (5,365,1000,'x',$1,$1,'{}','{}','daily',${extra === "pinned"},'${extra === "active" ? "active" : "proposed"}') RETURNING id`, [JSON.stringify(weights)]))!.id;
-    const m = await loadMatrix({ start: addDays(today(), -1120) }), T = m.dates.length - 1, f = m.dates.findIndex((x) => x >= addDays(m.dates[T], -1096));
-    const stocks = Object.keys(m.prices).filter((s) => m.assets[s].asset_class !== "bond" && m.prices[s][f] != null).sort((a, b) => (m.prices[a][T]! / m.prices[a][f]!) - (m.prices[b][T]! / m.prices[b][f]!));
-    const worst = { [stocks[0]]: 1 }, best = { [stocks.at(-1)!]: 1 };
-    const weak = await add(worst), good = await add(best), pinned = await add(worst, "pinned"), active = await add(worst, "active"), newest = await add(worst);
-    const out = await archiveWeak([newest]), ids = out.map((o) => o.id);
-    expect(ids).toContain(weak); for (const k of [good, pinned, active, newest]) expect(ids).not.toContain(k);
-    expect(out.find((o) => o.id === weak)!.reason).toMatch(/below the/);
-    await q(`UPDATE portfolio_targets SET deleted_at = now() WHERE id = ANY($1)`, [[weak, good, pinned, active, newest]]);
   });
   it("analyses a portfolio without any outside service", async () => {
     const id = await createPortfolio({ weights: { AAPL: 0.5, SPY: 0.5 } }), a = (await analyzePortfolio(id))!;

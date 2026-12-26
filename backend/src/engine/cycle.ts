@@ -13,7 +13,7 @@ import { applyTilt, collectSignals, currentViews } from "./signals.js";
 import { reviewProposal } from "./committee.js";
 import { generateReport } from "./report.js";
 import { capitalUsd, evalDays, paperState, evaluateDueForecasts, getProfile, markPaper, proposeStrategies, rebalancePaper, recordForecasts, reviewCandidates, sweepOptions, TILT_KEY, type ForecastInput, type Profile } from "./learning.js";
-import { archiveWeak, defaultName, hideDraft, recordDaily, setArchived } from "./portfolios.js";
+import { defaultName, hideDraft, recordDaily, setArchived } from "./portfolios.js";
 import { openReview } from "./reviews.js";
 import { decideSwitch, follow, followed, profileKey, switchCost } from "./switching.js";
 import { watchHoldings } from "./watch.js";
@@ -21,7 +21,9 @@ import { tidyMembers } from "../data/members.js";
 import { refreshQuotes } from "../data/quotes.js";
 import { updateMembers } from "./upkeep.js";
 import { pricesUpdatedAt, trackedSymbols, valuePortfolios } from "./valuation.js";
-import { applyWealth } from "../wealth/limits.js";
+import { applyOwner, applyRules, owner, rulesKey } from "./rules.js";
+import { amendUndo, askOwner, clearPending, declined, getControls, pendingFrom, remember, tidyBook } from "./autopilot.js";
+import { plainName } from "./strategies.js";
 import { wealthRule } from "../wealth/view.js";
 import { currentWeights, learnedCagr, loadPool, runScenarios, type RiskLevelResult, type ScenarioResult } from "./scenarios.js";
 
@@ -64,7 +66,7 @@ export async function buildProposal(result: ScenarioResult, profile: Profile, op
   const T = m.dates.length - 1, priced = (s: string) => m.prices[s]?.[T] != null, mix = result.mix ?? null, maxStock = result.maxStock;
   // what the investor already owns through work or elsewhere is not bought a second time
   const rule = await wealthRule().catch((e) => { console.warn("[wealth] rule skipped:", e instanceof Error ? e.message : e); return null; });
-  const settled = (w: Record<string, number>) => applyWealth(capStocks(enforceMix(dropDust(w), m.assets, mix, priced, maxStock), m.assets, priced, maxStock), m, rule), settle = (w: Record<string, number>) => settled(w).weights;
+  const mine = await owner(), settled = (w: Record<string, number>) => applyOwner(capStocks(enforceMix(dropDust(w), m.assets, mix, priced, maxStock), m.assets, priced, maxStock), m, rule, mine), settle = (w: Record<string, number>) => settled(w).weights;
   committee.weights = settle(committee.weights);
   // the daily pair: the strategy exactly as tested, and the same portfolio after the news review
   const daily = (opts.origin ?? "daily") !== "optimizer", own = settled(daily ? base : tilt.weights), saved = daily ? own.weights : committee.weights;
@@ -73,8 +75,8 @@ export async function buildProposal(result: ScenarioResult, profile: Profile, op
     strategy: { key: level.best.key, name: level.best.name, family: level.best.family, origin: level.best.origin, rationale: spec?.rationale ?? null, score: level.best.score, fitness: level.best.fitness, trust: level.best.metaWeight },
     runnersUp: level.runnersUp.map((r) => ({ key: r.key, name: r.name, score: r.score, testCagr: r.metrics.test?.cagr ?? null })),
     robustness: level.robustness, investor: level.investor,
-    selection: { method: level.method, combinationsTested: result.combinationsTested, strategiesTested: result.strategiesTested, period: result.period, segments: result.segments, costBps: result.costBps, learnUntil: result.learnUntil ?? null, mix, maxStock: maxStock ?? null, ...(rule?.avoid.length ? { avoid: rule.avoid } : {}) },
-    ...(own.moved.length ? { wealth: own.moved } : {}),
+    selection: { method: level.method, combinationsTested: result.combinationsTested, strategiesTested: result.strategiesTested, period: result.period, segments: result.segments, costBps: result.costBps, learnUntil: result.learnUntil ?? null, mix, maxStock: maxStock ?? null, ...(rule?.avoid.length ? { avoid: rule.avoid } : {}), ...(mine ? { rules: rulesKey(mine.rules) } : {}) },
+    ...(own.moved.length ? { wealth: own.moved } : {}), ...(own.rules.length ? { rules: own.rules } : {}),
     forward: level.forward ?? null, matched: level.matched?.metrics ?? null, spy: result.benchmark?.unseen ?? null, unseenRank: level.unseenRank ?? null,
     tilt: { strength, shifts: tilt.shifts, views: held.slice(0, 12).map((v) => ({ symbol: v.symbol, view: v.view, items: v.items, bySource: v.bySource, headline: v.top[0]?.title ?? null, url: v.top[0]?.url ?? null })) },
     committee: { status: committee.status, consensusScore: committee.consensusScore, applied: committee.applied, members: committee.reviews.map((r) => ({ provider: r.provider, model: r.model, verdict: r.verdict, score: r.score, error: r.error ?? null })) },
@@ -139,27 +141,30 @@ async function cycle(opts: CycleOptions) {
     // keep what is followed, or move to the new pick
     const pick = result.levels.find((l) => l.riskLevel === profile.riskLevel) ?? result.levels[0], old = pick.incumbent ?? null, paper = await paperState(), px = current ? await latestUsdPrices(Object.keys(current.weights)) : {};
     const stopped = current ? Object.keys(current.weights).filter((s) => !px[s] || px[s].date < addDays(lastExpectedSession(), -14)) : [];
-    const cost = (w: Record<string, number>) => switchCost(paper?.positions ?? [], paper?.cash ?? 0, dropDust(w), profile.taxRate);
-    const rule = await wealthRule().catch(() => null), decision = decideSwitch({ current, settings: profileKey(profile, rule?.avoid), candidate: { key: pick.best.key, name: pick.best.name, cagr: learnedCagr(pick.best.metrics) },
+    const [mine, controls, no] = [await owner(), await getControls(), await declined()], cost = (w: Record<string, number>) => switchCost(paper?.positions ?? [], paper?.cash ?? 0, applyRules(dropDust(w), mine).weights, profile.taxRate);
+    const rule = await wealthRule().catch(() => null), decision = decideSwitch({ current, paused: controls.pausedUntil, declined: no, settings: profileKey(profile, rule?.avoid, mine && rulesKey(mine.rules)), candidate: { key: pick.best.key, name: pick.best.name, cagr: learnedCagr(pick.best.metrics) },
       incumbent: old && { cagr: learnedCagr(old.level.best.metrics), sure: old.sure }, move: cost(pick.weights), refresh: old ? cost(old.level.weights) : undefined, horizonDays: profile.horizonDays, unpriced: stopped });
-    const keep = decision.action === "keep";
+    // with Ask me first, a change waits for the owner and everything stays as it is until then
+    const ask = controls.mode === "ask" && decision.action !== "keep" && !!current && !current.dropped, keep = decision.action === "keep" || ask;
 
-    const proposal = await buildProposal(result, profile, { committee: keep ? false : opts.committee, origin: keep ? "candidate" : "daily", level: decision.action === "update" ? old!.level : undefined });
+    const proposal = await buildProposal(result, profile, { committee: keep && !ask ? false : opts.committee, origin: keep ? "candidate" : "daily", level: decision.action === "update" ? old!.level : undefined });
     steps.proposal = { targetId: proposal.targetId, riskLevel: proposal.level.riskLevel, strategy: proposal.level.best.name, committee: proposal.committee.status, consensusScore: proposal.committee.consensusScore };
     steps.decision = decision;
     if (keep) await hideDraft(proposal.targetId);
+    if (ask) await askOwner(pendingFrom(decision, proposal.targetId, pick.best.key)); else await clearPending();
+    if (!keep && current) await remember(decision.action === "switch" ? `Switched to ${plainName(decision.strategy)}` : decision.reason, { newKey: decision.action === "switch" ? pick.best.key : null });
 
     // one daily portfolio per day: an earlier run of the same day gives way, with its review, unless it was pinned or chosen.
     // A review can be written after midnight, so it goes by the day of its portfolio, not its own
     if (!keep) for (const d of await q<{ id: number }>(`SELECT id FROM portfolio_targets WHERE id <> $1 AND parent_id IS DISTINCT FROM $1 AND ((origin = 'daily' AND created_at::date = current_date) OR (origin = 'reviewed' AND parent_id IN (SELECT id FROM portfolio_targets WHERE origin = 'daily' AND created_at::date = current_date))) AND NOT pinned AND status <> 'active' AND archived_at IS NULL AND deleted_at IS NULL`, [proposal.targetId]))
       await setArchived(d.id, true, "Replaced by a later run on the same day");
     const now = keep ? current!.id : proposal.targetId;
-    const archived = await archiveWeak([now, ...(keep ? [current!.rootId] : [])]);
+    const archived: { id: number; name: string; reason: string }[] = [];
     await recordDaily(now, archived, null, { decision, previousId: current?.id ?? null, candidateId: keep && decision.candidate ? proposal.targetId : null });
     // a kept portfolio is reviewed as it stands today, after prices moved its weights
     const held = keep ? (await valuePortfolios([await q1<any>(`SELECT * FROM portfolio_targets WHERE id = $1`, [now])])).get(now)! : null;
     const start = held ? Object.fromEntries(held.holdings.filter((h) => h.value > 0).map((h) => [h.symbol, h.value / held.value])) : proposal.weights;
-    if (!keep) await follow(proposal.targetId);
+    if (!keep) { await follow(proposal.targetId); const gone = await tidyBook(); await amendUndo({ archived: gone }); }
     try {
       if (opts.committee === false) throw new Error("skipped");
       steps.review = await openReview(now, start, undefined, keep);   // the paper portfolio follows once the review is in
@@ -168,7 +173,7 @@ async function cycle(opts: CycleOptions) {
       steps.paper = keep ? { nav: await markPaper() } : await rebalancePaper(proposal.targetId, proposal.weights, proposal.capitalUsd);
     }
     steps.book = { saved: keep ? null : proposal.targetId, archived };
-    try { steps.alerts = await watchHoldings({ decision, name: held ? current!.name : null, targetId: now }); } catch (e) { steps.alerts = { error: String(e) }; }
+    try { steps.alerts = await watchHoldings({ decision, waiting: ask, name: held ? current!.name : null, targetId: now }); } catch (e) { steps.alerts = { error: String(e) }; }
 
     try { const rep = await generateReport("daily"); steps.report = { id: rep.id }; } catch (e) { steps.report = { error: String(e) }; }
     await prune().catch((e) => console.warn("[db] prune failed:", e));

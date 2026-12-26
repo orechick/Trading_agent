@@ -48,7 +48,7 @@ export async function pricesUpdatedAt(): Promise<string | null> {
 export async function paperMoney() {
   const state = await paperState();
   if (!state) return null;
-  const t = (await q1<{ net: number; cost: number }>(`SELECT coalesce(sum(CASE WHEN side = 'BUY' THEN shares * price ELSE -shares * price END), 0)::float8 AS net, coalesce(sum(cost), 0)::float8 AS cost FROM paper_trades`))!;
+  const t = (await q1<{ net: number; cost: number }>(`SELECT coalesce(sum(CASE WHEN side = 'BUY' THEN shares * price ELSE -shares * price END), 0)::float8 AS net, coalesce(sum(cost), 0)::float8 AS cost FROM paper_trades WHERE NOT undone`))!;
   const invested = Number(state.cash) + t.net + t.cost, gain = state.nav - invested;
   const spy = await q1<{ a: number; z: number }>(`SELECT (SELECT close FROM prices WHERE symbol = 'SPY' AND date <= $1::timestamptz::date ORDER BY date DESC LIMIT 1)::float8 AS a, (SELECT close FROM prices WHERE symbol = 'SPY' ORDER BY date DESC LIMIT 1)::float8 AS z`, [state.startedAt]);
   const px = await latestUsdPrices(state.positions.map((p) => p.symbol)), dates = Object.values(px).map((p) => p.date).sort();

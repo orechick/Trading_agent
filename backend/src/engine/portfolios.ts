@@ -1,6 +1,6 @@
 /**
  * The portfolio book: every proposal the system or the investor creates, how it has done since it was saved,
- * how the same weights would have done over a chosen past period, and which ones move to the archive.
+ * and how the same weights would have done over a chosen past period.
  */
 import { q, q1, getSetting, setSetting } from "../db.js";
 import { addDays, loadMatrix, today, type PriceMatrix } from "../data/prices.js";
@@ -10,17 +10,13 @@ import { downsample, indexOnOrAfter } from "./backtest.js";
 import { capitalUsd, getProfile } from "./learning.js";
 import { pricesUpdatedAt, valuePortfolios, type Money } from "./valuation.js";
 
-export interface BookSettings { periodYears: number; autoArchive: boolean; maxActive: number }
-const DEFAULT_BOOK: BookSettings = { periodYears: 3, autoArchive: true, maxActive: 15 };
+export interface BookSettings { periodYears: number }
+const DEFAULT_BOOK: BookSettings = { periodYears: 3 };
 export const PERIODS = [1, 3, 5, 10];
 export const getBook = async (): Promise<BookSettings> => ({ ...DEFAULT_BOOK, ...(await getSetting<Partial<BookSettings>>("book", {})) });
 export async function saveBook(b: any): Promise<BookSettings> {
   const cur = await getBook();
-  const next: BookSettings = {
-    periodYears: PERIODS.includes(Number(b?.periodYears)) ? Number(b.periodYears) : cur.periodYears,
-    autoArchive: typeof b?.autoArchive === "boolean" ? b.autoArchive : cur.autoArchive,
-    maxActive: Number.isFinite(Number(b?.maxActive)) ? Math.max(3, Math.min(50, Math.round(Number(b.maxActive)))) : cur.maxActive,
-  };
+  const next: BookSettings = { periodYears: PERIODS.includes(Number(b?.periodYears)) ? Number(b.periodYears) : cur.periodYears };
   await setSetting("book", next);
   return next;
 }
@@ -171,24 +167,6 @@ export async function setArchived(id: number, archived: boolean, reason = "Archi
     // restored by hand means keep it: pinned portfolios are never archived automatically
     : await q(`UPDATE portfolio_targets SET archived_at = NULL, archive_reason = NULL, pinned = TRUE WHERE id = $1 AND deleted_at IS NULL RETURNING id`, [id]);
   return r.length > 0;
-}
-
-/**
- * After each daily run: portfolios the system made that trail the plain benchmark over the default period go to
- * the archive, then the weakest beyond the list limit. Pinned, active and today's portfolios are never touched.
- */
-export async function archiveWeak(newest: number[] = []): Promise<{ id: number; name: string; reason: string }[]> {
-  const { settings, portfolios } = await listBook("active");
-  if (!settings.autoArchive) return [];
-  const eligible = portfolios.filter((p) => ["daily", "reviewed"].includes(p.origin) && !p.pinned && p.status !== "active" && !newest.includes(p.id) && p.score);
-  const pc = (x: number) => `${(x * 100).toFixed(1)}%`, out: { id: number; name: string; reason: string }[] = [];
-  for (const p of eligible) if (p.score!.benchmarkCagr != null && p.score!.cagr < p.score!.benchmarkCagr)
-    out.push({ id: p.id, name: p.name, reason: `${pc(p.score!.cagr)} a year over ${settings.periodYears}y, below the ${pc(p.score!.benchmarkCagr)} of a plain SPY/BND mix` });
-  const gone = new Set(out.map((o) => o.id)), left = eligible.filter((p) => !gone.has(p.id)).sort((a, b) => a.score!.sharpe - b.score!.sharpe);
-  let over = portfolios.length - gone.size - settings.maxActive;
-  for (const p of left) { if (over-- <= 0) break; out.push({ id: p.id, name: p.name, reason: `Lowest risk-adjusted return over ${settings.periodYears}y with more than ${settings.maxActive} portfolios in the list` }); }
-  for (const o of out) await setArchived(o.id, true, o.reason);
-  return out;
 }
 
 /** What tonight's run did against the portfolio followed before, kept for the feed. `id` is the portfolio followed from now on. */

@@ -272,6 +272,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
     await tick();
   }
 
+  opts.onProgress?.(tested.length, tested.length, "the best ones together");
   const selStart = train.start, selEnd = validation.end;
   const ensembles: StrategySpec[] = [];
   const levels: RiskLevelResult[] = [];

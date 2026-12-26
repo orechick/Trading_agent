@@ -4,6 +4,11 @@ import { dataHealth, fillGaps, ingestBars, liveQuote, loadMatrix, refreshPrices,
 import { generateReport } from "../engine/report.js";
 import { FAMILY_LABELS, ML_FEATURES, requiredHistory, ridgeModel, type Family } from "../engine/strategies.js";
 import { allProviders } from "../data/providers.js";
+import { Pace, type Timeline } from "../engine/pace.js";
+import { answer, apply, getControls, pending, preview, saveControls, undo, undoable } from "../engine/autopilot.js";
+import { checkMix } from "../engine/check.js";
+import { hideNeed, history, inbox } from "../engine/inbox.js";
+import { activeRules, applyOwner, extendRule, owner, ruleText } from "../engine/rules.js";
 import { closesOf, marketTable, refreshQuotes } from "../data/quotes.js";
 import { memberStatus } from "../data/members.js";
 import { updateMembers } from "../engine/upkeep.js";
@@ -18,10 +23,9 @@ import { BridgeError, deliverReview, reviewPacket, reviewPortfolio, reviewSource
 import { requireBridgeToken } from "../auth.js";
 import { jsonSchema } from "../wealth/format.js";
 import { deliveryStatus, eraseWealth, receive } from "../wealth/store.js";
-import { applyWealth } from "../wealth/limits.js";
 import { saveWealthSettings, wealthRule, wealthView } from "../wealth/view.js";
 import { paperMoney, pricesUpdatedAt, trackedSymbols, race } from "../engine/valuation.js";
-import { cleanNews } from "../data/newsFilter.js";
+import { cleanNews, relevant } from "../data/newsFilter.js";
 import { cleanMaxStock, cleanMix } from "../engine/regions.js";
 import { comparePortfolios, createPortfolio, deletePortfolio, getBook, hideDraft, listBook, PERIODS, portfolioPerformance, portfolioRow, saveBook, setArchived, trackDraft, undoDelete } from "../engine/portfolios.js";
 import { addMix, addPick, adoptMix, listBoard, listPicks, removeMix, removePick } from "../engine/ideas.js";
@@ -258,9 +262,12 @@ engine.post("/api/target/:id/plan", h(async (req, res) => {
 }));
 
 /** Building a portfolio can take minutes, so it runs as one background job that the page polls. */
-interface OptimizeJob { id: number; kind: "optimize" | "forward" | "review"; state: "running" | "done" | "failed"; stage: string; progress: number; startedAt: string; result?: any; error?: string }
+interface OptimizeJob { id: number; kind: "optimize" | "forward" | "review"; state: "running" | "done" | "failed"; stage: string; progress: number; startedAt: string; etaSec?: number | null; result?: any; error?: string }
 const jobs: Partial<Record<OptimizeJob["kind"], OptimizeJob>> = {};
 let jobSeq = 0;
+let pace: Pace | null = null;
+/** The build job as the page sees it, with the share done and the time left worked out at this moment. */
+const buildJob = () => { const j = jobs.optimize; if (!j || j.state !== "running" || !pace) return j ?? null; const v = pace.view(); return { ...j, progress: v.progress || j.progress, etaSec: v.etaSec }; };
 /** One heavy job at a time: the server has little memory. */
 async function startJob(kind: OptimizeJob["kind"], wait: boolean, res: Response, fn: (j: OptimizeJob) => Promise<any>) {
   const busy = Object.values(jobs).find((x) => x?.state === "running");
@@ -280,17 +287,19 @@ async function optimize(b: any, j: OptimizeJob) {
   // a backtest is an experiment: the nightly settings change only when the investor says so (PUT /api/profile)
   const family = typeof b.family === "string" && b.family in FAMILY_LABELS ? (b.family as Family) : null, key = typeof b.strategyKey === "string" && b.strategyKey ? b.strategyKey : null;
   const sweep = { ...sweepOptions(profile),
-    onProgress: (d: number, n: number, name: string) => { j.progress = d / n; j.stage = `Testing ${name}`; } };
+    onProgress: (d: number, n: number, name: string) => { j.progress = (d / n) * 0.9; j.stage = `Testing ${name}`; step(name); } };
+  const whole = !family && !key, clock = (pace = new Pace(whole ? await getSetting<Timeline | null>("build_pace", null) : null)), step = (s: string) => clock.mark(s);
   let result = null, reused = false;
   if (family || key) result = await runScenarios({ ...sweep, only: key ? (s) => s.key === key : (s) => s.family === family, riskLevels: [profile.riskLevel], persist: false });
   else {
     const last = b.fresh ? null : await sameScenarios({ ...profile, learnUntil: sweep.learnUntil });
     reused = !!last; result = last ?? await runScenarios({ ...sweep, trigger: "optimize" });
   }
-  j.stage = "Models are reviewing the portfolio"; j.progress = 0.95;
+  j.stage = "Models are reviewing the portfolio"; j.progress = 0.95; step("review");
   const p = await buildProposal(result, profile, { committee: b.committee !== false, origin: "optimizer", name: family ? `${FAMILY_LABELS[family]} ${today()}` : undefined });
+  j.stage = "Preparing the choices"; step("choices");
   // two more to choose from, the best of other methods so the choice is a real one; each keeps its true place in the ranking
-  const pool = await loadPool(), full = await loadMatrix(), rule = await wealthRule().catch(() => null), seen = new Set([p.level.best.family]), ranking = p.level.ranking ?? [];
+  const pool = await loadPool(), full = await loadMatrix(), rule = await wealthRule().catch(() => null), mine = await owner(), seen = new Set([p.level.best.family]), ranking = p.level.ranking ?? [];
   const placeOf = (k: string) => ranking.find((x) => x.key === k)?.place;
   const target = (await describeTarget(`WHERE id = $1`, [p.targetId]))!;
   const options: BuildOption[] = [{ place: placeOf(p.level.best.key) ?? 1, key: p.level.best.key, name: p.level.best.name, riskLevel: p.level.riskLevel, score: p.level.best.score, metrics: p.level.best.metrics.test, weights: target.weights, models: target.explain?.committee?.consensusScore ?? null }];
@@ -299,16 +308,17 @@ async function optimize(b: any, j: OptimizeJob) {
     if (seen.has(r.family) && !(family || key)) continue;
     const spec = pool.find((s) => s.key === r.key), place = placeOf(r.key); if (!spec || !place) continue;
     seen.add(r.family);
-    options.push({ place, key: r.key, name: r.name, riskLevel: p.level.riskLevel, score: r.score, metrics: r.metrics.test, weights: applyWealth(currentWeights(full, spec, pool, p.level.riskLevel, profile.mix, profile.maxStock), full, rule).weights });
+    options.push({ place, key: r.key, name: r.name, riskLevel: p.level.riskLevel, score: r.score, metrics: r.metrics.test, weights: applyOwner(currentWeights(full, spec, pool, p.level.riskLevel, profile.mix, profile.maxStock), full, rule, mine).weights });
   }
   const id = await saveBuild(settingsOf(profile, key ? `s:${key}` : family ? `f:${family}` : ""), { options, ranking, tested: result.strategiesTested, learnUntil: result.learnUntil ?? null, segments: result.segments, rank: p.level.unseenRank ?? null, spy: result.benchmark?.unseen ?? null,
     unseen: p.level.unseen ?? null, matched: p.level.matched ?? null, forward: p.level.forward ?? [], robustness: p.level.robustness }, p.targetId);
+  if (whole && !reused && result.strategiesTested > 20 && clock.done().total > 60_000) await setSetting("build_pace", clock.done());
   await hideDraft(p.targetId);   // out of the portfolio lists until the investor tracks it; the run itself is kept
   return { id, targetId: p.targetId, scenariosReused: reused };
 }
 
 engine.post("/api/optimize", h(async (req, res) => startJob("optimize", !!req.body?.wait, res, (j) => optimize(req.body ?? {}, j))));
-engine.get("/api/optimize/status", h(async (_req, res) => res.json({ job: jobs.optimize ?? null })));
+engine.get("/api/optimize/status", h(async (_req, res) => res.json({ job: buildJob() })));
 engine.get("/api/build", h(async (_req, res) => { const p = await getProfile(); res.json({ draft: await getDraft(), nightly: settingsOf(p), learnYears: await learnYears(), runs: await listBuilds(), score: { ...SCORE, marks: DEFAULT_FITNESS } }); }));
 engine.put("/api/build/draft", h(async (req, res) => { if (!req.body || typeof req.body !== "object" || JSON.stringify(req.body).length > 4000) return res.status(400).json({ error: "That draft cannot be saved." }); await saveDraft(req.body); res.json({ ok: true }); }));
 engine.get("/api/build/:id", h(async (req, res) => { const b = await openBuild(clampInt(req.params.id, 0, 1e9, 0)); return b ? res.json(b) : res.status(404).json({ error: "Backtest not found" }); }));
@@ -356,6 +366,21 @@ engine.get("/api/portfolios/feed", h(async (_req, res) => res.json({ items: awai
   lastRun: await q1(`SELECT status, started_at, finished_at, summary->>'error' AS error FROM runs WHERE kind = 'cycle' ORDER BY id DESC LIMIT 1`), running: cycleRunning() })));
 engine.post("/api/portfolios", h(async (req, res) => { const id = await createPortfolio(req.body ?? {}); res.status(201).json(await describeTarget(`WHERE id = $1`, [id])); }));
 engine.get("/api/race", h(async (_req, res) => res.json(await race())));
+const busyNow = () => cycleRunning() || Object.values(jobs).some((j) => j?.state === "running");
+const free = (fn: (req: Request, res: Response) => Promise<unknown>) => h(async (req, res) => (busyNow() ? res.status(409).json({ error: "A calculation is still running. Try again when it finishes." }) : res.json(await fn(req, res))));
+engine.get("/api/autopilot", h(async (_req, res) => {
+  const [f, controls, wait, back, rules, plan, log] = await Promise.all([followed(), getControls(), pending(), undoable(), activeRules(), getProfile(), history()]);
+  res.json({ following: f && !f.dropped ? { id: f.id, name: f.name, strategy: f.strategyName, since: f.since, own: f.own } : null, ...controls, pending: wait, undo: back, rules: rules.map((r) => ({ ...r, text: ruleText(r) })), plan, planSet: !!(await getSetting("profile", null)), learnYears: await learnYears(), history: log, sectors: [...new Set((await listAssets()).filter((a) => a.kind === "stock").map(sectorOf))].sort() });
+}));
+engine.put("/api/autopilot", h(async (req, res) => res.json(await saveControls(req.body))));
+engine.post("/api/autopilot/preview", free((req) => preview(req.body ?? {}, profileFrom)));
+engine.post("/api/autopilot/apply", free((req) => apply(req.body ?? {}, profileFrom)));
+engine.post("/api/autopilot/undo", free(async () => (await undo()) ?? { id: null }));
+engine.post("/api/autopilot/answer", free(async (req) => (await answer(req.body?.accept === true)) ?? { id: null }));
+engine.put("/api/autopilot/rules/:id", h(async (req, res) => ((await extendRule(idOf(req), req.body?.until ? String(req.body.until).slice(0, 10) : null)) ? res.json({ ok: true }) : res.status(404).json({ error: "That rule has already ended." }))));
+engine.get("/api/inbox", h(async (_req, res) => res.json({ needs: await inbox() })));
+engine.post("/api/inbox/hide", h(async (req, res) => { await hideNeed(String(req.body?.id ?? "")); res.json({ needs: await inbox() }); }));
+engine.post("/api/check", h(async (req, res) => res.json(await checkMix(req.body?.weights ?? {}))));
 engine.get("/api/following", h(async (_req, res) => { const f = await followed(); res.json({ following: f && !f.dropped ? { id: f.id, name: f.name, strategy: f.strategyName, since: f.since } : null }); }));
 const amount = (v: unknown) => (v !== undefined && Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.min(Number(v), 1e9) : undefined);
 engine.get("/api/portfolios/:id/buylist", h(async (req, res) => { const r = await portfolioRow(clampInt(req.params.id, 0, 1e9, 0)); return r ? res.json(await buyList(r.weights, { usd: amount(req.query.usd), ils: amount(req.query.ils) })) : gone(res); }));
@@ -404,7 +429,7 @@ engine.get("/api/symbol/:symbol", h(async (req, res) => {
   if (!exchange) { try { exchange = (await companyDirectory()).get(symbol)?.exchange || null; } catch { /* the page falls back to search links */ } }
   const chg = (n: number) => (px[n] ? px[0].close / px[n].close - 1 : null);
   res.json({ symbol, name: a?.name ?? symbol, kind: a?.kind ?? null, sector: a ? sectorOf(a) : null, currency: a?.currency ?? null, exchange, price: px[0]?.close ?? null, priceDate: px[0]?.date ?? null, history: symbol.endsWith(".TA") ? px.map((x) => ({ date: x.date, value: x.close })).reverse() : [], change: { day: chg(1), month: chg(21), year: chg(252) },
-    news: cleanNews(await q<any>(`SELECT title, url, source, score, published FROM signals WHERE symbol = $1 AND title IS NOT NULL ORDER BY (source IN ('stocktwits', 'reddit')), published DESC LIMIT 40`, [symbol])).slice(0, 5), fundamentals: a ? await getFundamentals(symbol, a.kind) : null });
+    news: cleanNews(relevant(await q<any>(`SELECT symbol, title, url, source, score, published FROM signals WHERE symbol = $1 AND title IS NOT NULL ORDER BY (source IN ('stocktwits', 'reddit')), published DESC LIMIT 40`, [symbol]), new Map(a ? [[symbol, a]] : []))).slice(0, 5), fundamentals: a ? await getFundamentals(symbol, a.kind) : null });
 }));
 
 // ---------- paper portfolio and learning ----------
@@ -505,10 +530,11 @@ engine.get("/api/market/browse", h(async (req, res) => {
 /** News on what the investor follows, without adverts, abuse and repeats. Social posts only on request. */
 engine.get("/api/market/news", h(async (req, res) => {
   const limit = clampInt(req.query.limit, 1, 60, 30), social = req.query.social === "1", tracked = await trackedSymbols(), symbols = req.query.scope === "all" ? null : tracked;
-  const rows = await q<any>(
+  const known = new Map((await listAssets(false)).map((a) => [a.symbol, a]));
+  const rows = relevant(await q<any>(
     `SELECT symbol, title, url, source, score, published FROM signals
      WHERE title IS NOT NULL AND published > now() - interval '7 days' AND ($1::text[] IS NULL OR symbol = ANY($1)) AND ($2 OR source NOT IN ('stocktwits', 'reddit'))
-     ORDER BY published DESC LIMIT 1500`, [symbols, social]);
+     ORDER BY published DESC LIMIT 1500`, [symbols, social]), known);
   const by = new Map<string, any>();
   for (const r of cleanNews(rows)) by.set(r.title, { title: r.title, publisher: r.publisher, kind: r.kind, url: r.url, sentiment: r.score, publishedAt: r.published, tickers: [] });
   for (const r of rows) { const [c] = cleanNews([r]); const x = c && by.get(c.title); if (x && !x.tickers.includes(r.symbol)) x.tickers.push(r.symbol); }

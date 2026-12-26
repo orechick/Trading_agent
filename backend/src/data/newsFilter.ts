@@ -40,3 +40,32 @@ export function cleanNews<T extends StoredItem>(rows: T[]): (T & Shown)[] {
   }
   return out;
 }
+
+// ---------- is it about this company at all ----------
+const GENERIC = new Set("the and of inc corp group holdings holding company companies systems system technologies technology international global energy financial bank bancorp insurance industries industrial brands foods resources partners communications software solutions services pharmaceuticals therapeutics motors airlines labs networks media capital realty properties trust stock stores general american united national first southern western northern eastern new public real best advanced applied universal digital health medical materials chemicals water power electric gas oil petroleum hotels resorts home old great big".split(" "));
+/** Company names and tickers that are everyday words, or the names of other firms abroad. */
+const EVERYDAY = new Set("matrix target gap match block visa delta nova one formula max summit electra fox phoenix strauss mega clal discount union key ball chase dollar monster progressive principal travelers citizens regions discover prudential constellation dominion ross waters republic lam fair arch carrier corning crown garmin zoom snap unity roku toast square twist paramount intuitive mirage dynamics equity essential extra federal fortune host hunt iron jacobs loews masco nucor paychex pool quest ralph rollins stanley steel synchrony tractor trade tyler vulcan west workday".split(" "));
+const WORD_TICKERS = new Set("A ALL ARE CAT COST DAY F C T V O D K L J G ON IT SO NOW KEY LOW HAS WELL FAST ICE BIG ONE MA PM EL AM PH TEAM POOL TECH NICE CF ES HD IP MO RF RL AI EA GEN HAL HUM PEG PPL SEE TAP TEL WAT WM WY LIN SHOP APP SNAP NET PATH OPEN PLAY".split(" "));
+const STOCK_TALK = /\b(stocks?|shares?|earnings|revenue|quarter(?:ly)?|q[1-4]|results|dividend|analysts?|upgrades?|downgrades?|price target|guidance|investors?|ceo|nyse|nasdaq|profit|sales|outlook|acquires?|acquisition)\b/i, ISRAEL = /\b(israel\w*|tel aviv|tase|nis|shekels?)\b/i;
+/** Pages that list a price, an option or a machine-made forecast carry a headline but no news. */
+const QUOTE_PAGE = /stock price,? (?:news|quote|today|live)|stock quote|share price today|live chart|quote (?:&|and) history|price (?:&|and) (?:news|forecast)|(?:stock|share) (?:price )?(?:forecasts?|predictions?)\b.*(?:20\d\d|should you buy|yahoo|coincodex)|\b(?:put|call) \([A-Z]+\d{6}|\bIPO date:|- Stock Analysis\b|持股/i;
+export const isQuotePage = (title: string) => QUOTE_PAGE.test(title);
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Does a headline speak about this company? A search for "Matrix" also finds a film and an Indian firm. */
+export function isAbout(title: string, a: { symbol: string; name: string; market?: string; kind?: string }): boolean {
+  if (a.kind === "etf") return true;                       // funds are searched by ticker, and their news is about the market they follow
+  const t = a.symbol.replace(/\.TA$/, ""), cut = title.lastIndexOf(" - "), text = cut > 20 ? title.slice(0, cut) : title, tick = esc(t).replace("-", "[-. ]?");
+  if (new RegExp(`(\\$|[(:]\\s?)${tick}\\b`).test(text)) return true;
+  if (t.length > 1 && !WORD_TICKERS.has(t) && new RegExp(`(^|[^A-Za-z.])${tick}([^A-Za-z]|$)`).test(text)) return true;
+  const name = a.name.replace(/[.,]/g, "").trim(), words = name.split(/\s+/), local = a.market !== "IL" || ISRAEL.test(title);
+  if (words.length > 1 && text.includes(name)) return local || words.some((w) => !GENERIC.has(w.toLowerCase()) && !EVERYDAY.has(w.toLowerCase()));
+  if (words.some((w) => /^[A-Z][A-Z&]+$/.test(w) && !WORD_TICKERS.has(w) && new RegExp(`\\b${esc(w)}\\b`).test(text))) return local;
+  const own = words.filter((w) => w.length >= 4 && !GENERIC.has(w.toLowerCase())), has = (w: string) => new RegExp(`\\b${esc(w)}\\b`).test(text);
+  if (own.some((w) => !EVERYDAY.has(w.toLowerCase()) && has(w))) return true;
+  return own.some(has) && STOCK_TALK.test(text) && local;
+}
+/** News worth showing: about the company it is filed under, and more than a price page. */
+export function relevant<T extends StoredItem & { symbol: string }>(rows: T[], assets: Map<string, { symbol: string; name: string; market?: string; kind?: string }>): T[] {
+  return rows.filter((r) => r.source in KIND || (!isQuotePage(r.title) && (!assets.has(r.symbol) || isAbout(r.title, assets.get(r.symbol)!))));
+}
