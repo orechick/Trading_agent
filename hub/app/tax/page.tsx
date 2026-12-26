@@ -25,7 +25,15 @@ export default async function TaxPage() {
     row.value += v.shares * h.price * h.rate;
     vestYears.set(y, row);
   }
-  const early = list.flatMap((h) => h.vests.filter((v) => v.vested && v.capital_from && v.capital_from > now).map((v) => ({ h, v })));
+  const early = list.flatMap((h) => h.grants.filter((g) => (g.left ?? 0) > 0 && g.capital_from && g.capital_from > now).map((g) => ({ h, g })));
+  const sales = new Map<string, { symbol: string; year: string; shares: number; proceeds: number; ordinary: number | null; capital: number | null; tax: number | null }>();
+  const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
+  for (const h of list) for (const s of h.sales) {
+    const key = `${s.sold_on.slice(0, 4)}:${h.account.symbol}`;
+    const row = sales.get(key) ?? { symbol: h.account.symbol ?? "", year: s.sold_on.slice(0, 4), shares: 0, proceeds: 0, ordinary: 0, capital: 0, tax: 0 };
+    sales.set(key, { ...row, shares: row.shares + s.shares, proceeds: row.proceeds + (s.proceeds_usd ?? (s.price ?? 0) * s.shares), ordinary: add(row.ordinary, s.ordinary_usd), capital: add(row.capital, s.capital_usd), tax: add(row.tax, s.tax_withheld_ils) });
+  }
+  const unnamed = list.flatMap((h) => h.grants.filter((g) => !g.tax_track).map((g) => `${h.account.symbol} ${g.granted_on?.slice(0, 4) ?? g.grant_ref}`));
   const done = items.filter((i) => i.done).length;
   return (
     <>
@@ -75,6 +83,20 @@ export default async function TaxPage() {
         </tbody></table>
       </div>
 
+      {sales.size ? (
+        <div className="card mt-4 overflow-x-auto">
+          <div className="card-title">מכירות מניות מהעבודה</div>
+          <table className="tbl"><thead><tr><th>שנה</th><th>מניה</th><th>מניות</th><th>תמורה</th><th>הכנסת עבודה</th><th>רווח הון</th><th>מס שנוכה</th></tr></thead><tbody>
+            {[...sales.values()].sort((a, b) => b.year.localeCompare(a.year)).map((s) => (
+              <tr key={`${s.year}:${s.symbol}`}><td>{s.year}</td><td><bdi>{s.symbol}</bdi></td><td>{Math.round(s.shares).toLocaleString("he-IL")}</td><td><bdi>{money(s.proceeds, "USD")}</bdi></td>
+                {[s.ordinary, s.capital].map((v, i) => <td key={i}>{v === null ? <span className="text-warn">חסר</span> : <bdi>{money(v, "USD")}</bdi>}</td>)}<td>{s.tax === null ? <span className="text-warn">חסר</span> : ils(s.tax)}</td></tr>
+            ))}
+          </tbody></table>
+          <p className="mt-3 text-sm">ב-<bdi>ISRG</bdi> לא נוכה מס בהבשלה. לפי אישורי הנאמן <bdi>IBI Capital</bdi>, המניות שנמכרו היו במסלול 102 רווח הון, והמס נוכה במכירה והועבר דרך המעסיק: מחיר ההענקה כהכנסת עבודה, והשאר כרווח הון.{unnamed.length ? <> המסלול עוד לא אושר במסמך עבור <bdi>{unnamed.join(", ")}</bdi>.</> : null}</p>
+          <p className="mt-1 text-xs text-muted">הניכוי הוא מקדמה. ההתאמה הסופית נעשית בתלוש ובדוח השנתי.</p>
+        </div>
+      ) : null}
+
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <div className="card">
           <div className="card-title">הפסדים שאפשר לממש</div>
@@ -92,7 +114,7 @@ export default async function TaxPage() {
               {[...vestYears].sort().map(([y, r]) => <tr key={y}><td>{y}</td><td><bdi>{[...r.shares].map(([s, n]) => `${s} ${Math.round(n)}`).join(" · ")}</bdi></td><td className="text-end"><Money value={r.value} /></td></tr>)}
             </tbody></table>
           ) : <p className="text-sm text-muted">יוצג כשיגיע לוח ההבשלה. <Link className="text-brand" href="/shares">למניות</Link></p>}
-          {early.length ? <p className="mt-3 text-sm text-warn">{early.length === 1 ? "מנה אחת שהבשילה עוד לא עברה" : `${early.length} מנות שהבשילו עוד לא עברו`} 24 חודשים מההענקה. מכירה מוקדמת עלולה לבטל את מסלול רווח ההון.</p> : null}
+          {early.map(({ h, g }) => <p key={g.grant_ref} className="mt-3 text-sm text-warn">{g.left} מניות <bdi>{h.account.symbol}</bdi> ממענק {dateLabel(g.granted_on)} ישלימו 24 חודשים רק ב-{dateLabel(g.capital_from)}. מכירה לפני כן עלולה לבטל להן את מסלול רווח ההון.</p>)}
         </div>
       </div>
 

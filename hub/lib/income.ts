@@ -127,11 +127,14 @@ export function classifyKinds(rows: IncomeRow[]): Map<string, IncomeKind> {
     const salary = pay.reduce((a, b) => (Math.abs(b.amount - typical) < Math.abs(a.amount - typical) ? b : a));
     for (const r of pay) out.set(r.id, r === salary && r.amount <= typical * 1.35 ? "salary" : "bonus");
   }
+  // The trustee's transfer can arrive as two credits on one day.
+  const sale = (r: IncomeRow) => HAPOALIM.test(r.name) && r.excluded && !r.business;
+  const saleDays = new Set(rows.filter((r) => sale(r) && r.amount >= RSU_MIN).map((r) => r.date));
   for (const r of rows) {
     if (out.has(r.id)) continue;
     if (/מע"מ|מס הכנסה/.test(r.name)) out.set(r.id, "refund");
     else if (r.business) out.set(r.id, "client");
-    else if (HAPOALIM.test(r.name) && r.excluded && r.amount >= RSU_MIN) out.set(r.id, "rsu");
+    else if (sale(r) && saleDays.has(r.date)) out.set(r.id, "rsu");
     else if (/גמל|פנסי|השתלמות/.test(r.name)) out.set(r.id, "savings");
     else if (/ביטוח לאומי|קיצבת|קצבת/.test(r.name)) out.set(r.id, "allowance");
     else if (r.card || /החזר|זיכוי ביטוח|ביטוח/.test(r.name) || r.category === "זיכויים") out.set(r.id, "refund");

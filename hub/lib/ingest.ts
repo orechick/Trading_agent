@@ -295,14 +295,18 @@ async function rsu(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
   for (const g of grants) {
     const x = new Reader(g);
     const grantRef = x.need("grantRef", x.text("grantRef", 60));
+    const granted = x.num("sharesGranted", { min: 0, max: 1e7 });
+    const vestedShares = x.num("sharesVested", { min: 0, max: 1e7, want: false });
+    if (granted !== null && vestedShares !== null && vestedShares > granted) throw new Bad(`grant ${grantRef}: sharesVested is more than sharesGranted`);
     const saved = (await q1<{ id: number }>(
-      `INSERT INTO rsu_grants (account_id, grant_ref, plan_type, granted_on, shares, grant_fmv, tax_track) VALUES ($1,$2,$3,$4,$5,$6,$7)
+      `INSERT INTO rsu_grants (account_id, grant_ref, plan_type, granted_on, shares, grant_fmv, tax_track, vested_shares) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
        ON CONFLICT (account_id, grant_ref) DO UPDATE SET plan_type = coalesce(EXCLUDED.plan_type, rsu_grants.plan_type), granted_on = coalesce(EXCLUDED.granted_on, rsu_grants.granted_on),
-         shares = coalesce(EXCLUDED.shares, rsu_grants.shares), grant_fmv = coalesce(EXCLUDED.grant_fmv, rsu_grants.grant_fmv), tax_track = coalesce(EXCLUDED.tax_track, rsu_grants.tax_track) RETURNING id`,
-      [a.id, grantRef, x.text("planType", 20, false), x.day("grantDate", { future: false }), x.num("sharesGranted", { min: 0, max: 1e7 }), x.num("fmvAtGrantUsd", { min: 0, max: 1e5 }), x.text("taxTrack", 30)],
+         shares = coalesce(EXCLUDED.shares, rsu_grants.shares), grant_fmv = coalesce(EXCLUDED.grant_fmv, rsu_grants.grant_fmv), tax_track = coalesce(EXCLUDED.tax_track, rsu_grants.tax_track),
+         vested_shares = coalesce(EXCLUDED.vested_shares, rsu_grants.vested_shares) RETURNING id`,
+      [a.id, grantRef, x.text("planType", 20, false), x.day("grantDate", { future: false }), granted, x.num("fmvAtGrantUsd", { min: 0, max: 1e5 }), x.text("taxTrack", 30), vestedShares],
     ))!;
     const vests = x.list("vests");
-    if (!vests.length) x.missing.push("vests");
+    if (!vests.length && (vestedShares === null || vestedShares !== granted)) x.missing.push("vests");
     // The broker's schedule replaces the stored one, so a cancelled vest disappears.
     if (vests.length) await q("DELETE FROM rsu_vests WHERE grant_id = $1", [saved.id]);
     const gaps = new Set<string>();
@@ -323,15 +327,18 @@ async function rsu(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
   }
   if (unvested !== null && grants.length && Math.abs(open - unvested) > 0.5) warnings.push(`unvested vests add up to ${open}, unvestedShares is ${unvested}`);
 
+  // A complete list replaces what is stored, so that one sale reported by two sites is not kept twice.
+  if (r.bool("salesComplete") && r.list("sales").length) await q("DELETE FROM rsu_sales WHERE account_id = $1 AND sale_ref NOT LIKE 'manual:%'", [a.id]);
   for (const s of r.list("sales")) {
     const x = new Reader(s);
     const ref = x.need("saleRef", x.text("saleRef", 80));
     await q(
-      `INSERT INTO rsu_sales (account_id, sale_ref, sold_on, shares, price, grant_ref, vest_on, proceeds_usd, fees_usd, tax_withheld_ils, gain_usd) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+      `INSERT INTO rsu_sales (account_id, sale_ref, sold_on, shares, price, grant_ref, vest_on, proceeds_usd, fees_usd, tax_withheld_ils, gain_usd, ordinary_usd, capital_usd) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
        ON CONFLICT (account_id, sale_ref) DO UPDATE SET sold_on = EXCLUDED.sold_on, shares = EXCLUDED.shares, price = EXCLUDED.price, grant_ref = EXCLUDED.grant_ref, vest_on = EXCLUDED.vest_on,
-         proceeds_usd = EXCLUDED.proceeds_usd, fees_usd = EXCLUDED.fees_usd, tax_withheld_ils = EXCLUDED.tax_withheld_ils, gain_usd = EXCLUDED.gain_usd`,
+         proceeds_usd = EXCLUDED.proceeds_usd, fees_usd = EXCLUDED.fees_usd, tax_withheld_ils = EXCLUDED.tax_withheld_ils, gain_usd = EXCLUDED.gain_usd,
+         ordinary_usd = EXCLUDED.ordinary_usd, capital_usd = EXCLUDED.capital_usd`,
       [a.id, ref, x.need("saleDate", x.day("saleDate", { future: false })), x.need("shares", x.num("shares", { min: 0, max: 1e7 })), x.num("priceUsd", { min: 0, max: 1e5 }), x.text("grantRef", 60), x.day("vestDate"),
-        x.num("proceedsUsd", { min: 0 }), x.num("feesUsd", { min: 0 }), x.num("taxWithheldIls", { min: 0 }), x.num("realisedGainUsd")],
+        x.num("proceedsUsd", { min: 0 }), x.num("feesUsd", { min: 0 }), x.num("taxWithheldIls", { min: 0 }), x.num("realisedGainUsd", { want: false }), x.num("ordinaryIncomeUsd", { min: 0 }), x.num("capitalGainUsd")],
     );
     r.missing.push(...x.missing.map((m) => `sale ${ref}: ${m}`));
   }
@@ -349,7 +356,7 @@ async function rsu(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
   const reported = r.num("priceUsd", { min: 0, max: 1e5, want: false });
   const quote = reported && !later ? { price: reported, asOf: ctx.asOf } : (await sharePrice(symbol)) ?? (reported ? { price: reported, asOf: ctx.asOf } : null);
   if (!quote) throw new Bad(`no price for ${symbol}; send priceUsd`);
-  await q("UPDATE investment_accounts SET symbol = $2, shares = $3, shares_estimated = false, verified_on = $4, provider = $5, unvested_shares = $6, broker_note = coalesce($7, broker_note) WHERE id = $1", [a.id, symbol, held, ctx.pulledOn, broker, unvested === null ? null : Math.max(0, unvested - drift.vested), r.text("note", 400, false)]);
+  await q("UPDATE investment_accounts SET symbol = $2, shares = $3, shares_estimated = false, verified_on = $4, provider = $5, unvested_shares = $6, broker_note = coalesce($7, broker_note), sellable_from = $8 WHERE id = $1", [a.id, symbol, held, ctx.pulledOn, broker, unvested === null ? null : Math.max(0, unvested - drift.vested), r.text("note", 400, false), r.day("sellableFrom", { want: false })]);
   if (later) await q("DELETE FROM investment_snapshots WHERE account_id = $1 AND as_of > $2 AND source = 'market'", [a.id, ctx.asOf]);
   const error = await writeSnapshot(a.id, held * quote.price, "USD", quote.asOf > today() ? today() : quote.asOf, "market", { pulledOn: ctx.pulledOn });
   if (error) throw new Bad(error);

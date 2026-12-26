@@ -51,14 +51,15 @@ export default async function SharesPage() {
               const p = h.vests.filter((v) => v.projected);
               return p.length ? <p className="mt-1 text-sm">כולל {count(p.reduce((s, v) => s + (v.added_shares ?? 0), 0))} מניות שהבשילו לפי הלוח מאז הבדיקה{p.some((v) => v.added_shares !== null && v.added_shares < v.shares) ? ", אחרי ניכוי מניות למס לפי ההבשלות הקודמות" : ""}.</p> : null;
             })()}
+            {h.blockedUntil ? <p className="mt-2 text-sm text-warn">חסום למכירה עד {dateLabel(h.blockedUntil)}, אז נפתח חלון המסחר.</p> : null}
             {h.settled ? <p className="mt-3 text-sm">כל המניות הבשילו, ואין הבשלות נוספות.</p> : null}
             {h.account.broker_note ? <p className="mt-2 text-xs text-muted">{h.account.broker_note}</p> : null}
             {h.recheckOn ? <p className="mt-2 text-xs text-muted">בדיקה נוספת אצל הברוקר היא רשות, החל מ-{dateLabel(h.recheckOn)}.</p> : null}
             {h.missing.length ? <p className="mt-2 text-xs text-muted">חסר לתכנון מס: {h.missing.join(", ")}.</p> : null}
             {h.sales.length ? (
               <details className="mt-3"><summary className="cursor-pointer text-sm font-medium text-brand">מכירות ({h.sales.length})</summary>
-                <div className="overflow-x-auto"><table className="tbl mt-2"><thead><tr><th>תאריך</th><th>מניות</th><th>מחיר</th><th>תמורה מחושבת</th><th>רווח</th><th>מס שנוכה</th><th /></tr></thead><tbody>
-                  {h.sales.map((s) => <tr key={s.sale_ref}><td>{dateLabel(s.sold_on)}</td><td>{count(s.shares)}</td><td><bdi>{usd(s.price)}</bdi></td><td><bdi>{usd(s.proceeds_usd ?? (s.price === null ? null : s.price * s.shares))}</bdi></td><td><bdi>{usd(s.gain_usd)}</bdi></td><td>{s.tax_withheld_ils === null ? "חסר" : ils(s.tax_withheld_ils)}</td><td>{s.sale_ref.startsWith("manual:") ? <form action={deleteSale}><input type="hidden" name="account_id" value={h.account.id} /><input type="hidden" name="sale_ref" value={s.sale_ref} /><Submit className="btn-danger" pendingText="…">מחק</Submit></form> : null}</td></tr>)}
+                <div className="overflow-x-auto"><table className="tbl mt-2"><thead><tr><th>תאריך</th><th>מניות</th><th>מחיר</th><th>תמורה</th><th>הכנסת עבודה</th><th>רווח הון</th><th>מס שנוכה</th><th /></tr></thead><tbody>
+                  {h.sales.map((s) => <tr key={s.sale_ref}><td>{dateLabel(s.sold_on)}</td><td>{count(s.shares)}</td><td><bdi>{usd(s.price)}</bdi></td><td><bdi>{usd(s.proceeds_usd ?? (s.price === null ? null : s.price * s.shares))}</bdi></td><td><bdi>{usd(s.ordinary_usd)}</bdi></td><td><bdi>{usd(s.capital_usd ?? s.gain_usd)}</bdi></td><td>{s.tax_withheld_ils === null ? "חסר" : ils(s.tax_withheld_ils)}</td><td>{s.sale_ref.startsWith("manual:") ? <form action={deleteSale}><input type="hidden" name="account_id" value={h.account.id} /><input type="hidden" name="sale_ref" value={s.sale_ref} /><Submit className="btn-danger" pendingText="…">מחק</Submit></form> : null}</td></tr>)}
                 </tbody></table></div>
               </details>
             ) : null}
@@ -117,6 +118,20 @@ export default async function SharesPage() {
           </tbody></table>
         ) : <p className="text-sm text-muted">{[unknown && `לוח ההבשלה של ${unknown} עוד לא התקבל.`, settled && `ל-${settled} אין הבשלות נוספות.`].filter(Boolean).join(" ")}</p>}
       </div>
+
+      {list.some((h) => h.grants.length) ? (
+        <div className="card mt-4 overflow-x-auto">
+          <div className="card-title">מענקים</div>
+          <table className="tbl"><thead><tr><th>מענק</th><th>הוענק</th><th>מניות</th><th>הבשילו</th><th>נשארו</th><th>מסלול מס</th><th>24 חודשים מההענקה</th></tr></thead><tbody>
+            {list.flatMap((h) => h.grants.map((g) => (
+              <tr key={`${h.account.id}:${g.grant_ref}`}>
+                <td><bdi>{h.account.symbol} {g.grant_ref === g.granted_on ? "" : g.grant_ref}</bdi></td><td>{dateLabel(g.granted_on) || "חסר"}</td><td>{g.shares === null ? "—" : count(g.shares)}</td><td>{g.vested === null ? "—" : count(g.vested)}</td><td>{g.left === null ? "—" : count(g.left)}</td><td>{g.tax_track ?? <span className="text-warn">חסר</span>}</td>
+                <td>{g.capital_from ? <Chip tone={g.capital_from <= now ? "pos" : "warn"}>{g.capital_from <= now ? "עברו" : dateLabel(g.capital_from)}</Chip> : "—"}</td>
+              </tr>
+            )))}
+          </tbody></table>
+        </div>
+      ) : null}
 
       {list.some((h) => h.vests.length) ? (
         <Fold title="כל המנות, לתכנון מס" className="mt-4">

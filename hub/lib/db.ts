@@ -430,6 +430,13 @@ CREATE TABLE IF NOT EXISTS hub.rsu_sales (
 -- joined the share count: the vest, less the part the broker withheld for tax at earlier vests.
 ALTER TABLE hub.rsu_vests ADD COLUMN IF NOT EXISTS projected boolean NOT NULL DEFAULT false;
 ALTER TABLE hub.rsu_vests ADD COLUMN IF NOT EXISTS added_shares numeric(14,4);
+-- Vested in all per grant, for brokers that do not list past vest dates.
+ALTER TABLE hub.rsu_grants ADD COLUMN IF NOT EXISTS vested_shares numeric(14,4);
+-- The trustee's split of a sale: employment income (grant price, taxed as salary) and capital gain (the rest).
+ALTER TABLE hub.rsu_sales ADD COLUMN IF NOT EXISTS ordinary_usd numeric(14,2);
+ALTER TABLE hub.rsu_sales ADD COLUMN IF NOT EXISTS capital_usd numeric(14,2);
+-- First day the employer lets the shares be sold again.
+ALTER TABLE hub.investment_accounts ADD COLUMN IF NOT EXISTS sellable_from date;
 
 -- What a brokerage account holds now (each pull replaces the previous one), and its yearly tax figures.
 CREATE TABLE IF NOT EXISTS hub.positions (

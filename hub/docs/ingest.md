@@ -28,6 +28,7 @@ The agent signs in to the financial sites itself. The Hub receives dated numbers
 |---|---|---|
 | ISRG shares, grants, vests, sales, tax | E*TRADE | `rsu`, `"broker": "E*TRADE"` |
 | AMAT shares, grants, vests, sales, tax | UBS | `rsu`, `"broker": "UBS"` |
+| Tax track, price at grant, tax withheld at sale | IBI Capital (`mycapital.ibi.co.il`), the trustee of both plans | inside the same `rsu` item |
 | Cash or other holdings at E*TRADE or UBS | the same site | `brokerage`, without the employer stock |
 | Investment account and its tax figures | IBI | `brokerage` |
 | Pension, gemel and study funds | Mor, Meitav, Analyst, Migdal, Harel | `funds`, `providerTotals`, `loans` |
@@ -68,9 +69,9 @@ Every section is optional. Send only what was pulled.
   }],
 
   "rsu": [{
-    "symbol": "ISRG", "broker": "E*TRADE", "vestedSharesHeld": 100, "unvestedShares": 50, "priceUsd": 430.1, "note": "2 older grants are closed",
+    "symbol": "ISRG", "broker": "E*TRADE", "vestedSharesHeld": 100, "unvestedShares": 50, "priceUsd": 430.1, "sellableFrom": "2027-01-26", "salesComplete": true, "note": "2 older grants are closed",
     "grants": [{
-      "grantRef": "G-1", "grantDate": "2024-02-01", "sharesGranted": 100, "fmvAtGrantUsd": 380.2, "planType": "RSU", "taxTrack": "102 capital",
+      "grantRef": "G-1", "grantDate": "2024-02-01", "sharesGranted": 100, "sharesVested": 25, "fmvAtGrantUsd": 380.2, "planType": "RSU", "taxTrack": "102 capital",
       "vests": [
         { "vestDate": "2026-02-01", "shares": 25, "vested": true, "fmvAtVestUsd": 500.1, "sharesWithheld": 0, "taxWithheldUsd": 0 },
         { "vestDate": "2027-02-01", "shares": 25, "vested": false }
@@ -78,7 +79,7 @@ Every section is optional. Send only what was pulled.
     }],
     "sales": [{
       "saleRef": "S-1", "saleDate": "2026-11-10", "shares": 10, "priceUsd": 520, "grantRef": "G-1", "vestDate": "2026-02-01",
-      "proceedsUsd": 5200, "feesUsd": 12, "taxWithheldIls": 4000, "realisedGainUsd": 1398
+      "proceedsUsd": 5200, "feesUsd": 12, "taxWithheldIls": 4000, "ordinaryIncomeUsd": 3802, "capitalGainUsd": 1386, "realisedGainUsd": 1398
     }],
     "tax": [{ "year": 2026, "currency": "USD", "realisedGain": 1398, "realisedLoss": 0, "taxWithheld": 0, "dividends": 0, "dividendTax": 0 }]
   }],
@@ -111,7 +112,7 @@ Every section is optional. Send only what was pulled.
 | `funds` | `provider`, `externalRef`, `kind`, `balance` | `kind`: `pension`, `gemel`, `hishtalmut`, `gemel_invest`, `savings_policy`, `other`. `owner`: `self`, `spouse`, `child:<name>` (a child's fund is tracked but not added to net worth) |
 | `providerTotals` | `provider`, `total` | `fundsComplete: true` only when `funds` lists every fund of that provider. Funds left out are then set to 0, provided the list adds up to the total within 1% |
 | `loans` | `externalRef`, `name`, `kind` | `kind`: `pension_loan`, `car`, `bank`, `other`. `closed: true` ends a loan. The mortgage comes from RiseUp |
-| `rsu` | `symbol`, `broker`, `vestedSharesHeld`; per grant `grantRef`; per vest `vestDate`, `shares`; per sale `saleRef`, `saleDate`, `shares` | `vestedSharesHeld` excludes unvested and sold shares. `unvestedShares: 0` means nothing is left to vest; leave it out when the site does not say. `note` is shown next to the stock. `tax` has the same fields as under `brokerage` |
+| `rsu` | `symbol`, `broker`, `vestedSharesHeld`; per grant `grantRef`; per vest `vestDate`, `shares`; per sale `saleRef`, `saleDate`, `shares` | `vestedSharesHeld` excludes unvested and sold shares. `unvestedShares: 0` means nothing is left to vest; leave it out when the site does not say. `sharesVested` per grant is enough when the site does not list past vest dates. `sellableFrom` is the first day a closed trading window reopens. `salesComplete: true` replaces every stored sale with this list. `ordinaryIncomeUsd` and `capitalGainUsd` are the section 102 split on the trustee's sale confirmation, and `realisedGainUsd` is the gain the broker shows. `note` is shown next to the stock. `tax` has the same fields as under `brokerage` |
 | `brokerage` | `provider`; per position `symbol`, `value`; per tax row `year` | `currency`: `ILS`, `USD` |
 | `deadlines` | `key`, `title`, `dueDate` | |
 | `home.comparables` | `label`, `kind`, and `perSqm` or `price` with `sizeSqm`. An asking price may come without a size | `kind`: `deal`, `area` (the same street), `city` (wider average), `asking`. Only `deal` and `area` set the range. `checked: true` only if the page itself was read |

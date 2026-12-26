@@ -73,7 +73,9 @@ export async function household() {
       unvestedShares: h.settled ? 0 : h.verified && h.vests.length ? h.coming.reduce((s, v) => s + v.shares, 0) : null, note: h.account.broker_note,
       vestCalendar: h.coming.map(({ vest_on, shares }) => ({ date: vest_on, shares })),
       lots: h.vests.map((x) => ({ grantRef: x.grant_ref, grantDate: x.granted_on, fmvAtGrantUsd: x.grant_fmv, taxTrack: x.tax_track, vestDate: x.vest_on, shares: x.shares, vested: x.vested, projected: x.projected, fmvAtVestUsd: x.vest_fmv, sharesWithheld: x.shares_withheld, taxWithheldUsd: x.tax_withheld_usd, capitalTrackFrom: x.capital_from })),
-      sales: h.sales.map((s) => ({ date: s.sold_on, shares: s.shares, priceUsd: s.price, grantRef: s.grant_ref, proceedsUsd: s.proceeds_usd, feesUsd: s.fees_usd, taxWithheldIls: s.tax_withheld_ils, realisedGainUsd: s.gain_usd })),
+      sales: h.sales.map((s) => ({ date: s.sold_on, shares: s.shares, priceUsd: s.price, grantRef: s.grant_ref, proceedsUsd: s.proceeds_usd, feesUsd: s.fees_usd, taxWithheldIls: s.tax_withheld_ils, realisedGainUsd: s.gain_usd, ordinaryIncomeUsd: s.ordinary_usd, capitalGainUsd: s.capital_usd })),
+      grants: h.grants.map((g) => ({ grantRef: g.grant_ref, planType: g.plan_type, grantDate: g.granted_on, sharesGranted: g.shares, sharesVested: g.vested, sharesHeld: g.left, fmvAtGrantUsd: g.grant_fmv, taxTrack: g.tax_track, capitalTrackFrom: g.capital_from })),
+      sellableFrom: h.blockedUntil,
       missing: h.missing.length > 0, missingFields: h.missing,
       // Fixed count × live price × exchange rate, computed daily; the broker is not read again on a schedule.
       usdIls: r1(h.rate * 1000) / 1000, optionalRecheckOn: h.recheckOn,
