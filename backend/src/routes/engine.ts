@@ -18,6 +18,7 @@ import { currentWeights, latestScenarios, loadPool, runScenarios, runSingleBackt
 import { collectSignals, currentViews, DEFAULT_SOURCE_WEIGHTS } from "../engine/signals.js";
 import { llmStatus } from "../engine/llmRouter.js";
 import { DEFAULT_PROFILE, evalDays, getProfile, paperState, proposeStrategies, sweepOptions, type Profile } from "../engine/learning.js";
+import { inBackground } from "../engine/courtesy.js";
 import { buildProposal, cycleRunning, describeTarget, runCycle } from "../engine/cycle.js";
 import { BridgeError, deliverReview, reviewPacket, reviewPortfolio, reviewSource } from "../engine/reviews.js";
 import { requireBridgeToken } from "../auth.js";
@@ -269,7 +270,7 @@ async function startJob(kind: OptimizeJob["kind"], wait: boolean, res: Response,
   if (busy) return res.status(409).json({ error: "Another calculation is still running. Try again when it finishes.", job: busy.kind === kind ? busy : undefined });
   if (kind !== "review" && cycleRunning()) return res.status(409).json({ error: "The daily run is working now. Try again in a few minutes." });
   const j: OptimizeJob = (jobs[kind] = { id: ++jobSeq, kind, state: "running", stage: "Loading prices", progress: 0, startedAt: new Date().toISOString() });
-  const run = fn(j).then((r) => { j.result = r; j.state = "done"; j.progress = 1; }, (e) => { console.error(`[${kind}] failed:`, e); j.error = e instanceof Error ? e.message : String(e); j.state = "failed"; });
+  const run = inBackground(() => fn(j)).then((r) => { j.result = r; j.state = "done"; j.progress = 1; }, (e) => { console.error(`[${kind}] failed:`, e); j.error = e instanceof Error ? e.message : String(e); j.state = "failed"; });
   if (wait) await run;
   res.status(j.state === "running" ? 202 : 200).json({ job: j });
 }

@@ -15,6 +15,7 @@ import { authEnabled, rateLimit, requireApiToken } from "./auth.js";
 import { dbConfigured, dbError, dbReady, migrate } from "./db.js";
 import { listAssets, seedUniverse } from "./data/universe.js";
 import { seedBoard } from "./engine/ideas.js";
+import { countPages } from "./engine/courtesy.js";
 import { seedBuilds } from "./engine/builds.js";
 import { tidyBook } from "./engine/autopilot.js";
 import { getProviders } from "./data/providers.js";
@@ -32,6 +33,7 @@ app.use(cors({
 }));
 app.set("trust proxy", 1);
 app.use(rateLimit);
+app.use(countPages);
 app.use(requireApiToken);
 const json = express.json();
 app.use((req, res, next) => (req.path === "/api/data/ingest" || req.path === "/api/bridge/wealth" ? next() : json(req, res, next)));

@@ -3,6 +3,7 @@
  * period, split chronologically into past (train) / present (validation) / future (test).
  * Selection only ever sees train + validation; the test segment is the honest estimate.
  */
+import { breathe } from "./courtesy.js";
 import { q, q1 } from "../db.js";
 import { loadMatrix, type PriceMatrix } from "../data/prices.js";
 import { computeMetrics, DEFAULT_FITNESS, fitness, horizonDistribution, type FitnessWeights, type HorizonStats, type Metrics } from "./metrics.js";
@@ -135,7 +136,7 @@ export function rankRows(list: Candidate[], n = 10): RankRow[] {
   });
 }
 
-const tick = () => new Promise<void>((r) => setImmediate(r));
+const tick = breathe;
 const MIN_SESSIONS = 500;
 
 /** Daily curves of finished backtests. Moving the cut-off only re-reads them, so it does not need a new sweep. */

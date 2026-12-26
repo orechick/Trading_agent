@@ -5,6 +5,7 @@
  *   → review packet for a Claude session, Gemini when none arrives → paper portfolio follows the review → forecasts recorded for the next evaluation.
  * Nothing here places a real order; approving a proposal only marks it as the active target.
  */
+import { inBackground } from "./courtesy.js";
 import { q, q1, getSetting, setSetting, prune } from "../db.js";
 import { addDays, fillGaps, lastExpectedSession, latestUsdPrices, loadMatrix, refreshPrices, refreshQueue, today } from "../data/prices.js";
 import { sectorOf } from "../data/universe.js";
@@ -188,7 +189,7 @@ async function cycle(opts: CycleOptions) {
 
 export function runCycle(opts: CycleOptions = {}) {
   if (running) return running;
-  running = cycle(opts).finally(() => { running = null; });
+  running = inBackground(() => cycle(opts)).finally(() => { running = null; });
   return running;
 }
 

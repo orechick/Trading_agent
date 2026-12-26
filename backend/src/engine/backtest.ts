@@ -2,6 +2,7 @@
  * Walk-forward backtest. Weights are decided on a rebalance date using only prices up to
  * and including that date, and start earning from the next session — no lookahead.
  */
+import { breathe } from "./courtesy.js";
 import { mayPick, type PriceMatrix } from "../data/prices.js";
 import type { Asset } from "../data/universe.js";
 import { computeMetrics, type Metrics } from "./metrics.js";
@@ -162,7 +163,7 @@ export function buildSchedule(...args: Parameters<typeof scheduleSteps>): Schedu
 /** Same result, but hands control back between rebalances so the server keeps answering during a long sweep. */
 export async function buildScheduleAsync(...args: Parameters<typeof scheduleSteps>): Promise<Schedule> {
   const it = scheduleSteps(...args); let r = it.next(), last = Date.now();
-  while (!r.done) { if (Date.now() - last > 40) { await new Promise<void>((ok) => setImmediate(ok)); last = Date.now(); } r = it.next(); }
+  while (!r.done) { if (Date.now() - last > 40) { await breathe(); last = Date.now(); } r = it.next(); }
   return r.value;
 }
 

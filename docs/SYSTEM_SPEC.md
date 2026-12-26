@@ -429,3 +429,5 @@ About 140 companies that left an index have no free prices, and Tel Aviv has no 
 **Market data.** `GET /api/market/table` returns every security with price, changes, size, volume, P/E and index membership; `GET /api/market/history/:symbol` an index line. Quotes come from Yahoo through `yfinance`; index lists from Wikipedia, checked monthly.
 
 **API removed:** `POST /api/profile/preview` (use `/api/autopilot/preview`).
+
+**Pages during a calculation** (`engine/courtesy.ts`). Backtests, reviews and the nightly run share one thread with the pages, so they step aside while a page is being served, for at most 0.4 seconds at a time. A full search takes about 18 minutes on the live server.
