@@ -40,8 +40,13 @@ function cached<T>(w: Window, key: string, make: () => T): T {
 }
 /** Trained models also outlive one price matrix: tomorrow's run only has to train what is new. */
 const trained = new Recall<unknown>(1500);
-const learned = <T>(w: Window, key: string, names: number[], last: number, make: () => T): T =>
-  cached(w, key, () => trained.get(`${key}|${last}`, pricePrint(w.symbols, w.prices, names, last), make) as T);
+/** Where a model learns. In a backtest that is the whole market up to the day the period began, so one model serves every month and every country of that period. */
+export interface Lesson { w: Window; idx: number[] }
+/** A model belongs to the names it learned from, so the answer never depends on what another run happened to train first. */
+const learned = <T>(w: Window, key: string, names: number[], last: number, make: () => T): T => {
+  const id = `${key}|${last}|${hash(names.map((i) => w.symbols[i]).join())}`;
+  return cached(w, id, () => trained.get(id, pricePrint(w.symbols, w.prices, names, last), make) as T);
+};
 
 // ---------- features ----------
 export const RANK_FEATURES = ["1w return", "1m return", "3m return", "6m return", "1m per risk", "3m per risk", "6m per risk", "3m volatility", "distance from 6m high", "trend 8/24", "trend 16/48", "trend 32/96"];
@@ -147,15 +152,15 @@ export function fitRanker(lists: { X: Float64Array[]; y: number[] }[], p: RankPa
   return (x) => { let s = 0; for (const t of all) s += evalTree(t, x); return s / bags; };
 }
 
-export function rankScores(w: Window, idx: number[], p: RankParams & { key?: string }): number[] {
-  const T = w.prices.length - 1, a = anchorRow(w.dates, T, 6), names = sample(w, idx, 120);
+export function rankScores(target: Window, idx: number[], p: RankParams & { key?: string }, from: Lesson = { w: target, idx }): number[] {
+  const w = from.w, T = w.prices.length - 1, a = anchorRow(w.dates, T, 6), names = sample(w, from.idx, 120);
   const model = learned(w, `rank|${p.key}|${w.dates?.[a] ?? a}`, names, a, () => {
     const rows = range(ML_FEATURE_LOOKBACK, a - HORIZON, 10);
     if (names.length < 4 || rows.length < 8) return null;
     const X = rankFeatures(w.prices, rows, names);
     return fitRanker(rows.map((t) => ({ X: X.get(t)!, y: names.map((i) => w.prices[t + HORIZON][i] / w.prices[t][i] - 1) })), p, hash(p.key ?? "rank"));
   });
-  return model ? steady(w, idx, model) : idx.map(() => 0);
+  return model ? steady(target, idx, model) : idx.map(() => 0);
 }
 
 // ---------- end-to-end network ----------
@@ -249,8 +254,8 @@ export function fitNet(train: NetBatch[], val: NetBatch[], seed: number, epochs 
 }
 const sequences = (X: Map<number, Float64Array[]>, t: number, names: number) => Array.from({ length: names }, (_, a) => Array.from({ length: STEPS }, (_, k) => X.get(t - (STEPS - 1 - k) * STRIDE)![a]));
 
-export function netScores(w: Window, idx: number[], p: { key?: string; seeds?: number }): number[] {
-  const T = w.prices.length - 1, a = anchorRow(w.dates, T, 6), names = sample(w, idx, 120);
+export function netScores(target: Window, idx: number[], p: { key?: string; seeds?: number }, from: Lesson = { w: target, idx }): number[] {
+  const w = from.w, T = w.prices.length - 1, a = anchorRow(w.dates, T, 6), names = sample(w, from.idx, 120);
   const nets = learned(w, `net|${p.key}|${w.dates?.[a] ?? a}`, names, a, () => {
     const rows = range(ML_FEATURE_LOOKBACK, a - HORIZON, 5), first = ML_FEATURE_LOOKBACK + (STEPS - 1) * STRIDE;
     if (names.length < 4 || rows.length < 45) return null;
@@ -262,7 +267,7 @@ export function netScores(w: Window, idx: number[], p: { key?: string; seeds?: n
     return Array.from({ length: p.seeds ?? 3 }, (_, k) => fitNet(train.map((d) => d.b), val.map((d) => d.b), hash(`${p.key}${k}`)));
   });
   if (!nets) return idx.map(() => 0);
-  const X = rankFeatures(w.prices, Array.from({ length: STEPS + 2 }, (_, k) => T - k * STRIDE), idx), k = tape();
+  const X = rankFeatures(target.prices, Array.from({ length: STEPS + 2 }, (_, k) => T - k * STRIDE), idx), k = tape();
   const each = nets.flatMap((th) => { const v = selection(th); return LATELY.map((d) => sequences(X, T - d, idx.length).map((q) => forward(th, v, q, k))); });
   return idx.map((_, i) => mean(each.map((s) => s[i])));   // averaged over seeds, because one network alone is mostly luck, and over the last month
 }
@@ -304,10 +309,10 @@ function ridge(blocks: Block[], l2: number): Ranker {
   const beta = A.map((r, i) => r[F] / r[i]);
   return (x) => { let s = 0; for (let f = 0; f < F; f++) s += beta[f] * x[f]; return s; };
 }
-export function adaptiveScores(w: Window, idx: number[], p: { key?: string }): { scores: number[]; pick: string | null } {
-  const last = w.prices.length - 1, T = anchorRow(w.dates, last, 3), names = sample(w, idx, 150);
+export function adaptiveScores(target: Window, idx: number[], p: { key?: string }, from: Lesson = { w: target, idx }): { scores: number[]; pick: string | null } {
+  const w = from.w, last = w.prices.length - 1, T = anchorRow(w.dates, last, 3), names = sample(w, from.idx, 150);
   const best = learned(w, `adaptive|${p.key}|${w.dates?.[T] ?? T}`, names, T, () => chooseModel(w, names, T, p.key ?? "adaptive"));
-  return best ? { scores: steady(w, idx, best.model), pick: best.pick } : { scores: idx.map(() => 0), pick: null };
+  return best ? { scores: steady(target, idx, best.model), pick: best.pick } : { scores: idx.map(() => 0), pick: null };
 }
 function chooseModel(w: Window, names: number[], T: number, key: string): { model: Ranker; pick: string } | null {
   const rows = range(ML_FEATURE_LOOKBACK, T - HORIZON, 10);

@@ -17,6 +17,13 @@ const win = (len: number, scale = 1): Window => { const symbols = Object.keys(m.
 const NEW = buildDefaultPool().filter((s) => ["pso", "cem", "schur_hrp", "ml_ensemble"].includes(s.family));
 
 describe("new optimisers", () => {
+  it("a dividend that rescales one price history does not reshuffle the picks", () => {
+    for (const s of buildDefaultPool().filter((x) => ["pso", "cem", "schur_hrp", "ml_ensemble", "ml_ridge", "rank_boost", "sharpe_net", "ml_adaptive"].includes(x.family))) {
+      const w = { ...win(600), dates: m.dates.slice(-600) }, paid = { ...w, prices: w.prices.map((r) => r.map((p, i) => (i % 3 ? p : p * 0.9875))) };
+      const a = computeWeights(s, w), b = computeWeights(s, paid);
+      expect(Math.max(...a.map((x, i) => Math.abs(x - b[i]))), s.family).toBeLessThan(5e-3);   // the searches may stop a hair apart
+    }
+  });
   it("give valid, repeatable, long-only weights within caps", () => {
     expect(new Set(NEW.map((s) => s.family)).size).toBe(4);
     for (const s of NEW) {

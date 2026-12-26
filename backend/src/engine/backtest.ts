@@ -6,10 +6,10 @@ import type { PriceMatrix } from "../data/prices.js";
 import type { Asset } from "../data/universe.js";
 import { computeMetrics, type Metrics } from "./metrics.js";
 import {
-  applyRiskOverlay, bondSleeve, computeWeights, requiredHistory, TACTICAL, usesStocks,
+  applyRiskOverlay, bondSleeve, computeWeights, refitMonths, requiredHistory, TACTICAL, usesStocks,
   type StrategySpec, type Window,
 } from "./strategies.js";
-import { bullMarket } from "./learners.js";
+import { anchorRow, bullMarket } from "./learners.js";
 import { pricePrint, Recall } from "./recall.js";
 import { capStocks, fillRegion, REGIONS, regionOf, type Region, type RegionMix } from "./regions.js";
 
@@ -44,8 +44,17 @@ function windowAt(m: PriceMatrix, t: number, lookback: number, stocks: boolean, 
   if (symbols.length < 2) return null;
   const prices: number[][] = [];
   for (let i = from; i <= t; i++) prices.push(symbols.map((s) => m.prices[s][i] as number));
-  return { symbols, assets: symbols.map((s) => m.assets[s]), prices, dates: m.dates.slice(from, t + 1), models: modelsOf(m), market: marketOf(m) };
+  return { symbols, assets: symbols.map((s) => m.assets[s]), prices, dates: m.dates.slice(from, t + 1), models: modelsOf(m), market: marketOf(m), lesson: (months) => lessonAt(m, anchorRow(m.dates, t, months), lookback, stocks) };
 }
+/** A schedule moves forward in time, so only the newest few are worth their memory. */
+const lessons = new WeakMap<PriceMatrix, Map<string, Window | null>>(), prints = new WeakMap<Window, number[]>();
+function lessonAt(m: PriceMatrix, t: number, lookback: number, stocks: boolean): Window | null {
+  let kept = lessons.get(m); if (!kept) lessons.set(m, (kept = new Map()));
+  const id = `${t}|${lookback}|${stocks}`;
+  if (!kept.has(id)) { if (kept.size >= 3) kept.delete(kept.keys().next().value!); kept.set(id, windowAt(m, t, lookback, stocks)); }
+  return kept.get(id)!;
+}
+const printOf = (w: Window) => { let p = prints.get(w); if (!p) prints.set(w, (p = pricePrint(w.symbols, w.prices))); return p; };
 const modelMemo = new WeakMap<PriceMatrix, Map<string, unknown>>(), marketMemo = new WeakMap<PriceMatrix, NonNullable<Window["market"]>>();
 const modelsOf = (m: PriceMatrix) => { let x = modelMemo.get(m); if (!x) modelMemo.set(m, (x = new Map())); return x; };
 /** The long index series when it is stored, otherwise SPY as far as the matrix goes. */
@@ -69,6 +78,7 @@ function regimeTurns(m: PriceMatrix, from: number, penalty: number): number[] {
 interface Memo { window: string; store: Map<string, number[]>; print?: number[] }
 const slowWeights = new Recall<Float64Array>(20_000);
 const SLOW = new Set<string>(["pso", "cem", "schur_hrp", "ml_ensemble", "ml_ridge", "min_variance", "max_utility", "rank_boost", "sharpe_net", "ml_adaptive"]);
+const LEARNS = new Set<string>(["rank_boost", "sharpe_net", "ml_adaptive"]);
 const weightMemo = new WeakMap<PriceMatrix, Map<string, number[]>>();
 
 /** Resolve a spec (including blends of other specs) to raw weights on one window. */
@@ -78,7 +88,8 @@ function weightsFor(spec: StrategySpec, w: Window, bySpecKey: Map<string, Strate
     const id = `${spec.key}|${memo.window}`, known = memo.store.get(id);
     if (known) return known.slice();
     // most rebalances lie in the past and come out the same every night
-    const kept = slowWeights.get(`${id}|${w.dates?.[w.dates.length - 1]}`, (memo.print ??= pricePrint(w.symbols, w.prices)), () => { const x = computeWeights(spec, w), at: number[] = []; x.forEach((v, i) => { if (v !== 0) at.push(i, v); }); return Float64Array.from(at); });
+    const print = (memo.print ??= pricePrint(w.symbols, w.prices)), market = LEARNS.has(spec.family) ? w.lesson?.(refitMonths(spec.family)) : null;
+    const kept = slowWeights.get(`${id}|${w.dates?.[w.dates.length - 1]}`, market ? [...print, ...printOf(market)] : print, () => { const x = computeWeights(spec, w), at: number[] = []; x.forEach((v, i) => { if (v !== 0) at.push(i, v); }); return Float64Array.from(at); });
     const fresh = new Array<number>(w.symbols.length).fill(0); for (let k = 0; k < kept.length; k += 2) fresh[kept[k]] = kept[k + 1];
     memo.store.set(id, fresh);
     return fresh.slice();

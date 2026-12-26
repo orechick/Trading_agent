@@ -8,8 +8,9 @@
  * PSO and CEM are used only where the problem is not convex (a limit on the number of holdings, ordered
  * risk limits); plain mean-variance is already solved exactly elsewhere. The papers behind them are not
  * about portfolios, so these are our transfer of the method, and the backtest decides whether they earn a place.
- * Random numbers come from a generator seeded by the window itself: the same data gives the same weights.
+ * Random numbers come from a generator seeded by the decision date: the same day gives the same weights.
  */
+import { hash } from "./recall.js";
 import { capAndNormalize, covariance, dailyReturns, ML_FEATURE_LOOKBACK, mlFeatures, projectCapped, zscore, type Window } from "./strategies.js";
 
 const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
@@ -21,11 +22,8 @@ export function seededRandom(seed: number): () => number {
   return () => { s = (s + 0x6d2b79f5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 const gauss = (r: () => number) => Math.sqrt(-2 * Math.log(1 - r())) * Math.cos(2 * Math.PI * r());
-function windowSeed(w: Window): number {
-  let h = 2166136261 ^ w.symbols.length;
-  for (const p of w.prices[w.prices.length - 1]) h = Math.imul(h ^ Math.round(p * 1e4), 16777619);
-  return h >>> 0;
-}
+/** The random draws depend on the decision date alone. Tied to the prices, every dividend that rescales a history would redraw them and reshuffle the ranking. */
+const windowSeed = (w: Window) => hash(w.dates?.[w.dates.length - 1] ?? `row ${w.prices.length}`);
 
 /**
  * Keep the optimisers to a size their data can support: funds stay, and of the stocks only those with the best

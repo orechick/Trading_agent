@@ -8,7 +8,7 @@ export class Recall<T> {
   constructor(private max: number) {}
   get(key: string, print: number[], make: () => T): T {
     const old = this.kept.get(key);
-    if (old && old.print.length === print.length && print.every((x, i) => Math.abs(x - old.print[i]) <= 5e-4 * (1 + Math.abs(x)))) return old.value;
+    if (old && old.print.length === print.length && print.every((x, i) => Math.abs(x - old.print[i]) <= 1e-6 * (1 + Math.abs(x)))) return old.value;
     const value = make();
     this.kept.delete(key);
     if (this.kept.size >= this.max) this.kept.delete(this.kept.keys().next().value!);

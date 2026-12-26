@@ -41,7 +41,12 @@ export interface Window {
   market?: { dates: string[]; prices: number[]; since?: string };
   /** Fitted models kept between rebalances of one price matrix. */
   models?: Map<string, unknown>;
+  /** The whole market up to the first session of the current quarter or half-year: what the learning rules train on. */
+  lesson?: (months: 3 | 6) => Window | null;
 }
+
+/** How often a learning rule is trained again. */
+export const refitMonths = (f: Family): 3 | 6 => (f === "ml_adaptive" ? 3 : 6);
 
 /** Tactical families may legitimately sit in bonds/cash, so the risk floor is not forced on them. */
 export const TACTICAL: Family[] = ["dual_momentum", "trend", "jump_regime"];
@@ -299,9 +304,10 @@ export function computeWeights(spec: StrategySpec, w: Window): number[] {
     }
 
     case "rank_boost": case "sharpe_net": case "ml_adaptive": {
-      const idx = mask.map((m, i) => (m && w.assets[i].asset_class !== "bond" ? i : -1)).filter((i) => i >= 0);
+      const tradable = (x: Window) => x.assets.flatMap((a, i) => (inScope(a, p.scope) && a.asset_class !== "bond" ? [i] : [])), idx = tradable(w);
       if (idx.length < 2 || w.prices.length < requiredHistory(spec) - 4) return new Array(n).fill(0);
-      const q = { ...p, key: spec.key }, scores = spec.family === "rank_boost" ? rankScores(w, idx, q) : spec.family === "sharpe_net" ? netScores(w, idx, q) : adaptiveScores(w, idx, q).scores;
+      const q = { ...p, key: spec.key }, market = w.lesson?.(refitMonths(spec.family)), from = market ? { w: market, idx: tradable(market) } : undefined;
+      const scores = spec.family === "rank_boost" ? rankScores(w, idx, q, from) : spec.family === "sharpe_net" ? netScores(w, idx, q, from) : adaptiveScores(w, idx, q, from).scores;
       if (Math.max(...scores) - Math.min(...scores) < 1e-12) return new Array(n).fill(0);   // nothing learned: stay defensive
       const picks = idx.map((i, k) => ({ i, s: scores[k] })).sort((a, b) => b.s - a.s || a.i - b.i).slice(0, p.topK ?? 10), vol = volatilities(dailyReturns(w.prices, 126)), raw = new Array<number>(n).fill(0);
       // the network was trained to size positions itself; the rankers only order them

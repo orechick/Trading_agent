@@ -30,6 +30,16 @@ describe("learned strategies", () => {
       expect(pick(a).length).toBeGreaterThan(3); expect(pick(b)).toEqual(pick(a));
     }
   });
+  it("give the same picks wherever the backtest starts, in every country", () => {
+    const stocks = Object.keys(m.prices).filter((s) => m.assets[s].kind === "stock"), here = { ...m, assets: { ...m.assets } }, mix = { us: 0.3, il: 0.45, world: 0.25 };
+    stocks.forEach((s, i) => { if (i % 3 === 0) here.assets[s] = { ...m.assets[s], market: "IL" }; });
+    const later = { ...here, dates: m.dates.slice(5), prices: Object.fromEntries(Object.entries(m.prices).map(([s, c]) => [s, c.slice(5)])) };   // other row numbers, so nothing is simply remembered
+    for (const s of NEW.filter((x) => x.params.scope === "all")) {
+      const a = buildSchedule(here, s, here.dates.length - 190, [], "monthly", mix).rebalances.at(-1)!, b = buildSchedule(later, s, later.dates.length - 25, [], "monthly", mix).rebalances;
+      expect(b.length).toBeLessThan(3); expect(b.at(-1)!.date).toBe(a.date); if (s.family !== "jump_regime") expect(Object.keys(a.regional!.il!).length, s.family).toBeGreaterThan(1);
+      expect(b.at(-1)!.base).toEqual(a.base); expect(b.at(-1)!.regional).toEqual(a.regional);
+    }
+  });
   it("models from outside are clamped to the allowed ranges", () => {
     expect(sanitizeSpec({ family: "rank_boost", params: { topK: 900, scope: "all" } })!.params).toEqual({ scope: "all", topK: 20 });
     expect(sanitizeSpec({ family: "jump_regime", params: { penalty: 1 } })!.params.penalty).toBe(5);
