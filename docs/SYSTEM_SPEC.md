@@ -382,6 +382,7 @@ Only companies in the indexes today are in the data, so the returns are too high
 
 **Ranking** (`scoreParts`, `rankRows` in `engine/scenarios.ts`). Score = 40% of the early learning years + 60% of the later ones − 25% of the gap between them, plus trust from past forecasts when there is no learning cut-off. The order follows the score with no exceptions, and the page shows each part. Returns after the learning years are shown but not used.
 
+**Repeatable.** The same prices give the same ranking. Random draws are seeded by the decision date, learning models train once per quarter or half-year on a fixed window of the whole market, and remembered results are reused only when their prices match (`optimizers.ts`, `backtest.ts`, `recall.ts`). `sameScenarios` reuses any finished search under the same limits for 20 hours.
 **Backtests** (`engine/builds.ts`, table `build_runs`). Every run is kept with its settings, up to three options and the ranking. The form is saved as a draft.
 
 **Analyst log** (`engine/ratings.ts`, `engine/headlines.ts`, `data/yf_ratings.py`). Two free sources, no key:
