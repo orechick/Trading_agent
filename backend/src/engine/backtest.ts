@@ -2,7 +2,7 @@
  * Walk-forward backtest. Weights are decided on a rebalance date using only prices up to
  * and including that date, and start earning from the next session — no lookahead.
  */
-import type { PriceMatrix } from "../data/prices.js";
+import { mayPick, type PriceMatrix } from "../data/prices.js";
 import type { Asset } from "../data/universe.js";
 import { computeMetrics, type Metrics } from "./metrics.js";
 import {
@@ -39,7 +39,7 @@ function windowAt(m: PriceMatrix, t: number, lookback: number, stocks: boolean, 
     if (!stocks && m.assets[s].kind === "stock") continue;
     if (region && regionOf(m.assets[s]) !== region) continue;
     const col = m.prices[s];
-    if (col[from] != null && col[t] != null) symbols.push(s);   // listed for the whole lookback
+    if (col[from] != null && col[t] != null && mayPick(m, s, m.dates[t])) symbols.push(s);   // listed for the whole lookback, and in an index that day
   }
   if (symbols.length < 2) return null;
   const prices: number[][] = [];

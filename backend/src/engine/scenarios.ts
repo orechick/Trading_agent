@@ -111,6 +111,12 @@ export interface ScenarioOptions {
 }
 
 export const SCORE = { early: 0.4, late: 0.6, uneven: 0.25, trust: 0.15 };
+/** Return a year over the years the choice may learn from. Decisions use this one, never the return of the whole period. */
+export function learnedCagr(m: { train?: Metrics | null; validation?: Metrics | null; full?: Metrics | null }): number {
+  const { train: t, validation: v } = m;
+  return t && v ? Math.pow((1 + t.totalReturn) * (1 + v.totalReturn), 1 / Math.max(t.years + v.years, 1e-9)) - 1 : t?.cagr ?? v?.cagr ?? 0;
+}
+
 /** What the selection score is made of: the later years count more than the early ones, a gap between them costs, learned trust nudges. */
 export function scoreParts(fTrain: number, fVal: number, metaWeight: number): RankRow["parts"] {
   return { early: SCORE.early * fTrain, late: SCORE.late * fVal, uneven: -SCORE.uneven * Math.abs(fTrain - fVal), trust: SCORE.trust * Math.log(Math.max(metaWeight, 0.05)) };
@@ -124,7 +130,7 @@ export function rankRows(list: Candidate[], n = 10): RankRow[] {
   return [...list].sort((a, b) => b.score - a.score).slice(0, n).map((c, i) => {
     const { train: t, validation: v, test } = c.metrics;
     return { place: i + 1, key: c.key, name: c.name, family: c.family, score: c.score, parts: scoreParts(c.fitness.train, c.fitness.validation, c.metaWeight), marks: { early: c.fitness.train, late: c.fitness.validation },
-      learn: { cagr: Math.pow((1 + t.totalReturn) * (1 + v.totalReturn), 1 / Math.max(t.years + v.years, 1e-9)) - 1, maxDrawdown: Math.min(t.maxDrawdown, v.maxDrawdown) },
+      learn: { cagr: learnedCagr({ train: t, validation: v }), maxDrawdown: Math.min(t.maxDrawdown, v.maxDrawdown) },
       after: test ? { cagr: test.cagr, sharpe: test.sharpe, maxDrawdown: test.maxDrawdown } : null };
   });
 }
@@ -221,13 +227,13 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
 
   const run = opts.persist === false ? null : await q1<{ id: number }>(
     `INSERT INTO runs (kind, params) VALUES ('scenarios', $1) RETURNING id`,
-    [JSON.stringify({ start: full.start, end: full.end, horizonDays, costBps, riskLevels, learnUntil, mix, maxStock, trigger: opts.trigger ?? "manual" })],
+    [JSON.stringify({ start: full.start, end: full.end, horizonDays, costBps, riskLevels, learnUntil, mix, maxStock, members: !!m.members, trigger: opts.trigger ?? "manual" })],
   );
 
   const perLevel = new Map<number, { cand: Candidate; curve: Curve }[]>(riskLevels.map((l) => [l, []]));
   const rows: any[] = [];
   let combos = 0;
-  const cacheId = opts.matrix || opts.pool ? null : [m.dates[m.dates.length - 1], m.dates.length, Object.keys(m.prices).length, evalDates[0], costBps, mixKey(mix), maxStock].join("|");
+  const cacheId = opts.matrix || opts.pool ? null : [m.dates[m.dates.length - 1], m.dates.length, Object.keys(m.prices).length, Object.values(m.members ?? {}).flat().length, evalDates[0], costBps, mixKey(mix), maxStock].join("|");
   if (cacheId && curveCache?.id !== cacheId) curveCache = { id: cacheId, curves: new Map() };
   const cache = cacheId ? curveCache!.curves : null;
   const candidate = (spec: StrategySpec, level: number, curve: Curve): Candidate | null => {
@@ -390,7 +396,8 @@ export async function latestScenarios(): Promise<(ScenarioResult & { finishedAt:
 /** A finished search under the same limits from the last 20 hours, so going back to earlier settings takes seconds and not minutes. */
 export async function sameScenarios(x: { horizonDays: number; learnUntil?: string | null; mix?: RegionMix | null; maxStock?: number | null }): Promise<ScenarioResult | null> {
   const rows = await q<{ id: number; params: any }>(`SELECT id, params FROM runs WHERE kind = 'scenarios' AND status = 'done' AND finished_at > now() - interval '20 hours' ORDER BY id DESC`);
-  const hit = rows.find(({ params: p }) => p.horizonDays === x.horizonDays && (p.learnUntil ?? null) === (x.learnUntil ?? null) && mixKey(p.mix ?? null) === mixKey(x.mix ?? null) && p.maxStock === x.maxStock);
+  const members = !!(await q1(`SELECT 1 FROM index_members LIMIT 1`));
+  const hit = rows.find(({ params: p }) => !!p.members === members && p.horizonDays === x.horizonDays && (p.learnUntil ?? null) === (x.learnUntil ?? null) && mixKey(p.mix ?? null) === mixKey(x.mix ?? null) && p.maxStock === x.maxStock);
   const s = hit && (await q1<{ summary: ScenarioResult }>(`SELECT summary FROM runs WHERE id = $1`, [hit.id]))?.summary;
   return s?.levels[0]?.ranking ? s : null;   // searches from before scores were kept are run again
 }

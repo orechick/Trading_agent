@@ -169,7 +169,7 @@ async function focusAssets(all: Asset[]): Promise<Asset[]> {
     `SELECT symbol FROM (SELECT symbol, (array_agg(close ORDER BY date DESC))[1] / nullif((array_agg(close ORDER BY date))[1], 0) - 1 AS chg
        FROM prices WHERE date > current_date - 35 GROUP BY symbol HAVING count(*) > 5) t WHERE chg IS NOT NULL ORDER BY abs(chg) DESC LIMIT $1`, [FOCUS_STOCKS]);
   const pick = new Set([...held, ...movers.map((m) => m.symbol)]);
-  return all.filter((a) => a.kind === "etf" || pick.has(a.symbol));
+  return all.filter((a) => a.kind === "etf" || (pick.has(a.symbol) && (a.role !== "past" || held.has(a.symbol))));
 }
 
 /** Fetch every source, score the new items, store them. Sources that fail are reported, never faked. */

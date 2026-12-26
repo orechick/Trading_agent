@@ -275,6 +275,20 @@ ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS overview JSONB;
 ALTER TABLE portfolio_targets ADD COLUMN IF NOT EXISTS draft BOOLEAN NOT NULL DEFAULT FALSE;   -- a search result nobody has tracked yet
 UPDATE signals SET title = replace(replace(replace(replace(replace(title, '&quot;', '"'), '&#39;', ''''), '&lt;', '<'), '&gt;', '>'), '&amp;', '&') WHERE title ~ '&(quot|#39|lt|gt|amp);';
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS sector TEXT;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'pick';   -- pick: may be bought | past: left the indexes, only for backtests | view: shown in Market only
+CREATE TABLE IF NOT EXISTS index_members (             -- who was in an index, and when
+  index_id    TEXT NOT NULL,                           -- sp500 | ndx
+  symbol      TEXT NOT NULL,
+  start_date  DATE NOT NULL,
+  end_date    DATE,
+  PRIMARY KEY (index_id, symbol, start_date)
+);
+CREATE TABLE IF NOT EXISTS quotes (                    -- the latest quote of everything shown in Market
+  symbol  TEXT PRIMARY KEY,
+  data    JSONB NOT NULL,
+  ts      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS review_packets (            -- one per daily portfolio: what the reviewer gets, and who answered
   target_id    INT PRIMARY KEY REFERENCES portfolio_targets(id) ON DELETE CASCADE,
   weights      JSONB NOT NULL,

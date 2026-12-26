@@ -8,6 +8,9 @@ export interface Asset {
   asset_class: "equity" | "bond" | "gold" | "commodity" | "reit";
   currency: "USD" | "ILA";
   active: boolean;
+  sector?: string | null;
+  /** pick: the optimiser may buy it. past: left the indexes, kept for backtests. view: shown in Market only. */
+  role?: "pick" | "past" | "view";
 }
 
 type Seed = [symbol: string, name: string, kind: Asset["kind"], cls: Asset["asset_class"]];
@@ -267,8 +270,28 @@ const ETF_SECTORS: Record<string, string> = { XLK: "Technology", XLF: "Financial
 /** Sector for display and diversification checks. Broad funds are reported as what they hold. */
 export function sectorOf(a: Pick<Asset, "symbol" | "kind" | "asset_class">): string {
   if (a.kind === "etf") return ETF_SECTORS[a.symbol] ?? ({ equity: "Broad equity", bond: "Bonds", gold: "Gold", commodity: "Commodities", reit: "Real Estate" } as const)[a.asset_class];
-  return SECTOR_OF[a.symbol] ?? "Other";
+  return OFFICIAL[a.symbol] ?? SECTOR_OF[a.symbol] ?? "Other";
 }
+/** Sectors as the index lists give them, loaded with the members. */
+const OFFICIAL: Record<string, string> = {};
+export async function loadSectors(): Promise<void> {
+  for (const r of await q<{ symbol: string; sector: string }>(`SELECT symbol, sector FROM assets WHERE sector IS NOT NULL`)) OFFICIAL[r.symbol] = r.sector;
+}
+
+/**
+ * Commodity funds shown in Market but never picked. Most hold futures, and rolling those from month to month can lose
+ * money even when the commodity itself does not, so each is shown next to its commodity.
+ */
+export const VIEW_FUNDS: { symbol: string; name: string; future: string }[] = [
+  { symbol: "SLV", name: "Silver", future: "SI=F" }, { symbol: "CPER", name: "Copper", future: "HG=F" }, { symbol: "USO", name: "Oil (WTI)", future: "CL=F" }, { symbol: "BNO", name: "Oil (Brent)", future: "BZ=F" },
+  { symbol: "UNG", name: "Natural Gas", future: "NG=F" }, { symbol: "WEAT", name: "Wheat", future: "ZW=F" }, { symbol: "DBA", name: "Agriculture", future: "" }, { symbol: "PDBC", name: "Commodities, no K-1", future: "" },
+];
+/** Series that are shown but cannot be bought: indexes, the dollar and the commodities themselves. */
+export const SERIES: { symbol: string; name: string; group: "index" | "rate" | "commodity"; members?: string }[] = [
+  { symbol: "^GSPC", name: "S&P 500", group: "index", members: "sp500" }, { symbol: "^NDX", name: "Nasdaq 100", group: "index", members: "ndx" }, { symbol: "TA35.TA", name: "Tel Aviv 35", group: "index", members: "il" }, { symbol: "^TA125.TA", name: "Tel Aviv 125", group: "index", members: "il" },
+  { symbol: "^VIX", name: "VIX (fear)", group: "rate" }, { symbol: "USDILS=X", name: "Dollar in shekels", group: "rate" },
+  { symbol: "GC=F", name: "Gold", group: "commodity" }, { symbol: "CL=F", name: "Oil (WTI)", group: "commodity" }, { symbol: "SI=F", name: "Silver", group: "commodity" }, { symbol: "HG=F", name: "Copper", group: "commodity" }, { symbol: "BZ=F", name: "Oil (Brent)", group: "commodity" }, { symbol: "NG=F", name: "Natural Gas", group: "commodity" }, { symbol: "ZW=F", name: "Wheat", group: "commodity" },
+];
 
 export const DEFAULT_UNIVERSE: Asset[] = [
   ...US_ETFS.map(([symbol, name, kind, asset_class]) => ({ symbol, name, kind, asset_class, market: "US" as const, currency: "USD" as const, active: true })),
@@ -288,6 +311,9 @@ export async function seedUniverse(): Promise<void> {
        AS t(symbol text, name text, market text, kind text, asset_class text, currency text)
      ON CONFLICT(symbol) DO UPDATE SET name = EXCLUDED.name, asset_class = EXCLUDED.asset_class WHERE assets.market = 'IL'`,
     [JSON.stringify(DEFAULT_UNIVERSE)]);
+  await q(`INSERT INTO assets (symbol, name, market, kind, asset_class, currency, active, role) SELECT symbol, name, 'US', 'etf', 'commodity', 'USD', FALSE, 'view' FROM jsonb_to_recordset($1::jsonb) AS t(symbol text, name text) ON CONFLICT (symbol) DO NOTHING`, [JSON.stringify(VIEW_FUNDS)]);
+  await q(`UPDATE assets SET role = 'view' WHERE symbol = 'GOVT' AND NOT active AND role = 'pick'`);
+  await loadSectors();
   // done once, so a symbol the investor adds back by hand stays on
   if (await getSetting("universe_cleanup", 0) < 1) {
     await q(`UPDATE assets SET active = FALSE WHERE symbol = ANY($1)`, [RETIRED]);
@@ -300,7 +326,7 @@ export async function seedUniverse(): Promise<void> {
 }
 
 export async function listAssets(activeOnly = true): Promise<Asset[]> {
-  return q<Asset>(`SELECT symbol,name,market,kind,asset_class,currency,active FROM assets ${activeOnly ? "WHERE active" : ""} ORDER BY kind, market DESC, symbol`);
+  return q<Asset>(`SELECT symbol,name,market,kind,asset_class,currency,active,role FROM assets ${activeOnly ? "WHERE active" : ""} ORDER BY kind, market DESC, symbol`);
 }
 
 export function normalizeSymbol(raw: string): string | null {
@@ -314,8 +340,8 @@ export async function upsertAsset(a: Partial<Asset> & { symbol: string }): Promi
   const il = symbol.endsWith(".TA");
   const rows = await q<Asset>(
     `INSERT INTO assets(symbol,name,market,kind,asset_class,currency,active) VALUES($1,$2,$3,$4,$5,$6,TRUE)
-     ON CONFLICT(symbol) DO UPDATE SET name=EXCLUDED.name, kind=EXCLUDED.kind, asset_class=EXCLUDED.asset_class, active=TRUE
-     RETURNING symbol,name,market,kind,asset_class,currency,active`,
+     ON CONFLICT(symbol) DO UPDATE SET name=EXCLUDED.name, kind=EXCLUDED.kind, asset_class=EXCLUDED.asset_class, active=TRUE, role='pick'
+     RETURNING symbol,name,market,kind,asset_class,currency,active,role`,
     [symbol, a.name?.slice(0, 80) || symbol, il ? "IL" : "US", a.kind === "etf" ? "etf" : "stock",
       ["equity", "bond", "gold", "commodity", "reit"].includes(a.asset_class ?? "") ? a.asset_class : "equity", il ? "ILA" : "USD"],
   );

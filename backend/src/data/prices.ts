@@ -1,6 +1,7 @@
 import { getSetting, q, q1, setSetting } from "../db.js";
 import { getProviders, allProviders, type Bar, type LiveQuote } from "./providers.js";
-import { listAssets, FX_SYMBOL, INDEX_SYMBOL, type Asset } from "./universe.js";
+import { memberDays } from "./members.js";
+import { listAssets, FX_SYMBOL, INDEX_SYMBOL, SERIES, type Asset } from "./universe.js";
 
 const DAY = 86400000;
 /** Sessions a price may be carried forward past its last real bar. */
@@ -51,19 +52,22 @@ async function storeBars(symbol: string, bars: Bar[], source: string, replace: b
 
 export interface RefreshResult { symbol: string; ok: boolean; provider?: string; rows: number; lastDate?: string; error?: string; skipped?: boolean }
 
+const SERIES_ONLY = new Set(SERIES.map((x) => x.symbol));
 /**
  * Bring one symbol's stored history up to date through the provider chain.
  * Adjusted closes are restated when a dividend is paid, so an incremental fetch whose
  * overlap disagrees with what is stored triggers a full reload instead of a splice.
  */
 export async function refreshSymbol(symbol: string, years = symbol === INDEX_SYMBOL ? 31 : 12, force = false): Promise<RefreshResult> {
-  const have = await q1<{ last: string | null; n: number }>("SELECT max(date) AS last, count(*)::int AS n FROM prices WHERE symbol=$1", [symbol]);
+  const have = await q1<{ last: string | null; n: number; role: string | null }>("SELECT max(date) AS last, count(*)::int AS n, (SELECT role FROM assets WHERE symbol=$1) AS role FROM prices WHERE symbol=$1", [symbol]);
+  // the backup providers allow a few calls a minute, so they are kept for what can be held
+  const freeOnly = (have?.role != null && have.role !== "pick") || (SERIES_ONLY.has(symbol) && symbol !== INDEX_SYMBOL && symbol !== FX_SYMBOL);
   const fullFrom = addDays(today(), -Math.round(years * 365.25));
   const last = have?.last ?? null;
   if (!force && last && last >= lastExpectedSession()) return { symbol, ok: true, rows: 0, lastDate: last, skipped: true };
 
   const errors: string[] = [];
-  for (const p of getProviders().filter((x) => x.supports?.(symbol) ?? true)) {
+  for (const p of getProviders().filter((x) => (x.supports?.(symbol) ?? true) && (!freeOnly || ["yfinance", "yahoo", "test"].includes(x.name)))) {
     try {
       let from = force || !last ? fullFrom : addDays(last, -20);
       let bars = await p.history(symbol, from);
@@ -105,10 +109,10 @@ export async function refreshQueue(): Promise<string[]> {
   ]);
   const lastOf = new Map(last.map((r) => [r.symbol, r.last])), logOf = new Map(log.map((r) => [r.symbol, r])), heldSet = new Set([...held, ...ideas].map((r) => r.symbol));
   // the optimiser's list, and anything measured somewhere even if the optimiser does not use it
-  const assets = known.filter((a) => a.active || heldSet.has(a.symbol));
+  const assets = known.filter((a) => a.active || a.role === "view" || heldSet.has(a.symbol));
   const expected = lastExpectedSession();
-  const all = [{ symbol: FX_SYMBOL, kind: "fx" }, { symbol: INDEX_SYMBOL, kind: "fx" }, ...assets];
-  const rank = (a: { symbol: string; kind: string }) => (a.kind === "fx" ? 0 : a.kind === "etf" ? 1 : heldSet.has(a.symbol) ? 2 : lastOf.has(a.symbol) ? 3 : 4);
+  const all: { symbol: string; kind: string; role?: string }[] = [...SERIES.map((x) => ({ symbol: x.symbol, kind: x.symbol === FX_SYMBOL || x.symbol === INDEX_SYMBOL ? "fx" : "series" })), ...assets];
+  const rank = (a: { symbol: string; kind: string; role?: string }) => (a.kind === "fx" ? 0 : a.role === "past" ? 5 : a.kind === "etf" || a.kind === "series" ? 1 : heldSet.has(a.symbol) ? 2 : lastOf.has(a.symbol) ? 3 : 4);
   return all.filter((a) => {
     const l = logOf.get(a.symbol);
     if ((lastOf.get(a.symbol) ?? "") >= expected || l?.ok_recent) return false;
@@ -180,6 +184,13 @@ export interface PriceMatrix {
   fx?: (number | null)[];
   /** S&P 500 index from long before the first date here, for market regimes. */
   market?: { dates: string[]; prices: number[] };
+  /** Days each US stock spent in the S&P 500 or the Nasdaq-100. Absent until the lists are loaded. */
+  members?: Record<string, [string, string | null][]>;
+}
+/** Could this have been picked on that day? Stocks only while they were in an index; what has no record always may. */
+export function mayPick(m: PriceMatrix, s: string, date: string): boolean {
+  const spans = m.members?.[s];
+  return !spans || m.assets[s]?.kind !== "stock" || spans.some(([a, z]) => a <= date && (!z || date < z));
 }
 
 /**
@@ -226,7 +237,8 @@ export async function loadMatrix(opts: { symbols?: string[]; start?: string; end
   }
   const index = opts.symbols ? [] : await q<{ days: number[]; closes: number[] }>(`SELECT days, closes FROM price_blocks WHERE symbol = $1 ORDER BY year`, [INDEX_SYMBOL]);
   const market = index.flatMap((b) => b.days.map((d, k) => [d, b.closes[k]] as const)).filter(([d]) => d <= to);
-  return { dates, prices, assets, missing, fx: fx.length ? fx : undefined, market: market.length ? { dates: market.map(([d]) => dayIso(d)), prices: market.map(([, c]) => c) } : undefined };
+  const members = await memberDays(symbols);
+  return { dates, prices, assets, missing, members: Object.keys(members).length ? members : undefined, fx: fx.length ? fx : undefined, market: market.length ? { dates: market.map(([d]) => dayIso(d)), prices: market.map(([, c]) => c) } : undefined };
 }
 
 export async function latestCloses(symbols: string[]): Promise<Record<string, { close: number; date: string }>> {
@@ -279,7 +291,7 @@ export async function dataHealth() {
     const bad = recent.find((r) => r.provider === p.name && !r.ok);
     return { name: p.name, configured: p.configured(), successes48h: ok?.n ?? 0, failures48h: bad?.n ?? 0, lastSuccess: ok?.last ?? null, lastError: bad?.error ?? null };
   });
-  const symbols = [...assets.map((a) => a.symbol), FX_SYMBOL].map((s) => {
+  const symbols = [...assets.filter((a) => a.role !== "past").map((a) => a.symbol), FX_SYMBOL].map((s) => {
     const c = covMap.get(s);
     return { symbol: s, bars: c?.n ?? 0, first: c?.first ?? null, last: c?.last ?? null, source: c?.source ?? null, fresh: !!c && c.last >= addDays(expected, -4) };
   });

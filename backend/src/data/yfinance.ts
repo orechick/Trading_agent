@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { Bar, PriceProvider } from "./providers.js";
 
 const SCRIPT = fileURLToPath(new URL("./yf_history.py", import.meta.url));
-const python = () => process.env.YF_PYTHON || "/opt/yf/bin/python";
+export const python = () => process.env.YF_PYTHON || "/opt/yf/bin/python";
 const BATCH = 60, PAUSE_MS = 30 * 60_000;
 
 /**
@@ -48,7 +48,8 @@ export function dropOpenSession(bars: Bar[], now = new Date()): Bar[] {
 type Reply = Record<string, { bars?: [string, number][]; error?: string }>;
 type Runner = (requests: { symbol: string; from: string }[]) => Promise<Reply>;
 
-function python3<T>(script: string, input: unknown): Promise<T> {
+/** Run one of the helper scripts next to this file: JSON in, JSON out. */
+export function python3<T>(script: string, input: unknown): Promise<T> {
   return new Promise((resolve, reject) => {
     const p = spawn(python(), [script], { stdio: ["pipe", "pipe", "pipe"], timeout: 180_000 });
     let out = "", err = "";

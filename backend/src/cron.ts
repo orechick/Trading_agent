@@ -5,6 +5,9 @@ import { fetchAllNews } from "./services/news.js";
 import { dbReady } from "./db.js";
 import { runFallback } from "./engine/reviews.js";
 import { intradayRefresh, runCycle } from "./engine/cycle.js";
+import { membersDue } from "./data/members.js";
+import { quotesAt, refreshQuotes } from "./data/quotes.js";
+import { tidyPending, updateMembers } from "./engine/upkeep.js";
 import { pushPending } from "./engine/watch.js";
 import { feedStatus, refreshRatings } from "./engine/ratings.js";
 
@@ -64,6 +67,12 @@ async function runPush() {
   catch (err) { console.error("[cron] Notifications failed:", err); }
 }
 
+async function runQuotes() {
+  if (!dbReady()) return;
+  try { const r = await refreshQuotes(); if (r.error || r.got < r.asked * 0.9) console.log("[cron] Quotes", JSON.stringify(r)); }
+  catch (err) { console.error("[cron] Quotes failed:", err); }
+}
+
 /** The most recent weekday 22:30 UTC in the past. */
 export function lastScheduledRun(now = new Date()): Date {
   const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 22, 30));
@@ -83,9 +92,11 @@ export function catchUp() {
     try {
       const { q, q1 } = await import("./db.js");
       await q(`UPDATE runs SET status = 'interrupted', finished_at = now() WHERE status = 'running'`);
+      const quoted = await quotesAt(); if (!quoted || Date.now() - Date.parse(quoted) > 3600_000) await runQuotes();
       const last = await q1<{ at: string | null }>(`SELECT max(started_at) AS at FROM runs WHERE kind = 'cycle' AND status = 'done'`);
       if (nightlyMissing(last?.at)) { console.log("[boot] the last daily run is missing, catching up"); await runDailyCycle(); }
       // the analyst log fills itself at night; on a server that never did, start it now
+      else if ((await membersDue()) || (await tidyPending())) console.log("[boot] index lists", JSON.stringify(await updateMembers()));
       else if (!(await feedStatus())?.ok) console.log("[boot] analyst log", JSON.stringify(await refreshRatings()));
     } catch (err) { console.error("[boot] first cycle failed:", err); }
   }, 5000);
@@ -98,6 +109,8 @@ export function startCronJobs() {
   // Gemini steps in when no Claude review of the daily portfolio was delivered in time
   cron.schedule("*/5 * * * *", runReviewFallback);
   cron.schedule("*/20 * * * *", runPush);
+  // quotes for the Market page while either exchange is open
+  cron.schedule("10,30,50 7-21 * * 1-5", runQuotes, { timezone: "UTC" });
   if (dbReady()) catchUp();
 
   cron.schedule("*/15 * * * *", runIndicatorCheck);

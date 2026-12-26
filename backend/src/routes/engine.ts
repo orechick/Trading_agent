@@ -4,6 +4,10 @@ import { dataHealth, fillGaps, ingestBars, liveQuote, loadMatrix, refreshPrices,
 import { generateReport } from "../engine/report.js";
 import { FAMILY_LABELS, ML_FEATURES, requiredHistory, ridgeModel, type Family } from "../engine/strategies.js";
 import { allProviders } from "../data/providers.js";
+import { closesOf, marketTable, refreshQuotes } from "../data/quotes.js";
+import { memberStatus } from "../data/members.js";
+import { updateMembers } from "../engine/upkeep.js";
+import { search } from "../data/search.js";
 import { deactivateAsset, listAssets, normalizeSymbol, sectorOf, upsertAsset } from "../data/universe.js";
 import { currentWeights, latestScenarios, loadPool, runScenarios, runSingleBacktest, sameScenarios, SCORE } from "../engine/scenarios.js";
 import { collectSignals, currentViews, DEFAULT_SOURCE_WEIGHTS } from "../engine/signals.js";
@@ -457,6 +461,17 @@ engine.get("/api/cycle/status", h(async (_req, res) => {
 }));
 
 // ---------- market browse + news ----------
+engine.get("/api/market/table", h(async (_req, res) => res.json({ ...(await marketTable()), held: await trackedSymbols(), members: await memberStatus() })));
+engine.get("/api/market/history/:symbol", h(async (req, res) => {
+  const symbol = req.params.symbol.toUpperCase(); if (!/^[\^A-Z0-9.=-]{1,14}$/.test(symbol)) return res.status(400).json({ error: "Invalid symbol" });
+  res.json({ symbol, points: await closesOf(symbol, clampInt(req.query.days, 20, 4000, 1830)) });
+}));
+/** Read the index lists again now and load prices for whatever is new. Takes minutes, so it answers at once. */
+engine.post("/api/data/members", h(async (_req, res) => {
+  updateMembers(true).then((r) => console.log("[members]", JSON.stringify(r)), (e) => console.error("[members] failed:", e));
+  res.status(202).json({ started: true });
+}));
+engine.post("/api/data/quotes", h(async (_req, res) => res.json(await refreshQuotes())));
 engine.get("/api/market/browse", h(async (req, res) => {
   const page = clampInt(req.query.page, 1, 1000, 1);
   const limit = clampInt(req.query.limit, 1, 100, 50);
@@ -465,11 +480,8 @@ engine.get("/api/market/browse", h(async (req, res) => {
   const sector = typeof req.query.sector === "string" ? req.query.sector : "";
 
   const only = typeof req.query.symbols === "string" ? new Set(req.query.symbols.toUpperCase().split(",").slice(0, 200)) : null;
-  let filtered = (await listAssets()).filter((a) => !only || only.has(a.symbol));
-  if (qStr) filtered = filtered.filter((a) => a.symbol.includes(qStr) || (a.name ?? "").toUpperCase().includes(qStr));
-  // the ticker itself first, then tickers and names that start with the text, then the rest
-  const near = (a: { symbol: string; name?: string | null }) => { const s = a.symbol.replace(/\.TA$/, ""), n = (a.name ?? "").toUpperCase(); return s === qStr || a.symbol === qStr ? 0 : a.symbol.startsWith(qStr) ? 1 : n.startsWith(qStr) ? 2 : 3; };
-  if (qStr) filtered = [...filtered].sort((a, b) => near(a) - near(b));
+  let filtered = (await listAssets(false)).filter((a) => (only ? only.has(a.symbol) : a.role === "view" ? !!qStr : a.active && a.role !== "past"));
+  if (qStr) filtered = search(filtered, qStr);
   if (sector) filtered = filtered.filter((a) => (sector === "Israel" ? a.market === "IL" : sector === "Funds" ? a.kind === "etf" : a.kind !== "etf" && sectorOf(a) === sector));
 
   const paged = filtered.slice(offset, offset + limit);

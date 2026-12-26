@@ -17,10 +17,13 @@ import { archiveWeak, defaultName, hideDraft, recordDaily, setArchived } from ".
 import { openReview } from "./reviews.js";
 import { decideSwitch, follow, followed, profileKey, switchCost } from "./switching.js";
 import { watchHoldings } from "./watch.js";
+import { tidyMembers } from "../data/members.js";
+import { refreshQuotes } from "../data/quotes.js";
+import { updateMembers } from "./upkeep.js";
 import { pricesUpdatedAt, trackedSymbols, valuePortfolios } from "./valuation.js";
 import { applyWealth } from "../wealth/limits.js";
 import { wealthRule } from "../wealth/view.js";
-import { currentWeights, loadPool, runScenarios, type RiskLevelResult, type ScenarioResult } from "./scenarios.js";
+import { currentWeights, learnedCagr, loadPool, runScenarios, type RiskLevelResult, type ScenarioResult } from "./scenarios.js";
 
 /** The nightly run waits this long for prices and then works with what it has; the rest arrives through the day. */
 const PRICE_BUDGET_MS = 25 * 60_000;
@@ -111,11 +114,13 @@ async function cycle(opts: CycleOptions) {
   const profile = await getProfile();
   const run = await q1<{ id: number }>(`INSERT INTO runs (kind, params) VALUES ('cycle', $1) RETURNING id`, [JSON.stringify({ trigger: opts.trigger ?? "manual", profile })]);
   try {
+    if (opts.refresh !== false) { try { steps.members = await updateMembers(false, false); } catch (e) { steps.members = { error: String(e) }; } }
     if (opts.refresh !== false) {
       const queue = await refreshQueue(), res = await refreshPrices(queue, { budgetMs: PRICE_BUDGET_MS });
       const failed = res.filter((r) => !r.ok);
       steps.prices = { waiting: queue.length - res.length, firstError: failed[0]?.error?.slice(0, 200), symbols: res.length, updated: res.filter((r) => r.ok && !r.skipped).length, upToDate: res.filter((r) => r.skipped).length, failed: failed.slice(0, 60).map((f) => ({ symbol: f.symbol, error: f.error?.slice(0, 160) })), failedCount: failed.length };
     }
+    if (opts.refresh !== false) { try { steps.tidy = await tidyMembers(); await setSetting("members_loading", false); steps.quotes = await refreshQuotes(); } catch (e) { steps.tidy = { error: String(e) }; } }
     if (opts.refresh !== false) { try { steps.gaps = await fillGaps(["SPY", "BND", ...(await trackedSymbols())]); } catch (e) { steps.gaps = { error: String(e) }; } }
     if (opts.signals !== false) { try { steps.signals = await collectSignals(); } catch (e) { steps.signals = { error: String(e) }; } }
     steps.learning = await evaluateDueForecasts();
@@ -135,8 +140,8 @@ async function cycle(opts: CycleOptions) {
     const pick = result.levels.find((l) => l.riskLevel === profile.riskLevel) ?? result.levels[0], old = pick.incumbent ?? null, paper = await paperState(), px = current ? await latestUsdPrices(Object.keys(current.weights)) : {};
     const stopped = current ? Object.keys(current.weights).filter((s) => !px[s] || px[s].date < addDays(lastExpectedSession(), -14)) : [];
     const cost = (w: Record<string, number>) => switchCost(paper?.positions ?? [], paper?.cash ?? 0, dropDust(w), profile.taxRate);
-    const rule = await wealthRule().catch(() => null), decision = decideSwitch({ current, settings: profileKey(profile, rule?.avoid), candidate: { key: pick.best.key, name: pick.best.name, cagr: pick.best.metrics.full.cagr },
-      incumbent: old && { cagr: old.level.best.metrics.full.cagr, sure: old.sure }, move: cost(pick.weights), refresh: old ? cost(old.level.weights) : undefined, horizonDays: profile.horizonDays, unpriced: stopped });
+    const rule = await wealthRule().catch(() => null), decision = decideSwitch({ current, settings: profileKey(profile, rule?.avoid), candidate: { key: pick.best.key, name: pick.best.name, cagr: learnedCagr(pick.best.metrics) },
+      incumbent: old && { cagr: learnedCagr(old.level.best.metrics), sure: old.sure }, move: cost(pick.weights), refresh: old ? cost(old.level.weights) : undefined, horizonDays: profile.horizonDays, unpriced: stopped });
     const keep = decision.action === "keep";
 
     const proposal = await buildProposal(result, profile, { committee: keep ? false : opts.committee, origin: keep ? "candidate" : "daily", level: decision.action === "update" ? old!.level : undefined });
