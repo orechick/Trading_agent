@@ -93,11 +93,12 @@ export function Badge({ children, tone = "neutral" }: { children: ReactNode; ton
   return <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={s}>{children}</span>;
 }
 
-export const Th = ({ children, right }: { children?: ReactNode; right?: boolean }) => (
-  <th className={`px-3 py-2.5 text-[12px] whitespace-nowrap ${right ? "text-right" : "text-left"}`} style={muted}>{children}</th>
+/** `wide` columns are left out on a phone. */
+export const Th = ({ children, right, wide }: { children?: ReactNode; right?: boolean; wide?: boolean }) => (
+  <th className={`px-1.5 sm:px-3 py-2.5 text-[12px] whitespace-nowrap ${right ? "text-right" : "text-left"} ${wide ? "hidden sm:table-cell" : ""}`} style={muted}>{children}</th>
 );
-export const Td = ({ children, right, mono, color, title }: { children?: ReactNode; right?: boolean; mono?: boolean; color?: string; title?: string }) => (
-  <td title={title} className={`px-3 py-2.5 text-xs ${right ? "text-right" : "text-left"} ${mono ? "mono" : ""}`} style={{ color: color ?? "var(--text-secondary)" }}>{children}</td>
+export const Td = ({ children, right, mono, color, title, wide }: { children?: ReactNode; right?: boolean; mono?: boolean; color?: string; title?: string; wide?: boolean }) => (
+  <td title={title} className={`px-1.5 sm:px-3 py-2.5 text-xs ${right ? "text-right" : "text-left"} ${mono ? "mono" : ""} ${wide ? "hidden sm:table-cell" : ""}`} style={{ color: color ?? "var(--text-secondary)" }}>{children}</td>
 );
 export function Table({ children }: { children: ReactNode }) {
   return <div className="overflow-x-auto"><table className="w-full">{children}</table></div>;
