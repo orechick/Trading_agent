@@ -431,3 +431,5 @@ About 140 companies that left an index have no free prices, and Tel Aviv has no 
 **API removed:** `POST /api/profile/preview` (use `/api/autopilot/preview`).
 
 **Pages during a calculation** (`engine/courtesy.ts`). Backtests, reviews and the nightly run share one thread with the pages, so they step aside while a page is being served, for at most 0.4 seconds at a time. A full search takes about 18 minutes on the live server.
+
+**Real money** (`wealth/account.ts`). The IBI account from the bridge is shown on Home and in the comparison, apart from the paper portfolios. `liveIbi` is the one place that brings a statement to today's prices; Home, Wealth and the total-wealth rule all use it. The return is chained from delivery to delivery, so deposits do not count. A holding the app did not know is added as view only and is never picked. Results the broker displays (`realized`) are kept apart from tax figures (`taxYears`).

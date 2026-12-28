@@ -6,6 +6,7 @@ import { Badge, Fresh, muted, signColor, Skeleton, SpyBadge } from "./ui";
 import { Sym } from "./SymbolSheet";
 import Watching from "./PortfoliosView";
 import BuyList from "./BuyList";
+import { RealAccountCard } from "./RealAccount";
 import { ControlsSheet, modeText, NeedsYou, PlanSheet, useChange } from "./Autopilot";
 import { useSafety } from "./Safety";
 
@@ -52,6 +53,7 @@ export default function HomeView({ onOpen, onBuild, refresh, onAlerts, onChanged
       {item && <LastNight item={item} running={!!feed?.running} onOpen={onOpen} />}</div>
       : ready && <div className="card text-center !py-10"><p className="text-sm font-medium">Autopilot starts after the next US close</p><p className="text-xs mt-1 mb-4" style={muted}>It finds a portfolio that fits your plan. Until then you can try one yourself.</p><button className="btn-primary text-xs" onClick={onBuild}>Open Build</button></div>}
     {fresh.length > 0 && <button type="button" onClick={onAlerts} data-testid="home-alerts" className="card cursor-pointer !p-4 w-full text-left text-xs flex items-center gap-3"><span className="w-2 h-2 rounded-full shrink-0" style={{ background: "var(--accent-light)" }} /><span className="min-w-0 flex-1 truncate">{plainName(fresh.map((x: any) => x.title).join(" · "))}</span><span style={{ color: "var(--accent-light)" }}>See alerts</span></button>}
+    <RealAccountCard refresh={refresh} go={go} />
     <Watching onOpen={onOpen} onBuild={onBuild} refresh={refresh} onChanged={onChanged} />
     {run && <p className="text-[12px]" style={muted}>{feed.running ? "The nightly run is in progress." : `Last nightly run: ${dateTime(run.finished_at ?? run.started_at)}${run.status === "done" ? "" : ` (${run.status}${run.error ? `: ${run.error}` : ""})`}.`} It runs after every US trading day.</p>}
     {sheet === "buy" && f && <BuyList id={f.id} name={f.name ?? plainName(f.strategy)} onClose={() => setSheet(null)} />}

@@ -52,10 +52,11 @@ const ibi = z.strictObject({
     costBasis: amount.nullable().describe("Total paid for what is still held, in the security's currency"),
     costBasisIls: amount.nullable().describe("The same in shekels at the exchange rates of the purchase days"),
     marketValueIls: amount,
+    marketValue: amount.nullable().optional().describe("The same in the security's currency, as the account page shows it"),
     equityShare: fraction.nullable().describe("Part invested in shares, 0 to 1. Needed for funds; null when unknown"),
     region: z.enum(["us", "il", "world"]).nullable(),
   })).max(400),
-  cash: z.array(z.strictObject({ currency, amountIls: signed })).max(10),
+  cash: z.array(z.strictObject({ currency, amountIls: signed, amount: signed.optional().describe("In its own currency") })).max(10),
   totalValueIls: signed.describe("Account total as IBI shows it, cash included"),
   taxYears: z.array(z.strictObject({
     year: z.number().int().min(2015).max(2100), status: z.enum(["final", "interim"]).describe("final: from the yearly form 867"), through: day,
@@ -67,6 +68,10 @@ const ibi = z.strictObject({
     saleProceedsIls: amount.nullable().describe("Turnover of sales, needed for the annual return"),
     lossCarriedInIls: amount.nullable().describe("Losses from earlier years that a filed return carries into this year. 0 only when confirmed"),
   })).max(12).refine((l) => new Set(l.map((x) => x.year)).size === l.length, "each year may appear once"),
+  realized: z.array(z.strictObject({
+    year: z.number().int().min(2015).max(2100), currency, through: day, net: signed.describe("Realised result as the account page shows it"),
+    gains: amount.nullable(), losses: amount.nullable().describe("As a positive number"), note: z.string().trim().max(160).nullable().describe("Anything odd about the figure, in words"),
+  })).max(24).optional().describe("Results the broker displays, in their own currency. Shown as they are and never used as tax figures; those belong in taxYears"),
 });
 
 const networth = z.strictObject({
@@ -189,6 +194,10 @@ function reconcile(d: Delivery): { errors: Problem[]; warnings: Problem[] } {
       if (Number(t.through.slice(0, 4)) !== t.year) errors.push({ path: `${at}.through`, problem: "is not in that year" });
       if (t.status === "final" && !t.through.endsWith("-12-31")) errors.push({ path: `${at}.through`, problem: "a final year ends on December 31" });
       if (t.lossCarriedInIls == null) warn(`${at}.lossCarriedInIls`, "unknown; the app counts it as 0 and says so");
+    });
+    (x.realized ?? []).forEach((r, i) => {
+      if (r.gains != null && r.losses != null && !near(r.gains - r.losses, r.net, 1)) errors.push({ path: `data.realized[${i}].net`, problem: "is not gains minus losses" });
+      if (Number(r.through.slice(0, 4)) !== r.year) errors.push({ path: `data.realized[${i}].through`, problem: "is not in that year" });
     });
     for (const y of [2025, 2026]) if (Number(d.asOf.slice(0, 4)) <= 2027 && !x.taxYears.some((t) => t.year === y)) warn("data.taxYears", `${y} is missing`);
   } else {

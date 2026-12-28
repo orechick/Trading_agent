@@ -12,6 +12,7 @@ const TABS = [
 const WORDS = [
   ["Autopilot", "The one paper portfolio the system manages. It switches at most once in 28 days, and only for something clearly better. Between switches it can still adjust: when your plan or a rule changes, when a holding stops trading, or after the news review."],
   ["Watching", "Portfolios you added. The system never changes or removes them."],
+  ["Real money", "Your IBI account, from the statements Muse delivers. The app follows its value and never trades it. Everything else on Home is on paper."],
   ["Backtest", "A trial on past prices. It adds nothing to Home and changes nothing."],
   ["Since added", "The real result from the day you added a portfolio. It is the only clean test."],
 ];
@@ -25,6 +26,6 @@ export default function Guide({ onClose }: { onClose: () => void }) {
     <H>Yours to decide</H><List rows={YOURS} />
     <H>Done for you</H><List rows={DOES} />
     <H>If you disagree with Autopilot</H><p className="text-xs" style={{ color: "var(--text-secondary)" }}>Undo the last change on Home. Under Controls you can make it ask first, pause it, change the plan, or add a rule. Every change shows what it moves and costs before you confirm.</p>
-    <H>Four words</H><div className="space-y-2">{WORDS.map(([w, x]) => <p key={w} className="text-xs"><b>{w}.</b> <span style={{ color: "var(--text-secondary)" }}>{x}</span></p>)}</div>
+    <H>Five words</H><div className="space-y-2">{WORDS.map(([w, x]) => <p key={w} className="text-xs"><b>{w}.</b> <span style={{ color: "var(--text-secondary)" }}>{x}</span></p>)}</div>
   </div></Modal>;
 }

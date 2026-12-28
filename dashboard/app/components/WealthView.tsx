@@ -1,12 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, arr, dateStr, errMsg, ils, num, pct, plainDay } from "@/lib/engine";
+import { api, arr, dateStr, errMsg, ils, num, pct, plainDay, usd } from "@/lib/engine";
 import { Badge, EquityChart, ErrorBox, muted, rowBorder, Section, Seg, Skeleton, Stat, Switch, Table, Td, Th } from "./ui";
 import { useSafety } from "./Safety";
 import { Sym } from "./SymbolSheet";
+import RealAccount from "./RealAccount";
 
-type Tab = "overview" | "shares" | "tax";
+type Tab = "overview" | "ibi" | "shares" | "tax";
 const second = { color: "var(--text-secondary)" };
 const SETS: Record<string, string> = { rsu: "Company shares (E*TRADE)", ibi: "IBI account and tax", networth: "Net worth, pension and loans" };
 const RISK: [string, string, string][] = [["employer", "Company shares", "var(--c2)"], ["shares", "Other shares", "var(--c1)"], ["safe", "Bonds and cash", "var(--c3)"], ["unknown", "Not known", "var(--context)"]];
@@ -79,15 +80,17 @@ function Shares({ d }: { d: any }) {
 }
 
 function Tax({ d }: { d: any }) {
-  const l = arr(d.ibi?.losses), returns = arr(d.returns), end = `${d.year}-12-31`, left = Math.round((Date.parse(end) - Date.parse(d.day)) / 86400_000);
+  const l = arr(d.ibi?.losses), rough = d.account?.saving, returns = arr(d.returns), end = `${d.year}-12-31`, left = Math.round((Date.parse(end) - Date.parse(d.day)) / 86400_000);
   return <>
     <Section title={`Losses that still lower your ${d.year} tax`} right={left <= 60 ? <Badge tone="yellow">{left <= 0 ? "Last day" : `${left} day${left === 1 ? "" : "s"} left`}</Badge> : undefined}><div data-testid="harvest">
-      {!d.ibi ? <p className="text-xs" style={muted}>Needs the IBI account, which has not arrived yet.</p> : l.length === 0 ? <p className="text-xs" style={second}>Nothing you hold at IBI is at a loss.</p> : <>
+      {!d.ibi ? <p className="text-xs" style={muted}>Needs the IBI account, which has not arrived yet.</p> : rough ? <div className="text-xs space-y-2" data-testid="rough-saving"><p style={second}>{rough.symbols.join(" and ")} {rough.symbols.length > 1 ? "are" : "is"} at a loss of {usd(rough.loss)}, and your gains so far this year are {usd(rough.gains)}. Selling by 31 December could save <b>up to about {ils(rough.savesIls)}</b>.</p>
+        <p style={muted}>A rough upper figure. The exact one needs the purchase cost in shekels and IBI’s tax report. If a loss from an earlier year already covers these gains, it saves nothing.</p><p style={muted}>A similar fund instead of the same one keeps you invested and avoids the question of a sale made only for tax.</p></div>
+        : l.length === 0 ? <p className="text-xs" style={second}>{arr(d.ibi.positions).some((x: any) => x.gainIls == null) ? "Some purchase costs are missing, so losses cannot be worked out yet." : "Nothing you hold at IBI is at a loss."}</p> : <>
         <p className="text-xs mb-2" style={second}>{d.ibi.taxableNow > 0 ? <>You have {ils(d.ibi.taxableNow)} of taxed gains and income this year. Selling these would save about <b>{ils(d.ibi.savesTotal)}</b>.</> : "You have no taxed gains this year, so selling at a loss saves nothing now. The loss can be carried forward if you file a return."}</p>
         {l.map((x: any, i: number) => <Row key={i} a={<>{x.symbol ? <Sym s={x.symbol} /> : x.name} <span style={muted}>loss {ils(-x.gainIls)}{x.currencyChecked ? "" : ", before currency effects"}</span></>} b={x.saves > 1 ? `saves ${ils(x.saves)}` : "carry forward"} color={x.saves > 1 ? "var(--green)" : "var(--text-muted)"} />)}
         <p className="text-[12px] mt-3" style={muted}>A similar fund instead of the same one keeps you invested and avoids the question of a sale made only for tax.</p></>}
     </div></Section>
-    {returns.map((y: any) => <Section key={y.year} title={`Annual return ${y.year}`} subtitle={y.status ? (y.status === "final" ? "IBI’s yearly form is in" : `IBI figures to ${y.through}`) : "IBI figures are not in yet"} right={Math.abs(y.balance) >= 1 ? <Badge tone={y.balance > 0 ? "green" : "yellow"}>{y.balance > 0 ? `${ils(y.balance)} may come back` : `${ils(-y.balance)} may be due`}</Badge> : undefined}><div data-testid={`return-${y.year}`}>
+    {returns.map((y: any) => !y.known ? <Section key={y.year} title={`Annual return ${y.year}`}><p className="text-xs" style={second} data-testid={`return-${y.year}`}>Needs IBI’s tax figures for the year: the tax already withheld, and form 867 once it is out.{y.shownLoss && ` IBI shows a loss for ${y.year}. It can lower tax in later years only if a filed return reported it.`}</p></Section> : <Section key={y.year} title={`Annual return ${y.year}`} subtitle={y.status ? (y.status === "final" ? "IBI’s yearly form is in" : `IBI figures to ${y.through}`) : "IBI figures are not in yet"} right={Math.abs(y.balance) >= 1 ? <Badge tone={y.balance > 0 ? "green" : "yellow"}>{y.balance > 0 ? `${ils(y.balance)} may come back` : `${ils(-y.balance)} may be due`}</Badge> : undefined}><div data-testid={`return-${y.year}`}>
       <Row a="Gains" b={ils(y.gains)} /><Row a="Losses" b={ils(-y.losses)} /><Row a="Dividends and interest" b={ils(y.income)} /><Row a={<>Losses from earlier years{!y.carriedInKnown && <span style={{ color: "var(--yellow)" }}> · not confirmed</span>}</>} b={ils(-y.carriedIn)} />
       <Row strong a="Taxed" b={ils(y.taxable)} /><Row a="Tax at 25%" b={ils(y.due)} /><Row a="Already withheld" b={ils(y.withheld)} />{y.foreignCredit > 0 && <Row a="Paid abroad" b={ils(y.foreignCredit)} />}
       {y.surtax > 1 && <Row a={<>Surtax{y.salary !== "known" && <span style={muted}> · salary {y.salary}</span>}</>} b={ils(y.surtax)} />}{y.carriedOut > 0 && <Row a="Loss left for next year, once you file" b={ils(y.carriedOut)} />}{y.saleProceeds != null && <Row a="Sales turnover" b={ils(y.saleProceeds)} />}
@@ -96,8 +99,8 @@ function Tax({ d }: { d: any }) {
   </>;
 }
 
-export default function WealthView() {
-  const [d, setD] = useState<any>(null), [err, setErr] = useState<string | null>(null), [tab, setTab] = useState<Tab>("overview"), { ask, toast } = useSafety();
+export default function WealthView({ at }: { at?: string }) {
+  const [d, setD] = useState<any>(null), [err, setErr] = useState<string | null>(null), [tab, setTab] = useState<Tab>(at === "ibi" || at === "shares" || at === "tax" ? at : "overview"), { ask, toast } = useSafety();
   const load = useCallback(() => api("wealth").then((x) => { setD(x); setErr(null); }).catch((e) => setErr(errMsg(e))), []);
   useEffect(() => { load(); }, [load]);
   const settings = async (b: object) => { try { await api("wealth/settings", { method: "PUT", body: b }); await load(); } catch (e) { setErr(errMsg(e)); } };
@@ -109,9 +112,9 @@ export default function WealthView() {
     {!d.ready ? <div className="card text-center !py-10" data-testid="wealth-empty"><p className="text-sm font-medium">Waiting for the first delivery</p><p className="text-xs mt-1 max-w-md mx-auto" style={muted}>Your company shares, IBI account, pension and loans will appear here, with what to sell, the tax, and picks that take all of it into account.</p></div> : <>
       <div className="card !p-6 flex items-end gap-6 flex-wrap" data-testid="wealth-hero"><div><p className="text-xs" style={muted}>{o.full ? "Net worth" : "Arrived so far"}</p><p className="stat-value !text-4xl mt-1">{ils(o.full ? o.netWorth : o.total)}</p>{o.full && <p className="text-xs mt-1.5" style={second}>{ils(o.total)} owned · {ils(o.debts)} owed</p>}</div>
         {r?.taxIfAllSoldNow > 1 && <div className="sm:ml-auto"><Stat label="Tax inside company shares" value={ils(r.taxIfAllSoldNow)} hint="if all were sold today" /></div>}</div>
-      <Seg label="Wealth pages" value={tab} onChange={setTab} testid={(x) => `wealth-${x}`} options={[["overview", "Overview"], ["shares", "Company shares"], ["tax", "Tax"]] as const} />
-      {tab === "overview" ? <Overview key={d.settings.limit} d={d} onSettings={settings} /> : tab === "shares" ? <Shares d={d} /> : <Tax d={d} />}
-      {tab !== "overview" && <details className="card !p-4 text-xs" data-testid="tax-notes"><summary className="cursor-pointer font-medium">Estimates for planning, not tax advice</summary><ul className="mt-3 space-y-1.5 list-disc pl-4" style={second}>
+      <Seg label="Wealth pages" value={tab} onChange={setTab} testid={(x) => `wealth-${x}`} options={[["overview", "Overview"], ["ibi", "IBI"], ["shares", "Company shares"], ["tax", "Tax"]] as const} />
+      {tab === "overview" ? <Overview key={d.settings.limit} d={d} onSettings={settings} /> : tab === "ibi" ? <RealAccount a={d.account} /> : tab === "shares" ? <Shares d={d} /> : <Tax d={d} />}
+      {(tab === "shares" || tab === "tax") && <details className="card !p-4 text-xs" data-testid="tax-notes"><summary className="cursor-pointer font-medium">Estimates for planning, not tax advice</summary><ul className="mt-3 space-y-1.5 list-disc pl-4" style={second}>
         {d.salary !== "known" && <li>{d.salary === "assumed" ? "Your salary is not known, so the highest bracket and the surtax are assumed." : "Your salary for the year is an estimate."}</li>}{arr<string>(d.notes).map((n) => <li key={n}>{n}</li>)}</ul>
         <p className="mt-3 flex gap-x-3 gap-y-1 flex-wrap">{arr(d.sources).map((s: any) => <a key={s.url} href={s.url} target="_blank" rel="noreferrer" className="underline" style={{ color: "var(--accent-light)" }}>{s.title}</a>)}</p></details>}
     </>}

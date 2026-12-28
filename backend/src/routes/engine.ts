@@ -24,7 +24,8 @@ import { BridgeError, deliverReview, reviewPacket, reviewPortfolio, reviewSource
 import { requireBridgeToken } from "../auth.js";
 import { jsonSchema } from "../wealth/format.js";
 import { deliveryStatus, eraseWealth, receive } from "../wealth/store.js";
-import { saveWealthSettings, wealthRule, wealthView } from "../wealth/view.js";
+import { followSecurities } from "../wealth/account.js";
+import { accountView, saveWealthSettings, wealthRule, wealthView } from "../wealth/view.js";
 import { paperMoney, pricesUpdatedAt, trackedSymbols, race } from "../engine/valuation.js";
 import { cleanNews, relevant } from "../data/newsFilter.js";
 import { cleanMaxStock, cleanMix } from "../engine/regions.js";
@@ -119,10 +120,14 @@ engine.post("/api/bridge/wealth", requireBridgeToken, (req, res, next) => wealth
   // the parser quotes the text it stumbled over, so its own message is not passed on
   if (e) return void res.status(e.type === "entity.too.large" ? 413 : 400).json({ status: "refused", error: e.type === "entity.too.large" ? "The delivery is larger than 2 MB." : "The body is not valid JSON." });
   next();
-}), priv(async (req, res) => { const r = await receive(req.body, ["1", "true"].includes(String(req.query.dryRun))); res.status(r.http).json(r.body); }));
+}), priv(async (req, res) => { const r = await receive(req.body, ["1", "true"].includes(String(req.query.dryRun))); res.status(r.http).json(r.body);
+  // a security the app has never seen gets its prices right away, not with the next refresh
+  if (req.body?.dataset === "ibi" && ["saved", "replaced"].includes((r.body as any).status)) for (const s of await followSecurities(req.body.data)) await refreshSymbol(s, 12, true).catch(() => console.warn("[wealth] no prices yet for a new holding"));
+}));
 
 // ---------- total wealth ----------
 engine.get("/api/wealth", priv(async (_req, res) => { res.set("Cache-Control", "no-store").json(await wealthView(await getProfile())); }));
+engine.get("/api/wealth/account", priv(async (_req, res) => { res.set("Cache-Control", "no-store").json({ account: await accountView() }); }));
 engine.put("/api/wealth/settings", priv(async (req, res) => { res.json({ settings: await saveWealthSettings(req.body) }); }));
 engine.delete("/api/wealth", priv(async (_req, res) => { res.json(await eraseWealth()); }));
 

@@ -8,6 +8,7 @@
 import { q, q1 } from "../db.js";
 import { addDays, latestUsdPrices, loadMatrix, type PriceMatrix } from "../data/prices.js";
 import { paperState } from "./learning.js";
+import { accountCurve, snapshots, symbolsOf } from "../wealth/account.js";
 import { followed } from "./switching.js";
 import { defaultName, fixedCurve, sinceSaved } from "./portfolios.js";
 
@@ -68,11 +69,14 @@ export async function race(limit = 5) {
   const f = await followed(), rows = await q<any>(`SELECT id, name, origin, weights, created_at, status, pinned FROM portfolio_targets WHERE archived_at IS NULL AND deleted_at IS NULL ORDER BY (id = $1) DESC, (status = 'active') DESC, pinned DESC, id DESC LIMIT $2`, [f?.id ?? 0, limit]);
   const mixes = await q<any>(`SELECT id, name, weights, created_at FROM candidate_mixes WHERE deleted_at IS NULL ORDER BY id LIMIT 1`);
   const all = [...rows.map((r) => ({ id: r.id as number | null, name: (r.name ?? defaultName(r)) as string, weights: r.weights, day: savedOn(r), followed: r.id === f?.id })), ...mixes.map((r) => ({ id: null, name: r.name as string, weights: r.weights, day: savedOn(r), followed: false }))];
-  if (!all.length) return { dates: [], series: [] };
-  const m = await loadMatrix({ start: addDays(all.map((a) => a.day).sort()[0], -10), symbols: [...new Set([...all.flatMap((a) => Object.keys(a.weights)), "SPY"])], includeInactive: true });
-  const start = (day: string) => { let i = -1; for (let t = 0; t < m.dates.length && m.dates[t] <= day; t++) i = t; return i; }, from = Math.min(...all.map((a) => start(a.day)).filter((i) => i >= 0)), spy = m.prices.SPY;
+  const real = await snapshots();
+  if (!all.length && !real.length) return { dates: [], series: [] };
+  const m = await loadMatrix({ start: addDays([...all.map((a) => a.day), ...real.map((r) => r.asOf)].sort()[0], -10), symbols: [...new Set([...all.flatMap((a) => Object.keys(a.weights)), ...real.flatMap((r) => symbolsOf(r.data)), "SPY"])], includeInactive: true });
+  const start = (day: string) => { let i = -1; for (let t = 0; t < m.dates.length && m.dates[t] <= day; t++) i = t; return i; }, own = real.length ? accountCurve(m, real) : null, from = Math.min(...[...all.map((a) => start(a.day)), own?.from ?? -1].filter((i) => i >= 0)), spy = m.prices.SPY;
   if (!Number.isFinite(from) || !spy?.[from]) return { dates: [], series: [] };
   const line = m.dates.map((_, t) => (t < from ? null : (100 * spy[t]!) / spy[from]!)), last = m.dates.length - 1;
   const series = all.flatMap((a) => { const i = start(a.day), c = i >= 0 ? fixedCurve(m, a.weights, i, false) : null; if (!c) return []; return [{ id: a.id, name: a.name, followed: a.followed, since: m.dates[i], ret: c.equity[c.equity.length - 1] - 1, gap: c.equity[c.equity.length - 1] - spy[last]! / spy[i]!, points: m.dates.slice(from).map((_, k) => (from + k < i ? null : line[i]! * c.equity[from + k - i])) }]; });
+  // the owner's real account runs along, so real and paper can be compared; only its growth is shown, never an amount
+  if (own?.moved) { const z = own.equity[own.equity.length - 1]; series.push({ id: null, name: "IBI account (real money)", followed: false, since: m.dates[own.from], ret: z - 1, gap: z - spy[last]! / spy[own.from]!, points: m.dates.slice(from).map((_, k) => (from + k < own.from ? null : line[own.from]! * own.equity[from + k - own.from])) }); }
   return { dates: m.dates.slice(from), series: [{ id: null, name: "SPY", followed: false, since: m.dates[from], ret: spy[last]! / spy[from]! - 1, gap: 0, points: line.slice(from) }, ...series] };
 }

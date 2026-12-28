@@ -3,10 +3,11 @@
  * shares to sell first and what tax that costs, and which losses are still worth taking this year.
  */
 import { q, getSetting, setSetting } from "../db.js";
-import { addDays, latestUsdPrices, today } from "../data/prices.js";
+import { addDays, latestUsdPrices, loadMatrix, today } from "../data/prices.js";
 import { FX_SYMBOL } from "../data/universe.js";
 import { riskyCap } from "../engine/strategies.js";
 import type { Ibi, NetWorth, Rsu } from "./format.js";
+import { accountCurve, gapOf, liveIbi, roughSaving, snapshots, symbolsOf, trusted, type Prices } from "./account.js";
 import { deliveryStatus, loadDocs, netWorthHistory, type Docs } from "./store.js";
 import { add, addMonths, emptyYear, extraTax, longTermFrom, lotTaxed, NOTES, realGain, rulesOf, SOURCES, taxableCapital, yearTax, type Lot, type Taxed, type Year } from "./tax.js";
 
@@ -20,7 +21,7 @@ export async function saveWealthSettings(b: any): Promise<WealthSettings> {
 export const TOO_OLD_DAYS = 120;
 
 const sum = <T>(l: T[], f: (x: T) => number) => l.reduce((a, x) => a + f(x), 0);
-export interface Market { price: Record<string, number>; fx: number; fxOn: (day: string) => number | null; avg30: (symbol: string, day: string) => number | null; assets: Record<string, { kind: string; asset_class: string }> }
+export interface Market extends Prices { priceDate?: Record<string, string>; fxOn: (day: string) => number | null; avg30: (symbol: string, day: string) => number | null; assets: Record<string, { kind: string; asset_class: string }> }
 
 /** Prices, exchange rates and the averages before each grant, all from the app's own price store. */
 export async function market(docs: Docs): Promise<Market | null> {
@@ -34,7 +35,8 @@ export async function market(docs: Docs): Promise<Market | null> {
     if (r.length >= 25) avg.set(k, sum(r, (x) => x.close) / r.length);
   }
   const assets = Object.fromEntries((await q<any>(`SELECT symbol, kind, asset_class FROM assets WHERE symbol = ANY($1)`, [symbols])).map((a) => [a.symbol, a]));
-  return { price: Object.fromEntries(Object.entries(px).map(([s, p]) => [s, p.price])), fx: fxRows[fxRows.length - 1].close, fxOn, avg30: (s, d) => avg.get(`${s}|${d}`) ?? null, assets };
+  const ibi = docs.ibi, then = ibi ? Object.fromEntries((await q<{ symbol: string; close: number }>(`SELECT DISTINCT ON (p.symbol) p.symbol, p.close::float8 / CASE WHEN a.currency = 'ILA' THEN 100 * $3::float8 ELSE 1 END AS close FROM prices p JOIN assets a USING (symbol) WHERE p.symbol = ANY($1) AND p.date <= $2::date AND p.date > $2::date - 12 ORDER BY p.symbol, p.date DESC`, [symbolsOf(ibi.data), ibi.asOf, fxOn(ibi.asOf) ?? 1])).map((r) => [r.symbol, r.close])) : {};
+  return { price: Object.fromEntries(Object.entries(px).map(([s, p]) => [s, p.price])), priceDate: Object.fromEntries(Object.entries(px).map(([s, p]) => [s, p.date])), then: ibi && fxOn(ibi.asOf) ? { price: then, fx: fxOn(ibi.asOf)! } : undefined, fx: fxRows[fxRows.length - 1].close, fxOn, avg30: (s, d) => avg.get(`${s}|${d}`) ?? null, assets };
 }
 
 const vests = (r: Rsu) => r.grants.flatMap((g) => g.vests.map((v) => ({ g, v })));
@@ -123,7 +125,9 @@ export function ibiView(d: Ibi, m: Market, thisYear: Year, year: number) {
 export function returnFor(year: number, docs: Parameters<typeof yearState>[1], m: Market) {
   const s = yearState(year, docs, m), r = rulesOf(year), c = taxableCapital(s.state), tax = yearTax(s.state, r), t = s.ibi;
   const foreignCredit = Math.min((t?.foreignTaxIls ?? 0) + s.dividends.foreignTax, r.capital * ((t?.dividendsIls ?? 0) + s.dividends.ils)), withheld = (t?.taxOnGainsIls ?? 0) + (t?.taxOnIncomeIls ?? 0) + s.rsu.withheldOnGains;
-  return { year, status: t?.status ?? null, through: t?.through ?? null, gains: s.state.gains, losses: s.state.losses, income: s.state.income, carriedIn: s.state.carriedIn, carriedInKnown: t?.lossCarriedInIls != null, shareSales: s.rsu,
+  // without the broker's tax figures and without any sale of company shares there is nothing to work out, and zeros would mislead
+  const known = !!t || Object.values(s.rsu).some((x) => x !== 0) || s.dividends.ils !== 0, shownLoss = !t && (docs.ibi?.realized ?? []).some((x) => x.year === year && x.net < 0);
+  return { year, known, shownLoss, status: t?.status ?? null, through: t?.through ?? null, gains: s.state.gains, losses: s.state.losses, income: s.state.income, carriedIn: s.state.carriedIn, carriedInKnown: t?.lossCarriedInIls != null, shareSales: s.rsu,
     taxable: c.taxable, due: tax.capitalTax, withheld, foreignCredit, balance: withheld + foreignCredit - tax.capitalTax, surtax: tax.surtax, salary: s.salary, carriedOut: c.unusedLoss + c.carryLeft, saleProceeds: t?.saleProceedsIls ?? null, settled: r.settled };
 }
 
@@ -140,7 +144,7 @@ export function overview(docs: { rsu: Rsu | null; ibi: Ibi | null; networth: Net
       if (p.symbol && employer.has(p.symbol)) b.employer += p.marketValueIls;
       else split(p.marketValueIls, p.equityShare ?? (p.kind === "stock" ? 1 : p.kind === "bond" || p.kind === "money_market" ? 0 : a ? Number(["equity", "reit"].includes(a.asset_class)) : null));
     }
-    b.safe += sum(docs.ibi!.cash, (c) => c.amountIls);
+    b.safe += sum(docs.ibi!.cash, (c) => c.amountIls); b.unknown += Math.max(0, gapOf(docs.ibi!));
   };
   const assets = (docs.networth?.assets ?? []).map((x) => {
     const own = x.covers && !used.has(x.covers) ? live[x.covers] : null;
@@ -161,9 +165,9 @@ export async function wealthRule(day = today()): Promise<WealthRule | null> {
   const s = await wealthSettings(); if (!s.use) return null;
   const docs = await loadDocs(); if (!docs.rsu || !docs.networth || docs.networth.asOf < addDays(day, -TOO_OLD_DAYS)) return null;
   const m = await market(docs); if (!m) return null;
-  const o = overview({ rsu: docs.rsu.data, ibi: docs.ibi?.data ?? null, networth: docs.networth.data }, m); if (o.financial <= 0) return null;
+  const ibi = docs.ibi ? liveIbi(docs.ibi.data, m) : null, o = overview({ rsu: docs.rsu.data, ibi, networth: docs.networth.data }, m); if (o.financial <= 0) return null;
   const v = rsuView(docs.rsu.data, m, day, emptyYear(), s.limit, o.financial);
-  const elsewhere = (x: string) => sum(docs.ibi?.data.positions.filter((p) => p.symbol === x) ?? [], (p) => p.marketValueIls) / o.financial;
+  const elsewhere = (x: string) => sum(ibi?.positions.filter((p) => p.symbol === x) ?? [], (p) => p.marketValueIls) / o.financial;
   return { avoid: v.companies.filter((c) => c.withNextYear != null && c.withNextYear + elsewhere(c.symbol) >= s.limit).map((c) => c.symbol).sort() };
 }
 
@@ -172,13 +176,33 @@ export async function wealthView(profile: { riskLevel: number }, day = today()) 
   const head = { settings, delivery: delivery.datasets, sources: SOURCES, notes: NOTES };
   if (!any) return { ready: false, ...head };
   const m = await market(docs); if (!m) return { ready: false, ...head, error: "No dollar rate is stored yet." };
-  const d = { rsu: docs.rsu?.data ?? null, ibi: docs.ibi?.data ?? null, networth: docs.networth?.data ?? null }, year = Number(day.slice(0, 4)), s = yearState(year, d, m), o = overview(d, m), rule = await wealthRule(day);
-  const years = [...new Set([...(d.ibi?.taxYears.map((t) => t.year) ?? []), year])].sort((a, b) => b - a).slice(0, 4);
+  const d = { rsu: docs.rsu?.data ?? null, ibi: docs.ibi ? liveIbi(docs.ibi.data, m) : null, networth: docs.networth?.data ?? null }, year = Number(day.slice(0, 4)), s = yearState(year, d, m), o = overview(d, m), rule = await wealthRule(day);
+  const years = [...new Set([...(d.ibi?.taxYears.map((t) => t.year) ?? []), ...(d.ibi?.realized ?? []).map((r) => r.year), year])].sort((a, b) => b - a).slice(0, 4);
   return {
-    ready: true, ...head, day, fx: m.fx, overview: o, history: await netWorthHistory(), risk: { level: profile.riskLevel, allows: riskyCap(profile.riskLevel), have: o.sharesPart }, rule,
+    ready: true, ...head, day, account: await accountView(day, docs, m), fx: m.fx, overview: o, history: await netWorthHistory(), risk: { level: profile.riskLevel, allows: riskyCap(profile.riskLevel), have: o.sharesPart }, rule,
     ruleOff: !settings.use ? "off" : !docs.rsu ? "no_rsu" : !docs.networth ? "no_networth" : docs.networth.asOf < addDays(day, -TOO_OLD_DAYS) ? "too_old" : null,
     rsu: d.rsu ? rsuView(d.rsu, m, day, s.state, settings.limit, o.full ? o.financial : null, s.baseSalary) : null,
     ibi: d.ibi ? ibiView(d.ibi, m, s.state, year) : null, returns: d.ibi || d.rsu ? years.map((y) => returnFor(y, d, m)) : [], salary: s.salary, year,
+  };
+}
+
+/** The real account as Home, Wealth and the comparison show it. Null until it was delivered once. */
+export async function accountView(day = today(), given?: Docs, market_?: Market | null) {
+  const docs = given ?? (await loadDocs()), doc = docs.ibi; if (!doc) return null;
+  const m = market_ ?? (await market({ ...docs, rsu: null })); if (!m) return null;
+  const d = liveIbi(doc.data, m), gap = gapOf(doc.data), snaps = await snapshots(), year = Number(day.slice(0, 4));
+  const matrix = await loadMatrix({ start: addDays(snaps[0].asOf, -20), symbols: [...new Set([...snaps.flatMap((s) => symbolsOf(s.data)), "SPY"])], includeInactive: true }), c = accountCurve(matrix, snaps), spy = matrix.prices.SPY, T = matrix.dates.length - 1;
+  const positions = d.positions.map((p, i) => {
+    const live = trusted(doc.data.positions[i], m), rate = p.currency === "ILS" ? 1 : p.currency === "USD" ? m.fx : null;
+    const value = rate ? p.marketValueIls / rate : p.marketValue ?? null, gain = value != null && p.costBasis != null ? value - p.costBasis : null;
+    return { symbol: p.symbol, name: p.name, kind: p.kind, currency: p.currency, quantity: p.quantity, cost: p.costBasis, value, valueIls: p.marketValueIls, gain, ret: gain != null && p.costBasis! > 0 ? gain / p.costBasis! : null, live, priceDate: live ? m.priceDate?.[p.symbol!] ?? null : doc.asOf };
+  }).sort((a, b) => b.valueIls - a.valueIls);
+  const days = c?.moved ? c.equity.length - 1 : 0;
+  return {
+    name: "IBI account", asOf: doc.asOf, receivedAt: doc.receivedAt, source: doc.source, verifiedBy: doc.verifiedBy, complete: doc.complete && !gap, fx: m.fx,
+    reportedIls: doc.data.totalValueIls, valueIls: d.totalValueIls, listedIls: d.totalValueIls - gap, gapIls: gap, cash: d.cash, positions, realized: [...(d.realized ?? [])].sort((a, b) => b.year - a.year),
+    since: { start: c ? matrix.dates[c.from] : null, days, ret: days ? c!.equity[c!.equity.length - 1] - 1 : 0, spy: days && spy?.[c!.from] && spy[T] ? spy[T]! / spy[c!.from]! - 1 : null },
+    saving: roughSaving(d, m.fx, year), priceDate: positions.map((p) => p.priceDate).filter((x): x is string => !!x).sort()[0] ?? null,
   };
 }
 

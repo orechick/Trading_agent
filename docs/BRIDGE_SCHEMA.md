@@ -110,6 +110,14 @@ The figures in the examples below are invented.
 - `taxYears`: please send both 2025 and 2026. `status` is `final` once form 867 is out, with `through` on December 31.
 - `lossCarriedInIls`: losses from earlier years confirmed by a **filed** return. Send 0 only when that is confirmed.
 
+Optional fields, for what the account page shows before the tax reports are in:
+- `marketValue` on a position and `amount` on a cash line: the same figure in its own currency. With `amount`, foreign cash follows the exchange rate.
+- `realized`: the results the broker displays, in their own currency. `gains` and `losses` are `null` when only the net is known. Never convert these into `taxYears`: the app shows them as they are and works out no tax from them.
+```text
+"realized": [{ "year": 2026, "currency": "USD", "through": "2026-12-20", "net": 800, "gains": 1000, "losses": 200, "note": null }]
+```
+- List **every** holding, money-market and shekel funds included. When positions and cash do not add up to `totalValueIls`, send `"complete": false`. The app then shows the difference to the owner as not listed.
+
 ## 3. `networth`
 ```json
 {
@@ -136,6 +144,7 @@ The figures in the examples below are invented.
 - `income`: taxable salary for 2025 and 2026, without amounts from share sales. It decides the tax bracket. If it is empty, the app assumes the highest one.
 
 ## What the app does with it
+- **IBI account:** shown on Home as real money, apart from the paper portfolios, and in full under Wealth. Between deliveries the app uses its own closing prices, but only for a holding whose price agrees with the statement. The result is measured in dollars from the first delivery, next to SPY, and money paid in or taken out does not count as a gain or a loss. The app never trades this account.
 - **Wealth tab:** net worth, where the risk is, which company shares to sell and when with the estimated tax, the figures for the annual return, and losses worth taking before December 31.
 - **Nightly portfolio:** leaves out a company that is above the owner's limit (10% to start with) and keeps shares that move closely with it to 15% together. Needs `rsu` and a `networth` younger than 120 days.
 - **Privacy:** the figures stay in the app's own database table. They are not sent to Gemini or any other outside service, not included in the daily review, and not written to logs. The owner can erase all of it in the Wealth tab.
