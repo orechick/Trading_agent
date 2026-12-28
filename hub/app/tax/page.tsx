@@ -5,7 +5,7 @@ import { setDeadline, toggleTaxItem } from "@/lib/actions";
 import { currentMonth, dateLabel, ils, today } from "@/lib/format";
 import { netWorth } from "@/lib/queries";
 import { daysTo, holdings } from "@/lib/rsu";
-import { TAX_FIELDS, checklist, deadlines, filingYear, positions, taxReports } from "@/lib/taxcentre";
+import { TAX_FIELDS, brokerSales, checklist, deadlines, filingYear, positions, taxReports } from "@/lib/taxcentre";
 
 const money = (n: number, currency: string) => (currency === "USD" ? `$${Math.round(n).toLocaleString("en-US")}` : ils(n));
 
@@ -13,10 +13,10 @@ export default async function TaxPage() {
   const year = filingYear();
   const thisYear = Number(currentMonth().slice(0, 4));
   const now = today();
-  const [reports, pos, list, dates, items, nw] = await Promise.all([taxReports(), positions(), holdings(), deadlines(), checklist(year), netWorth()]);
+  const [reports, pos, list, dates, items, nw, trades] = await Promise.all([taxReports(), positions(), holdings(), deadlines(), checklist(year), netWorth(), brokerSales()]);
   const brokers = nw.accounts.filter((a) => a.kind === "brokerage" || a.kind === "rsu");
   const losers = pos.filter((p) => p.gain !== null && p.gain < 0);
-  const unknownCost = pos.filter((p) => p.gain === null && p.symbol !== "CASH").length;
+  const unknownCost = pos.filter((p) => p.gain === null && !p.symbol.startsWith("CASH")).length;
   const vestYears = new Map<string, { shares: Map<string, number>; value: number }>();
   for (const h of list) for (const v of h.coming) {
     const y = v.vest_on.slice(0, 4);
@@ -81,6 +81,14 @@ export default async function TaxPage() {
             );
           }))}
         </tbody></table>
+        {reports.filter((r) => r.note && r.year >= thisYear - 1).map((r) => <p key={`${r.account_id}:${r.year}`} className="mt-3 text-sm text-warn"><span className="font-medium">{r.account} {r.year}:</span> {r.note}</p>)}
+        {trades.length ? (
+          <details className="mt-3"><summary className="cursor-pointer text-sm font-medium text-brand">מכירות בתיק המסחר, להשוואה מול 867 ({trades.length})</summary>
+            <table className="tbl mt-2"><thead><tr><th>תאריך</th><th>נייר</th><th>כמות</th><th>תמורה</th><th>רווח או הפסד</th></tr></thead><tbody>
+              {trades.map((t) => <tr key={t.id}><td>{dateLabel(t.sold_on)}</td><td><bdi>{t.symbol}</bdi>{t.note ? <div className="text-xs text-warn">{t.note}</div> : null}</td><td>{t.quantity === null ? "—" : t.quantity.toLocaleString("he-IL")}</td><td>{t.proceeds === null ? "—" : <bdi>{money(t.proceeds, t.currency)}</bdi>}</td><td><bdi className={t.gain < 0 ? "text-neg" : "text-pos"}>{money(t.gain, t.currency)}</bdi></td></tr>)}
+            </tbody></table>
+          </details>
+        ) : null}
       </div>
 
       {sales.size ? (

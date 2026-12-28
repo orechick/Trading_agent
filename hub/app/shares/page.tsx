@@ -4,14 +4,20 @@ import { Chip, Empty, Fold, Money, PageHeader, Stat } from "@/components/ui";
 import { addVests, deleteSale, deleteVest, recordSale, setShares } from "@/lib/actions";
 import { getSetting } from "@/lib/db";
 import { dateLabel, ils, pct, today } from "@/lib/format";
+import { netWorth } from "@/lib/queries";
 import { daysTo, exposure, holdings } from "@/lib/rsu";
+import { positions } from "@/lib/taxcentre";
 
 const count = (n: number) => n.toLocaleString("he-IL", { maximumFractionDigits: 1 });
 const usd = (n: number | null) => (n === null ? "חסר" : `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`);
 
 export default async function SharesPage() {
   const list = await holdings();
-  const [exp, rateOn] = await Promise.all([exposure(list), getSetting<string | null>("usd_ils_on", null)]);
+  const [exp, rateOn, pos, nw] = await Promise.all([
+    exposure(list), getSetting<string | null>("usd_ils_on", null), positions(), netWorth(),
+  ]);
+  // Accounts that hold only cash next to employer stock are already shown on that stock's card.
+  const trading = nw.accounts.filter((a) => a.kind === "brokerage" && pos.some((p) => p.account_id === a.id && !p.symbol.startsWith("CASH")));
   const now = today();
   const unsure = list.filter((h) => !h.verified).map((h) => h.account.symbol).join(", ");
   const settled = list.filter((h) => h.settled).map((h) => h.account.symbol).join(", ");
@@ -118,6 +124,19 @@ export default async function SharesPage() {
           </tbody></table>
         ) : <p className="text-sm text-muted">{[unknown && `לוח ההבשלה של ${unknown} עוד לא התקבל.`, settled && `ל-${settled} אין הבשלות נוספות.`].filter(Boolean).join(" ")}</p>}
       </div>
+
+      {trading.map((a) => (
+        <div key={a.id} className="card mt-4 overflow-x-auto">
+          <div className="card-title">{a.name}: {ils(a.value_ils)} <span className="text-sm font-normal text-muted">נכון ל-{dateLabel(a.as_of)}</span></div>
+          <table className="tbl"><thead><tr><th>אחזקה</th><th>כמות</th><th>שווי</th><th>עלות</th><th>רווח או הפסד</th></tr></thead><tbody>
+            {pos.filter((p) => p.account_id === a.id).map((p) => {
+              const m = (n: number) => (p.currency === "USD" ? usd(n) : ils(n));
+              return <tr key={p.symbol}><td>{p.symbol.startsWith("CASH") ? `מזומן ב${p.currency === "USD" ? "דולר" : "שקל"}` : <bdi>{p.symbol}</bdi>}</td><td>{p.quantity === null ? "—" : count(p.quantity)}</td><td><bdi>{m(p.value)}</bdi></td><td>{p.cost === null ? "—" : <bdi>{m(p.cost)}</bdi>}</td><td>{p.gain === null ? "—" : <bdi className={p.gain < 0 ? "text-neg" : "text-pos"}>{m(p.gain)}</bdi>}</td></tr>;
+            })}
+          </tbody></table>
+          {a.broker_note ? <p className="mt-3 text-sm text-warn">{a.broker_note}</p> : null}
+        </div>
+      ))}
 
       {list.some((h) => h.grants.length) ? (
         <div className="card mt-4 overflow-x-auto">

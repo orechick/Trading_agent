@@ -3,7 +3,7 @@ import { q, q1, transaction } from "./db";
 import { today } from "./format";
 import { FUND_KINDS, providerName, type FundDetails } from "./funds";
 import { mergeHome } from "./home";
-import { shareDrift, syncShares, LIQUID_KINDS, isSymbol, writeSnapshot } from "./investments";
+import { fxRate, shareDrift, syncShares, LIQUID_KINDS, isSymbol, writeSnapshot } from "./investments";
 import { LOAN_KINDS } from "./loans";
 
 export const SCHEMA_VERSION = 1;
@@ -247,13 +247,13 @@ async function saveTax(ctx: Ctx, r: Reader, accountId: number, asOf: string): Pr
     const x = new Reader(t);
     const year = x.need("year", x.num("year", { min: 2015, max: 2100 }));
     await q(
-      `INSERT INTO tax_reports (account_id, year, currency, realised_gain, realised_loss, tax_withheld, dividends, dividend_tax, interest, loss_carried, form_867, as_of, pulled_on, source)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+      `INSERT INTO tax_reports (account_id, year, currency, realised_gain, realised_loss, tax_withheld, dividends, dividend_tax, interest, loss_carried, form_867, as_of, pulled_on, source, note)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
        ON CONFLICT (account_id, year) DO UPDATE SET currency = EXCLUDED.currency, realised_gain = EXCLUDED.realised_gain, realised_loss = EXCLUDED.realised_loss, tax_withheld = EXCLUDED.tax_withheld,
          dividends = EXCLUDED.dividends, dividend_tax = EXCLUDED.dividend_tax, interest = EXCLUDED.interest, loss_carried = EXCLUDED.loss_carried, form_867 = EXCLUDED.form_867,
-         as_of = EXCLUDED.as_of, pulled_on = EXCLUDED.pulled_on, source = EXCLUDED.source`,
+         as_of = EXCLUDED.as_of, pulled_on = EXCLUDED.pulled_on, source = EXCLUDED.source, note = EXCLUDED.note`,
       [accountId, year, x.text("currency", 3, false) ?? "ILS", x.num("realisedGain", { min: 0 }), x.num("realisedLoss", { min: 0 }), x.num("taxWithheld", { min: 0 }), x.num("dividends", { min: 0 }), x.num("dividendTax", { min: 0 }),
-        x.num("interest", { min: 0 }), x.num("lossCarriedForward", { min: 0 }), x.bool("form867Received", true), asOf, ctx.pulledOn, ctx.source],
+        x.num("interest", { min: 0 }), x.num("lossCarriedForward", { min: 0 }), x.bool("form867Received", true), asOf, ctx.pulledOn, ctx.source, x.text("note", 500, false)],
     );
     r.missing.push(...x.missing.map((m) => `tax ${year}: ${m}`));
   }
@@ -384,23 +384,35 @@ async function brokerage(ctx: Ctx, r: Reader): Promise<Partial<ItemResult>> {
     await q("DELETE FROM positions WHERE account_id = $1", [a.id]);
     let sum = 0;
     const gaps = new Set<string>();
+    const usd = await fxRate("USD");
     for (const p of positions) {
       const x = new Reader(p);
       const value = x.need("value", x.num("value"));
       const cur: string = x.text("currency", 3, false) ?? currency;
-      if (cur === currency) sum += value; else sum = NaN;
       const cash = x.o.symbol === "CASH";
+      const rate = cur === currency ? 1 : cur === "USD" ? usd : usd && 1 / usd;
+      sum += rate ? value * rate : NaN;
       const cost = x.num("costBasis", { min: 0, want: !cash });
       await q(
         `INSERT INTO positions (account_id, symbol, name, quantity, value, currency, cost, gain, as_of) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
          ON CONFLICT (account_id, symbol) DO UPDATE SET quantity = positions.quantity + EXCLUDED.quantity, value = positions.value + EXCLUDED.value, cost = positions.cost + EXCLUDED.cost, gain = positions.gain + EXCLUDED.gain`,
-        [a.id, x.need("symbol", x.text("symbol", 24)), x.text("name", 80, false), x.num("quantity", { want: !cash }), value, cur, cost, x.num("unrealisedGain", { want: false }) ?? (cost === null ? null : value - cost), asOf],
+        // Cash is one row per currency.
+        [a.id, cash && cur !== currency ? `CASH ${cur}` : x.need("symbol", x.text("symbol", 24)), x.text("name", 80, false), x.num("quantity", { want: !cash }), value, cur, cost, x.num("unrealisedGain", { want: false }) ?? (cost === null ? null : value - cost), asOf],
       );
       x.missing.forEach((m) => gaps.add(`positions.${m}`));
     }
     r.missing.push(...gaps);
     if (total !== null && Number.isFinite(sum) && Math.abs(sum - total) > Math.max(1, total * 0.01)) warnings.push(`positions add up to ${Math.round(sum)}, totalValue is ${Math.round(total)}`);
   }
+  const note = r.text("note", 500, false);
+  if (note) await q("UPDATE investment_accounts SET broker_note = $2 WHERE id = $1", [a.id, note]);
+  const sales = r.list("sales").map((s) => {
+    const x = new Reader(s);
+    return [a.id, x.need("saleDate", x.day("saleDate", { future: false })), x.need("symbol", x.text("symbol", 24)), x.num("quantity", { want: false }), x.num("proceeds", { want: false }), x.need("realisedGain", x.num("realisedGain")), x.text("currency", 3, false) ?? currency, x.text("note", 300, false)] as const;
+  });
+  // The years that were sent are replaced whole, so sending the same pull twice changes nothing.
+  if (sales.length) await q("DELETE FROM broker_sales WHERE account_id = $1 AND extract(year FROM sold_on) = ANY($2::int[])", [a.id, [...new Set(sales.map((s) => Number(s[1].slice(0, 4))))]]);
+  for (const s of sales) await q("INSERT INTO broker_sales (account_id, sold_on, symbol, quantity, proceeds, gain, currency, note) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", [...s]);
   await saveTax(ctx, r, a.id, asOf);
   const status = total === null ? "saved" : await saveValue(ctx, a, total, asOf, null);
   // Days the Hub filled in with the previous cash amount give way to the new one.

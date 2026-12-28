@@ -90,6 +90,8 @@ Every section is optional. Send only what was pulled.
       { "symbol": "SMH", "name": "VanEck Semiconductor", "quantity": 10, "value": 17000, "currency": "ILS", "costBasis": 15000 },
       { "symbol": "CASH", "value": 83000, "currency": "ILS" }
     ],
+    "note": "optional: shown under the account, for example a gap the site itself does not explain",
+    "sales": [{ "saleDate": "2026-05-07", "symbol": "ABC", "quantity": 5, "proceeds": 1000, "realisedGain": 100, "currency": "USD", "note": "optional" }],
     "tax": [
       { "year": 2025, "currency": "ILS", "realisedGain": 0, "realisedLoss": 0, "taxWithheld": 0, "dividends": 0, "dividendTax": 0, "interest": 0, "lossCarriedForward": 0, "form867Received": true },
       { "year": 2026, "currency": "ILS", "realisedGain": 0, "realisedLoss": 0, "taxWithheld": 0, "dividends": 0, "dividendTax": 0, "interest": 0, "lossCarriedForward": 0, "form867Received": false }
@@ -113,7 +115,7 @@ Every section is optional. Send only what was pulled.
 | `providerTotals` | `provider`, `total` | `fundsComplete: true` only when `funds` lists every fund of that provider. Funds left out are then set to 0, provided the list adds up to the total within 1% |
 | `loans` | `externalRef`, `name`, `kind` | `kind`: `pension_loan`, `car`, `bank`, `other`. `closed: true` ends a loan. The mortgage comes from RiseUp |
 | `rsu` | `symbol`, `broker`, `vestedSharesHeld`; per grant `grantRef`; per vest `vestDate`, `shares`; per sale `saleRef`, `saleDate`, `shares` | `vestedSharesHeld` excludes unvested and sold shares. `unvestedShares: 0` means nothing is left to vest; leave it out when the site does not say. `sharesVested` per grant is enough when the site does not list past vest dates. `sellableFrom` is the first day a closed trading window reopens. `salesComplete: true` replaces every stored sale with this list. `ordinaryIncomeUsd` and `capitalGainUsd` are the section 102 split on the trustee's sale confirmation, and `realisedGainUsd` is the gain the broker shows. `note` is shown next to the stock. `tax` has the same fields as under `brokerage` |
-| `brokerage` | `provider`; per position `symbol`, `value`; per tax row `year` | `currency`: `ILS`, `USD` |
+| `brokerage` | `provider`; per position `symbol`, `value`; per tax row `year` | `currency`: `ILS`, `USD`. `realisedLoss` is a positive number. `sales` replaces every stored sale of the years it contains, so send a year whole. Each tax row and each sale accepts a `note`; use it for figures that contradict each other instead of choosing one. Cash in two currencies is two `CASH` rows |
 | `deadlines` | `key`, `title`, `dueDate` | |
 | `home.comparables` | `label`, `kind`, and `perSqm` or `price` with `sizeSqm`. An asking price may come without a size | `kind`: `deal`, `area` (the same street), `city` (wider average), `asking`. Only `deal` and `area` set the range. `checked: true` only if the page itself was read |
 

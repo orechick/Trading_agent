@@ -468,6 +468,19 @@ CREATE TABLE IF NOT EXISTS hub.tax_reports (
   source text NOT NULL,
   PRIMARY KEY (account_id, year)
 );
+ALTER TABLE hub.tax_reports ADD COLUMN IF NOT EXISTS note text;
+-- Sales in a brokerage account, as the broker's history shows them. Kept to check form 867 against.
+CREATE TABLE IF NOT EXISTS hub.broker_sales (
+  id serial PRIMARY KEY,
+  account_id integer NOT NULL REFERENCES hub.investment_accounts(id) ON DELETE CASCADE,
+  sold_on date NOT NULL,
+  symbol text NOT NULL,
+  quantity numeric(18,4),
+  proceeds numeric(16,2),
+  gain numeric(16,2) NOT NULL,
+  currency text NOT NULL,
+  note text
+);
 
 CREATE TABLE IF NOT EXISTS hub.deadlines (
   key text PRIMARY KEY,

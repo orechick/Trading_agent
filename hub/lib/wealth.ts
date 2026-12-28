@@ -6,7 +6,7 @@ import { homeData, valueHome } from "./home";
 import { debtGaps } from "./loans";
 import { baseline, knownOn, netWorth, projection } from "./queries";
 import { exposure, holdings } from "./rsu";
-import { deadlines, positions, taxReports } from "./taxcentre";
+import { brokerSales, deadlines, positions, taxReports } from "./taxcentre";
 
 const r = Math.round;
 const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -49,7 +49,7 @@ export async function saveWealthSnapshot(): Promise<void> {
 
 /** The household as data, for the Trading Agent's tax and investment optimisation. Unknown figures are null. */
 export async function household() {
-  const [nw, plan, list, tax, pos, dates, home] = await Promise.all([netWorth(), decision(), holdings(), taxReports(), positions(), deadlines(), homeData()]);
+  const [nw, plan, list, tax, pos, dates, home, trades] = await Promise.all([netWorth(), decision(), holdings(), taxReports(), positions(), deadlines(), homeData(), brokerSales()]);
   const exp = await exposure(list);
   const v = valueHome(home);
   return {
@@ -81,8 +81,9 @@ export async function household() {
       usdIls: r1(h.rate * 1000) / 1000, optionalRecheckOn: h.recheckOn,
     })),
     concentration: { employerStockPctOfInvested: r1(exp.ofInvested), employerStockPctOfNetWorth: r1(exp.ofNet), directUsdPctOfInvested: r1(exp.usdOfInvested) },
-    brokerage: nw.accounts.filter((a) => a.kind === "brokerage").map((a) => ({ name: a.name, provider: a.provider, valueIls: r(a.value_ils), asOf: a.as_of, positions: pos.filter((p) => p.account_id === a.id).map((p) => ({ symbol: p.symbol, quantity: p.quantity, value: p.value, currency: p.currency, costBasis: p.cost, unrealisedGain: p.gain })) })),
-    tax: tax.map((t) => ({ account: t.account, year: t.year, currency: t.currency, realisedGain: t.realised_gain, realisedLoss: t.realised_loss, taxWithheld: t.tax_withheld, dividends: t.dividends, dividendTax: t.dividend_tax, interest: t.interest, lossCarriedForward: t.loss_carried, form867Received: t.form_867, asOf: t.as_of })),
+    brokerage: nw.accounts.filter((a) => a.kind === "brokerage").map((a) => ({ name: a.name, provider: a.provider, valueIls: r(a.value_ils), asOf: a.as_of, note: a.broker_note, positions: pos.filter((p) => p.account_id === a.id).map((p) => ({ symbol: p.symbol, quantity: p.quantity, value: p.value, currency: p.currency, costBasis: p.cost, unrealisedGain: p.gain })) })),
+    tax: tax.map((t) => ({ account: t.account, year: t.year, currency: t.currency, realisedGain: t.realised_gain, realisedLoss: t.realised_loss, taxWithheld: t.tax_withheld, dividends: t.dividends, dividendTax: t.dividend_tax, interest: t.interest, lossCarriedForward: t.loss_carried, form867Received: t.form_867, asOf: t.as_of, note: t.note })),
+    brokerageSales: trades.map((t) => ({ account: t.account, date: t.sold_on, symbol: t.symbol, quantity: t.quantity, proceeds: t.proceeds, realisedGain: t.gain, currency: t.currency, note: t.note })),
     deadlines: dates.filter((d) => !d.done).map((d) => ({ title: d.title, dueDate: d.due_on, note: d.note })),
     capacity: { additionalMonthlyInvestable: r(plan.toInvest), lumpSumInvestable: r(plan.cap.lumpSumAvailable), typicalIncome: r(plan.cap.baseline.income), typicalExpense: r(plan.cap.baseline.expense), emergencyGap: r(plan.cap.emergencyGap) },
   };

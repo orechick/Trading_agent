@@ -3,7 +3,7 @@ import { currentMonth } from "./format";
 
 export interface TaxReport {
   account_id: number; account: string; year: number; currency: string; realised_gain: number | null; realised_loss: number | null; tax_withheld: number | null;
-  dividends: number | null; dividend_tax: number | null; interest: number | null; loss_carried: number | null; form_867: boolean | null; as_of: string; source: string;
+  dividends: number | null; dividend_tax: number | null; interest: number | null; loss_carried: number | null; form_867: boolean | null; as_of: string; source: string; note: string | null;
 }
 const NUMS = ["realised_gain", "realised_loss", "tax_withheld", "dividends", "dividend_tax", "interest", "loss_carried"] as const;
 export const TAX_FIELDS: Record<(typeof NUMS)[number], string> = {
@@ -26,6 +26,14 @@ export async function positions(): Promise<Position[]> {
     `SELECT p.*, to_char(p.as_of, 'YYYY-MM-DD') AS as_of, a.name AS account FROM positions p JOIN investment_accounts a ON a.id = p.account_id WHERE a.active ORDER BY p.value DESC`);
   const n = (v: unknown) => (v === null ? null : Number(v));
   return rows.map((r) => ({ ...(r as unknown as Position), quantity: n(r.quantity), value: Number(r.value), cost: n(r.cost), gain: n(r.gain) }));
+}
+
+export interface BrokerSale { id: number; account_id: number; account: string; sold_on: string; symbol: string; quantity: number | null; proceeds: number | null; gain: number; currency: string; note: string | null }
+export async function brokerSales(): Promise<BrokerSale[]> {
+  const rows = await q<Record<string, unknown>>(
+    `SELECT s.*, to_char(s.sold_on, 'YYYY-MM-DD') AS sold_on, a.name AS account FROM broker_sales s JOIN investment_accounts a ON a.id = s.account_id WHERE a.active ORDER BY s.sold_on DESC, s.id`);
+  const n = (v: unknown) => (v === null ? null : Number(v));
+  return rows.map((r) => ({ ...(r as unknown as BrokerSale), quantity: n(r.quantity), proceeds: n(r.proceeds), gain: Number(r.gain) }));
 }
 
 /** The year being prepared for: this one, or last year's until its return is usually filed. */
