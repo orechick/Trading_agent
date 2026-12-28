@@ -1,7 +1,7 @@
 import { getSetting, q, q1, setSetting } from "../db.js";
 import { getProviders, allProviders, type Bar, type LiveQuote } from "./providers.js";
 import { memberDays } from "./members.js";
-import { listAssets, FX_SYMBOL, INDEX_SYMBOL, SERIES, type Asset } from "./universe.js";
+import { DEFAULT_UNIVERSE, listAssets, FX_SYMBOL, INDEX_SYMBOL, SERIES, type Asset } from "./universe.js";
 
 const DAY = 86400000;
 /** Sessions a price may be carried forward past its last real bar. */
@@ -58,7 +58,20 @@ const SERIES_ONLY = new Set(SERIES.map((x) => x.symbol));
  * Adjusted closes are restated when a dividend is paid, so an incremental fetch whose
  * overlap disagrees with what is stored triggers a full reload instead of a splice.
  */
-export async function refreshSymbol(symbol: string, years = symbol === INDEX_SYMBOL ? 31 : 12, force = false): Promise<RefreshResult> {
+/** Funds and the exchange rate go back far enough for a test that includes the crash of 2008. */
+export const LONG_FROM = "2004-07-01";
+const LONG = new Set([FX_SYMBOL, ...DEFAULT_UNIVERSE.filter((a) => a.kind === "etf").map((a) => a.symbol)]);
+const yearsFor = (symbol: string) => (symbol === INDEX_SYMBOL ? 31 : LONG.has(symbol) ? (Date.now() - Date.parse(LONG_FROM)) / (365.25 * DAY) : 12);
+/** Load the early years of funds that were stored before they were needed. Each is asked once. */
+export async function loadLongHistory(): Promise<string[]> {
+  const done = new Set(await getSetting<string[]>("long_history", [])), out: string[] = [];
+  for (const s of (await listAssets()).map((a) => a.symbol).concat(FX_SYMBOL).filter((x) => LONG.has(x) && !done.has(x))) {
+    const r = await refreshSymbol(s, undefined, true); if (!r.ok) continue;
+    out.push(s); done.add(s); await setSetting("long_history", [...done]);
+  }
+  return out;
+}
+export async function refreshSymbol(symbol: string, years = yearsFor(symbol), force = false): Promise<RefreshResult> {
   const have = await q1<{ last: string | null; n: number; role: string | null }>("SELECT max(date) AS last, count(*)::int AS n, (SELECT role FROM assets WHERE symbol=$1) AS role FROM prices WHERE symbol=$1", [symbol]);
   // the backup providers allow a few calls a minute, so they are kept for what can be held
   const freeOnly = (have?.role != null && have.role !== "pick") || (SERIES_ONLY.has(symbol) && symbol !== INDEX_SYMBOL && symbol !== FX_SYMBOL);
@@ -77,6 +90,10 @@ export async function refreshSymbol(symbol: string, years = symbol === INDEX_SYM
         const map = new Map(stored.map((r) => [r.date, r.close]));
         const restated = bars.some((b) => { const s = map.get(b.date); return s != null && Math.abs(b.close / s - 1) > 0.0005; });
         if (restated) { bars = await p.history(symbol, fullFrom); replace = true; }
+      }
+      if (replace && LONG.has(symbol) && bars.length) {   // a source with a shorter memory must not cost the early years: they stay, on the new scale
+        const old = await q<{ date: string; close: number }>("SELECT date, close FROM prices WHERE symbol=$1 AND date <= $2 ORDER BY date", [symbol, bars[0].date]), joint = old[old.length - 1];
+        if (joint?.date === bars[0].date && joint.close > 0) bars = [...old.slice(0, -1).map((b) => ({ date: b.date, close: (b.close * bars[0].close) / joint.close })), ...bars];
       }
       await storeBars(symbol, bars, p.name, replace);
       await logFetch(symbol, p.name, true, bars.length);

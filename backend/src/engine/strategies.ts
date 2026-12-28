@@ -10,14 +10,15 @@ export type Family =
   | "equal_weight" | "fixed_mix" | "inverse_vol" | "risk_parity" | "min_variance"
   | "max_utility" | "momentum" | "dual_momentum" | "trend" | "blend" | "ml_ridge"
   | "pso" | "cem" | "schur_hrp" | "ml_ensemble"
-  | "jump_regime" | "rank_boost" | "sharpe_net" | "ml_adaptive";
+  | "jump_regime" | "rank_boost" | "sharpe_net" | "ml_adaptive"
+  | "core";
 
 /** Plain names for the method picker. */
 export const FAMILY_LABELS: Record<Family, string> = {
   equal_weight: "Equal weight", fixed_mix: "Fixed mix", inverse_vol: "Inverse volatility", risk_parity: "Risk parity", min_variance: "Minimum variance",
   max_utility: "Mean-variance", momentum: "Momentum", dual_momentum: "Dual momentum", trend: "Trend filter", blend: "Blend", ml_ridge: "Machine learning: ridge",
   pso: "Particle swarm (PSO)", cem: "Cross-entropy method (CEM)", schur_hrp: "Hierarchical risk parity (Schur)", ml_ensemble: "Machine learning: ensemble",
-  jump_regime: "Bull/bear regimes (jump model)", rank_boost: "Learning to rank (LambdaMART)", sharpe_net: "Neural network (LSTM on Sharpe)", ml_adaptive: "Self-selecting model (ATOMS)",
+  jump_regime: "Bull/bear regimes (jump model)", rank_boost: "Learning to rank (LambdaMART)", sharpe_net: "Neural network (LSTM on Sharpe)", ml_adaptive: "Self-selecting model (ATOMS)", core: "Index core",
 };
 
 export interface StrategySpec {
@@ -133,7 +134,7 @@ const trailingReturn = (prices: number[][], i: number, lookback: number, skip = 
 export function requiredHistory(spec: StrategySpec): number {
   const p = spec.params;
   if (spec.family === "trend") return (p.sma ?? 200) + 5;
-  if (spec.family === "equal_weight" || spec.family === "fixed_mix") return 30;
+  if (spec.family === "equal_weight" || spec.family === "fixed_mix" || spec.family === "core") return 30;
   if (spec.family === "rank_boost" || spec.family === "sharpe_net" || spec.family === "ml_adaptive") return LEARNER_HISTORY + 5;
   if (spec.family === "ml_ridge" || spec.family === "ml_ensemble") return ML_FEATURE_LOOKBACK + (p.horizon ?? 21) + (p.train ?? 378) + 5;
   return (p.lookback ?? 126) + (p.skip ?? 0) + 5;
@@ -217,6 +218,7 @@ export function computeWeights(spec: StrategySpec, w: Window): number[] {
 
   const holdable = () => { const keep = new Set(screen(w, mask.map((m, i) => (m ? i : -1)).filter((i) => i >= 0), 40)); return mask.map((_, i) => keep.has(i)); };
   switch (spec.family) {
+    case "core": return capAndNormalize(w.symbols.map((s) => (s === "SPY" ? 1 - (p.nasdaq ?? 0) : s === "QQQ" ? p.nasdaq ?? 0 : 0)), cap);   // inside a blend: the share part alone
     // rules that would hold everything stay at a number of positions a private account can actually buy
     case "equal_weight":
       return capAndNormalize(holdable().map((m) => (m ? 1 : 0)), cap);

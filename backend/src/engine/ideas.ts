@@ -2,6 +2,7 @@
  * Ideas from outside the optimiser, measured on this app's own prices: a ranked board of candidate mixes over one
  * fixed window, and a log of analyst picks. Everything is in dollars, with dividends, beside SPY over the same days.
  */
+import { sameRisk } from "./core.js";
 import { q, q1 } from "../db.js";
 import { addDays, lastExpectedSession, loadMatrix, refreshSymbol, today, type PriceMatrix } from "../data/prices.js";
 import { listAssets, normalizeSymbol } from "../data/universe.js";
@@ -33,7 +34,7 @@ export function checkpoints(dates: string[], start: string, months: number[], va
 export interface BoardRow {
   key: string; kind: "candidate" | "tracked"; id: number; rank: number | null; name: string; source: string | null; url: string | null; note: string | null;
   weights: Record<string, number>; adoptedId: number | null; missing: string[];
-  toDate: { ret: number; spy: number } | null; maxDrawdown: number | null; checkpoints: Checkpoint[];
+  toDate: { ret: number; spy: number; same: number | null } | null; maxDrawdown: number | null; checkpoints: Checkpoint[];
 }
 
 /** One mix over the window: bought at the last close up to the start, put back to its weights monthly at 10 bps. */
@@ -41,7 +42,7 @@ export function scoreMix(m: PriceMatrix, weights: Record<string, number>, start 
   const from = upTo(m.dates, start), c = from >= 0 ? fixedCurve(m, weights, from) : null, s = from >= 0 ? fixedCurve(m, { SPY: 1 }, from, false) : null;
   if (!c || !s) return null;
   const T = c.equity.length - 1;
-  return { missing: c.missing, toDate: { ret: c.equity[T] - 1, spy: s.equity[T] - 1 }, maxDrawdown: computeMetrics(c.dates, c.equity).maxDrawdown,
+  return { missing: c.missing, toDate: { ret: c.equity[T] - 1, spy: s.equity[T] - 1, same: ((x) => (x ? x.line.equity[x.line.equity.length - 1] - 1 : null))(sameRisk(m, c, c.dates[0], c.dates[T])) }, maxDrawdown: computeMetrics(c.dates, c.equity).maxDrawdown,
     checkpoints: checkpoints(c.dates, start, BOARD_MONTHS, (i) => c.equity[i] - 1, (i) => s.equity[i] - 1) };
 }
 
@@ -51,7 +52,7 @@ export async function listBoard() {
     q<any>(`SELECT id, name, origin, created_at, weights, explain->'strategy'->>'name' AS strategy FROM portfolio_targets WHERE deleted_at IS NULL AND archived_at IS NULL ORDER BY id DESC LIMIT 50`),
   ]);
   const adopted = new Set(mixes.map((c) => c.live_id)), others = tracked.filter((p) => !adopted.has(p.id));
-  const m = await loadMatrix({ start: addDays(BOARD_START, -20), includeInactive: true, symbols: [...new Set(["SPY", ...[...mixes, ...others].flatMap((r) => Object.keys(r.weights))])] });
+  const m = await loadMatrix({ start: addDays(BOARD_START, -20), includeInactive: true, symbols: [...new Set(["SPY", "BND", ...[...mixes, ...others].flatMap((r) => Object.keys(r.weights))])] });
   const none = { toDate: null, maxDrawdown: null, checkpoints: [] };
   const rows: BoardRow[] = [
     ...mixes.map((c) => ({ key: `c${c.id}`, kind: "candidate" as const, id: c.id, rank: null, name: c.name, source: c.source, url: c.url, note: c.note, weights: c.weights, adoptedId: c.live_id ?? null, ...(scoreMix(m, c.weights) ?? { ...none, missing: Object.keys(c.weights) }) })),

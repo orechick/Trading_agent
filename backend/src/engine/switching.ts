@@ -7,6 +7,7 @@
 import { q1, getSetting, setSetting } from "../db.js";
 import { mixKey, type RegionMix } from "./regions.js";
 import { seededRandom } from "./optimizers.js";
+import { isCore } from "./core.js";
 import { MAX_STOCK } from "./strategies.js";
 import type { Profile } from "./learning.js";
 
@@ -91,6 +92,7 @@ export function decideSwitch(x: SwitchInput): Decision {
   if (c.dropped) return out("switch", "You removed the one followed before");
   if (c.own) return out("keep", "Autopilot holds your own mix, so only you change it");
   if (x.paused) return out("keep", `You paused Autopilot until ${x.paused}`);
+  if (isCore(x.candidate.key) && !isCore(c.strategyKey) && x.declined !== x.candidate.key) return out("switch", "Autopilot now starts from an index core");
   if (!x.incumbent) return out("switch", "Its strategy is no longer in the list");
   const changed = c.settings !== x.settings, due = days >= SWITCH_RULE.everyDays;
   if (other) {

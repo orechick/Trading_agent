@@ -162,7 +162,7 @@ function searchSettings(b: any, cur: Profile): Pick<Profile, "learnUntilYear" | 
 /** Years the cut-off can take: enough history before it to learn from, and some time after it to check. */
 async function learnYears() {
   const r = await q1<{ d: string }>(`SELECT min(date)::text AS d FROM prices WHERE symbol = 'SPY'`), first = Number(r?.d?.slice(0, 4)) || 2014;
-  return { min: first + 4, max: new Date().getUTCFullYear() - 1 };
+  return { min: Math.max(first + 4, 2018), max: new Date().getUTCFullYear() - 1 };
 }
 engine.get("/api/profile", h(async (_req, res) => { const p = await getProfile(); res.json({ profile: p, evalDays: evalDays(p.horizonDays), learnYears: await learnYears() }); }));
 const profileFrom = (b: any, cur: Profile): Profile => ({
@@ -303,16 +303,17 @@ async function optimize(b: any, j: OptimizeJob) {
   const pool = await loadPool(), full = await loadMatrix(), rule = await wealthRule().catch(() => null), mine = await owner(), seen = new Set([p.level.best.family]), ranking = p.level.ranking ?? [];
   const placeOf = (k: string) => ranking.find((x) => x.key === k)?.place;
   const target = (await describeTarget(`WHERE id = $1`, [p.targetId]))!;
-  const options: BuildOption[] = [{ place: placeOf(p.level.best.key) ?? 1, key: p.level.best.key, name: p.level.best.name, riskLevel: p.level.riskLevel, score: p.level.best.score, metrics: p.level.best.metrics.test, weights: target.weights, models: target.explain?.committee?.consensusScore ?? null }];
+  const options: BuildOption[] = [{ place: p.level.core ? 0 : placeOf(p.level.best.key) ?? 1, key: p.level.best.key, name: p.level.best.name, riskLevel: p.level.riskLevel, score: p.level.best.score, metrics: p.level.best.metrics.test, weights: target.weights, models: target.explain?.committee?.consensusScore ?? null }];
   for (const r of p.level.runnersUp) {
     if (options.length === 3) break;
+    if (r.family === "core") continue;
     if (seen.has(r.family) && !(family || key)) continue;
     const spec = pool.find((s) => s.key === r.key), place = placeOf(r.key); if (!spec || !place) continue;
     seen.add(r.family);
     options.push({ place, key: r.key, name: r.name, riskLevel: p.level.riskLevel, score: r.score, metrics: r.metrics.test, weights: applyOwner(currentWeights(full, spec, pool, p.level.riskLevel, profile.mix, profile.maxStock), full, rule, mine).weights });
   }
   const id = await saveBuild(settingsOf(profile, key ? `s:${key}` : family ? `f:${family}` : ""), { options, ranking, tested: result.strategiesTested, learnUntil: result.learnUntil ?? null, segments: result.segments, rank: p.level.unseenRank ?? null, spy: result.benchmark?.unseen ?? null,
-    unseen: p.level.unseen ?? null, matched: p.level.matched ?? null, forward: p.level.forward ?? [], robustness: p.level.robustness }, p.targetId);
+    unseen: p.level.unseen ?? null, matched: p.level.matched ?? null, core: p.level.core ?? null, fair: p.level.fair ?? [], forward: p.level.forward ?? [], robustness: p.level.robustness }, p.targetId);
   if (whole && !reused && result.strategiesTested > 20 && clock.done().total > 60_000) await setSetting("build_pace", clock.done());
   await hideDraft(p.targetId);   // out of the portfolio lists until the investor tracks it; the run itself is kept
   return { id, targetId: p.targetId, scenariosReused: reused };
@@ -323,7 +324,7 @@ engine.get("/api/optimize/status", h(async (_req, res) => res.json({ job: buildJ
 engine.get("/api/build", h(async (_req, res) => { const p = await getProfile(); res.json({ draft: await getDraft(), nightly: settingsOf(p), learnYears: await learnYears(), runs: await listBuilds(), score: { ...SCORE, marks: DEFAULT_FITNESS } }); }));
 engine.put("/api/build/draft", h(async (req, res) => { if (!req.body || typeof req.body !== "object" || JSON.stringify(req.body).length > 4000) return res.status(400).json({ error: "That draft cannot be saved." }); await saveDraft(req.body); res.json({ ok: true }); }));
 engine.get("/api/build/:id", h(async (req, res) => { const b = await openBuild(clampInt(req.params.id, 0, 1e9, 0)); return b ? res.json(b) : res.status(404).json({ error: "Backtest not found" }); }));
-engine.post("/api/build/:id/track", h(async (req, res) => { const id = await trackBuild(clampInt(req.params.id, 0, 1e9, 0), clampInt(req.body?.place, 1, 1000, 1)); return id ? res.status(201).json({ id }) : res.status(404).json({ error: "Backtest not found" }); }));
+engine.post("/api/build/:id/track", h(async (req, res) => { const id = await trackBuild(clampInt(req.params.id, 0, 1e9, 0), clampInt(req.body?.place, 0, 1000, 1)); return id ? res.status(201).json({ id }) : res.status(404).json({ error: "Backtest not found" }); }));
 
 /** Choose a strategy on prices up to a year, or take the one given, and report how it did afterwards. Nothing is saved. */
 async function forwardTest(b: any, j: OptimizeJob) {

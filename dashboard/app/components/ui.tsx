@@ -25,6 +25,13 @@ export function SpyBadge({ ret, spy, unit = " a year", testid }: { ret: unknown;
   return <span data-testid={testid} title={`SPY ${(spy * 100).toFixed(1)}%${unit}`} className="text-[11px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style={even ? { background: "var(--fill)", color: "var(--text-secondary)" } : g > 0 ? { background: "var(--green-glow)", color: "var(--green)" } : { background: "var(--red-glow)", color: "var(--red)" }}>{even ? "Level with SPY" : `${g > 0 ? "▲ Ahead of" : "▼ Behind"} SPY ${Math.abs(g * 100).toFixed(1)} pts${unit}`}</span>;
 }
 
+/** The same result against SPY and bonds mixed to the same risk: the fair comparison for a portfolio that holds bonds. */
+export function RiskBadge({ ret, same, unit = " a year", testid }: { ret: unknown; same: unknown; unit?: string; testid?: string }) {
+  if (typeof ret !== "number" || typeof same !== "number") return null;
+  const g = ret - same;
+  return <span data-testid={testid} title={`SPY and bonds with the same risk ${(same * 100).toFixed(1)}%${unit}`} className="text-[11px] whitespace-nowrap" style={{ color: "var(--text-secondary)" }}>{Math.abs(g) < 0.0005 ? "level with the same risk in SPY and bonds" : `${g > 0 ? "+" : "−"}${Math.abs(g * 100).toFixed(1)} pts${unit} at the same risk`}</span>;
+}
+
 export function ErrorBox({ error, onRetry }: { error: string | null; onRetry?: () => void }) {
   if (!error) return null;
   return (

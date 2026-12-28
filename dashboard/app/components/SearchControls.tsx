@@ -23,6 +23,9 @@ export const planKey = (p: Plan) => JSON.stringify([p.s.riskLevel, p.s.learnUnti
 export const isPlan = (x: any): x is Plan => !!x && typeof x === "object" && typeof x.s?.riskLevel === "number" && typeof x.horizon === "number";
 /** The largest fall a risk level is built to stay within. */
 export const fallOf = (risk: number) => 6 + 4 * risk;
+/** What the index core at each risk level lost at worst from 2007 to 2020, the crash of 2008 included. */
+const CRASH = [18, 21, 25, 30, 35, 39, 43, 47, 51, 54];
+export const crashOf = (risk: number) => CRASH[Math.max(1, Math.min(10, Math.round(risk))) - 1];
 
 /** Move one region and let the other two share the rest in their present proportion, always 100 in total. */
 export function moveMix(m: Mix, k: keyof Mix, v: number): Mix {
@@ -55,7 +58,7 @@ export function PlanFields({ value: p, onChange, years, children }: { value: Pla
   return <div className="space-y-5" data-testid="search-controls">
     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">{cash("usd", "Money in dollars")}{cash("ils", "Money in shekels")}
       <label className="text-xs font-semibold col-span-2 sm:col-span-1">For how long<select data-testid="horizon" value={p.horizon} onChange={(e) => put({ horizon: +e.target.value })} className="w-full mt-1" style={select}>{HORIZONS.map((h) => <option key={h.days} value={h.days}>{TIME[h.label] ?? h.label}</option>)}{!HORIZONS.some((h) => h.days === p.horizon) && <option value={p.horizon}>{p.horizon} days</option>}</select></label></div>
-    <Slide label="Largest fall you can accept" value={s.riskLevel} min={1} max={10} shown={`about ${fallOf(s.riskLevel)}%`} onChange={(v) => set({ riskLevel: v })} hint={`Risk ${s.riskLevel} of 10: up to ${20 + 8 * s.riskLevel}% outside bonds. A real fall can be larger.`} />
+    <Slide label="Largest fall you can accept" value={s.riskLevel} min={1} max={10} shown={`about ${fallOf(s.riskLevel)}%`} onChange={(v) => set({ riskLevel: v })} hint={`Risk ${s.riskLevel} of 10: up to ${20 + 8 * s.riskLevel}% outside bonds. In a crash like 2008 index funds at this level fell ${crashOf(s.riskLevel)}%.`} />
     <div className="space-y-3">
       <div className="flex items-center gap-x-3 gap-y-2 flex-wrap text-xs"><b>Shares in</b><div className="flex gap-1.5 flex-wrap" role="group" aria-label="Where shares are invested">{WHERE.map(([w, name]) => <button key={w} type="button" className="choice" data-testid={`where-${w}`} aria-pressed={where === w} onClick={() => choose(w)}>{name}</button>)}</div></div>
       <p className="text-[12px]" style={muted} data-testid="where-hint">{WHERE.find(([w]) => w === where)![2]} Bonds and commodities are outside this split.</p>

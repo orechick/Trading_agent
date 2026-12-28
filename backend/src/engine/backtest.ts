@@ -12,12 +12,17 @@ import {
 } from "./strategies.js";
 import { anchorRow, bullMarket } from "./learners.js";
 import { pricePrint, Recall } from "./recall.js";
+import { coreAt } from "./core.js";
 import { capStocks, fillRegion, REGIONS, regionOf, type Region, type RegionMix } from "./regions.js";
 
 export interface Rebalance { index: number; date: string; symbols: string[]; assets: Asset[]; base: number[]; sleeve: number[];
   /** With a chosen country split: what the rule would hold inside each region. */
-  regional?: Partial<Record<Region, Record<string, number>>> }
-export interface Schedule { spec: StrategySpec; rebalances: Rebalance[]; tactical: boolean; mix?: RegionMix | null; maxStock?: number; assets?: Record<string, Asset>; hasPrice?: (s: string, t: number) => boolean }
+  regional?: Partial<Record<Region, Record<string, number>>>;
+  /** For an index core: the extra part as last decided by then. */
+  extra?: Rebalance }
+export interface Schedule { spec: StrategySpec; rebalances: Rebalance[]; tactical: boolean; mix?: RegionMix | null; maxStock?: number; assets?: Record<string, Asset>; hasPrice?: (s: string, t: number) => boolean;
+  /** The index funds this starts from, and the strategy that adds to them. */
+  core?: { nasdaq: number; share: number; extra: Schedule | null } }
 export interface Curve { dates: string[]; equity: number[]; turnover: number; avgStock: number; avgRisky: number; lastWeights: Record<string, number>; taxPaid?: number; deferredTax?: number }
 export interface Segment { name: string; start: string; end: string }
 
@@ -106,6 +111,7 @@ function weightsFor(spec: StrategySpec, w: Window, bySpecKey: Map<string, Strate
 }
 
 export function historyNeeded(spec: StrategySpec, bySpecKey: Map<string, StrategySpec>): number {
+  if (spec.family === "core") { const extra = spec.params.extra ? bySpecKey.get(spec.params.extra) : null; return extra ? historyNeeded(extra, bySpecKey) : 1; }
   if (spec.family !== "blend") return requiredHistory(spec);
   return Math.max(60, ...(spec.params.components ?? []).map((c: any) => { const s = bySpecKey.get(c.key); return s ? requiredHistory(s) : 0; }));
 }
@@ -132,6 +138,12 @@ function regionalPicks(m: PriceMatrix, t: number, lookback: number, stocks: bool
 /** The expensive step: run the strategy rule on every rebalance date. Done once per strategy and reused across risk levels. */
 function* scheduleSteps(m: PriceMatrix, spec: StrategySpec, startIndex: number, pool: StrategySpec[] = [], freq: "monthly" | "quarterly" = "monthly", mix: RegionMix | null = null): Generator<void, Schedule> {
   const byKey = new Map(pool.map((s) => [s.key, s]));
+  if (spec.family === "core") {
+    const child = spec.params.extra ? byKey.get(spec.params.extra) : null, extra = child ? yield* scheduleSteps(m, child, startIndex, pool, freq, mix) : null, days = new Set(rebalanceIndices(m.dates, startIndex, freq)), own = extra?.rebalances ?? [];
+    for (const r of own) days.add(r.index);
+    let k = -1; const rebalances = [...days].sort((a, b) => a - b).map((index): Rebalance => { while (k + 1 < own.length && own[k + 1].index <= index) k++; return { index, date: m.dates[index], symbols: [], assets: [], base: [], sleeve: [], extra: own[k] }; });
+    return { spec, rebalances, tactical: false, mix, assets: m.assets, hasPrice: (s, t) => m.prices[s]?.[t] != null, core: { nasdaq: spec.params.nasdaq ?? 0, share: extra ? spec.params.share : 0, extra } };
+  }
   const lookback = historyNeeded(spec, byKey);
   const first = Math.max(startIndex, lookback);
   const rebalances: Rebalance[] = [];
@@ -177,6 +189,12 @@ export function targetWeights(r: Rebalance, riskLevel: number, tactical: boolean
 
 /** The same, with the share part re-divided between the US, Israel and the world when a split was chosen. */
 export function scheduleWeights(sched: Schedule, r: Rebalance, riskLevel: number): Record<string, number> {
+  if (sched.core) {
+    const { nasdaq, share, extra } = sched.core, part = extra && r.extra ? share : 0, out: Record<string, number> = {};
+    for (const [s, x] of Object.entries(coreAt(riskLevel, sched.mix, nasdaq, (s) => !!sched.hasPrice?.(s, r.index)))) out[s] = x * (1 - part);
+    if (part) for (const [s, x] of Object.entries(scheduleWeights({ ...extra!, maxStock: sched.maxStock }, r.extra!, riskLevel))) out[s] = (out[s] ?? 0) + x * part;
+    return out;
+  }
   const w = targetWeights(r, riskLevel, sched.tactical), assets = sched.assets;
   if (!assets) return w;
   const priced = (s: string) => !!sched.hasPrice?.(s, r.index);

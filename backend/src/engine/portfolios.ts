@@ -7,6 +7,7 @@ import { addDays, loadMatrix, today, type PriceMatrix } from "../data/prices.js"
 import { listAssets, normalizeSymbol } from "../data/universe.js";
 import { computeMetrics, type Metrics } from "./metrics.js";
 import { downsample, indexOnOrAfter } from "./backtest.js";
+import { sameRisk } from "./core.js";
 import { capitalUsd, getProfile } from "./learning.js";
 import { pricesUpdatedAt, valuePortfolios, type Money } from "./valuation.js";
 
@@ -58,7 +59,7 @@ export function backtestFixed(m: PriceMatrix, weights: Record<string, number>, y
   const from = indexOnOrAfter(m.dates, addDays(m.dates[m.dates.length - 1], -Math.round(years * 365.25)));
   const c = fixedCurve(m, weights, from);
   if (!c || c.dates.length < 40) return null;
-  const b = fixedCurve(m, matchedBenchmark(m, weights), from), s = fixedCurve(m, { SPY: 1 }, from);
+  const b = sameRisk(m, c, c.dates[0], c.dates[c.dates.length - 1])?.line ?? fixedCurve(m, matchedBenchmark(m, weights), from), s = fixedCurve(m, { SPY: 1 }, from);
   return { spy: s ? computeMetrics(s.dates, s.equity) : null, metrics: computeMetrics(c.dates, c.equity), equity: downsample(c.dates, c.equity), coverage: c.coverage, missing: c.missing,
     benchmark: b ? computeMetrics(b.dates, b.equity) : null, benchmarkEquity: b ? downsample(b.dates, b.equity) : [] };
 }

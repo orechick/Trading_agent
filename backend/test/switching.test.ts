@@ -41,6 +41,11 @@ describe("keep or switch", () => {
     expect(act({ ...weak, current: young })).toMatchObject({ action: "keep", reason: "The new pick is not clearly better" });
     expect(act({ ...weak, current: young, unpriced: ["X"] })).toMatchObject({ action: "update", reason: "X stopped trading" });
   });
+  it("moves to the index core once, unless that was undone", () => {
+    const core = { ...base, candidate: { ...base.candidate, key: "core(extra=null,nasdaq=0.25,share=0)" } } as any;
+    expect(decideSwitch(core)).toMatchObject({ action: "switch", reason: "Autopilot now starts from an index core" });
+    expect(decideSwitch({ ...core, declined: core.candidate.key }).action).not.toBe("switch");
+  });
   it("starts, and moves on when there is nothing left to follow", () => {
     expect(act({ current: null }).action).toBe("start"); expect(act({ incumbent: null }).action).toBe("switch");
     expect(act({ current: { ...base.current!, dropped: true }, incumbent: { cagr: 0.1, sure: 0.5 } }).action).toBe("switch");

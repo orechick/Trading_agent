@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, arr, errMsg, num, pct, plainName, usd } from "@/lib/engine";
-import { Badge, Empty, EquityChart, ErrorBox, muted, PALETTE, rowBorder, Seg, signColor, Skeleton, Spinner, SpyBadge, Table, Td, Th, tooltipStyle } from "./ui";
+import { Badge, Empty, EquityChart, ErrorBox, muted, PALETTE, rowBorder, Seg, signColor, Skeleton, Spinner, RiskBadge, SpyBadge, Table, Td, Th, tooltipStyle } from "./ui";
 import { Menu } from "./Shell";
 import { Modal, Sym } from "./SymbolSheet";
 import { useDelete, useStop } from "./Safety";
@@ -68,7 +68,7 @@ export default function Watching({ onOpen, onBuild, refresh, onChanged }: { onOp
       <div className="flex items-start gap-3"><div className="min-w-0 flex-1"><button className="text-sm font-semibold hover:underline text-left" onClick={(e) => { e.stopPropagation(); onOpen(p.id); }}>{p.name}</button><p className="text-[12px] truncate" style={muted}>{plainName(p.strategy)}</p></div>
         <div className="text-right" data-testid="since"><p className="mono font-semibold text-lg leading-tight" style={{ color: p.live.days ? signColor(p.live.ret) : "var(--text-muted)" }}>{p.live.days ? pct(p.live.ret, 2, true) : "0.00%"}</p><p className="text-[12px]" style={muted}>since added</p></div>
         <Menu label={`Actions for ${p.name}`} items={[{ label: "Switch Autopilot to this", testid: `switch-${p.id}`, onClick: () => { propose({ targetId: p.id }, `Switch Autopilot to “${p.name}”`, "Switch Autopilot"); } }, { label: "Stop watching", testid: `stop-${p.id}`, onClick: () => { end(p); } }]} /></div>
-      <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-[12px] mt-2" style={muted} data-testid="since-line">{p.live.days ? <><span>{usd(p.live.value)} <span style={{ color: signColor(p.live.gain) }}>{signed(p.live.gain)}</span> in {p.live.days} {p.live.days === 1 ? "session" : "sessions"}</span><SpyBadge ret={p.live.ret} spy={p.live.spy} unit="" /></> : <span>{usd(p.live.value)} · first result after the next close</span>}</div>
+      <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-[12px] mt-2" style={muted} data-testid="since-line">{p.live.days ? <><span>{usd(p.live.value)} <span style={{ color: signColor(p.live.gain) }}>{signed(p.live.gain)}</span> in {p.live.days} {p.live.days === 1 ? "session" : "sessions"}</span><SpyBadge ret={p.live.ret} spy={p.live.spy} unit="" /><RiskBadge ret={p.live.ret} same={p.live.benchmark} unit="" /></> : <span>{usd(p.live.value)} · first result after the next close</span>}</div>
       <div className="flex gap-x-3 gap-y-1 flex-wrap text-[12px] mt-2">{arr(p.top).map((t: any) => <span key={t.symbol}><Sym s={t.symbol} /> <span style={muted}>{pct(t.weight, 0)}</span></span>)}{p.holdings > 5 && <span style={muted}>+{p.holdings - 5}</span>}</div></div>)}</div>}
     {d?.counts?.archive > 0 && <button className="text-xs underline" style={muted} data-testid="open-archive" onClick={() => setSheet("archive")}>Archive ({d.counts.archive})</button>}
     {sheet === "compare" && <Compare list={auto ? [auto, ...list] : list} onClose={() => setSheet(null)} onOpen={onOpen} />}{sheet === "archive" && <Archive onClose={() => setSheet(null)} onOpen={onOpen} onChanged={() => { load(); onChanged(); }} />}

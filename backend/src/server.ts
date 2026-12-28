@@ -1,3 +1,4 @@
+import { loadLongHistory } from "./data/prices.js";
 import express from "express";
 import cors from "cors";
 import { fetchQuotes } from "./services/market.js";
@@ -350,6 +351,7 @@ async function boot() {
     }
   }
   startCronJobs();
+  setTimeout(() => { loadLongHistory().then((s) => s.length && console.log(`[prices] early years loaded for ${s.length} funds`)).catch((e) => console.error("[prices] early years:", e.message)); }, 90_000);
 }
 boot();
 

@@ -18,12 +18,13 @@ import { forwardWindows, type ForwardRow } from "./forward.js";
 import { fixedCurve } from "./portfolios.js";
 import { mixKey, type RegionMix } from "./regions.js";
 import { chanceBetter } from "./switching.js";
+import { certainty, CORE_KEY, coreSpec, extraShare, sameRisk, sliceStats, trial, type FairRow, type Trial } from "./core.js";
 
 export interface PoolEntry extends StrategySpec { status: string; meta_weight: number }
 
 /** Make sure the systematic pool exists in the DB, then return everything that is not retired. */
 export async function loadPool(): Promise<PoolEntry[]> {
-  const defaults = buildDefaultPool();
+  const defaults = [...buildDefaultPool(), coreSpec()];
   await q(
     `INSERT INTO strategies (key, name, family, params, origin, status)
      SELECT key, name, family, params, origin, 'active' FROM jsonb_to_recordset($1::jsonb)
@@ -61,7 +62,11 @@ export interface RiskLevelResult {
   riskLevel: number;
   best: Candidate;
   /** How the pick was made: the single top-scoring strategy, or an equal blend of the top three. */
-  method: "single" | "ensemble";
+  method: "single" | "ensemble" | "core";
+  /** The extra part on top of the index core: which strategy, how much, and how sure its lead over the same risk is. */
+  core?: { share: number; extra: { key: string; name: string } | null; early: number | null; late: number | null; alone: number | null; amongAll: number | null; tried: number; passed: number } | null;
+  /** The pick, its parts and the plain alternatives side by side, on the learning years and on the years after. */
+  fair?: FairRow[];
   robustness: Robustness | null;
   investor: InvestorView | null;
   forecast: HorizonStats | null;
@@ -143,13 +148,13 @@ const MIN_SESSIONS = 500;
 let curveCache: { id: string; curves: Map<string, (Curve | null)[]> } | null = null;
 const ALL_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
-/** SPY and BND in the proportions of the strategy's own average share of stocks. */
+/** SPY and BND in the proportions of the strategy's own average share of stocks, for when there are too few days to measure risk. */
 function matchedCurve(m: PriceMatrix, curve: Curve) {
   const from = m.dates.indexOf(curve.dates[0]);
   return from >= 0 && m.prices.SPY && m.prices.BND ? fixedCurve(m, { SPY: curve.avgRisky, BND: 1 - curve.avgRisky }, from) : null;
 }
 function matchedView(m: PriceMatrix, curve: Curve, start: string, end: string) {
-  const c = matchedCurve(m, curve);
+  const near = sameRisk(m, curve, start, end), c = near?.line ?? matchedCurve(m, curve);
   if (!c) return { line: null, view: null };
   const i = c.dates.findIndex((d) => d >= start), e = c.equity.slice(i).map((x) => x / c.equity[i]);
   return { line: c, view: { metrics: sliceMetrics({ ...curve, dates: c.dates, equity: c.equity }, start, end), equity: downsample(c.dates.slice(i), e) } };
@@ -228,7 +233,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
 
   const run = opts.persist === false ? null : await q1<{ id: number }>(
     `INSERT INTO runs (kind, params) VALUES ('scenarios', $1) RETURNING id`,
-    [JSON.stringify({ start: full.start, end: full.end, horizonDays, costBps, riskLevels, learnUntil, mix, maxStock, members: !!m.members, trigger: opts.trigger ?? "manual" })],
+    [JSON.stringify({ start: full.start, end: full.end, horizonDays, costBps, riskLevels, learnUntil, mix, maxStock, members: !!m.members, method: 2, trigger: opts.trigger ?? "manual" })],
   );
 
   const perLevel = new Map<number, { cand: Candidate; curve: Curve }[]>(riskLevels.map((l) => [l, []]));
@@ -275,12 +280,18 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
 
   opts.onProgress?.(tested.length, tested.length, "the best ones together");
   const selStart = train.start, selEnd = validation.end;
+  // what every strategy has to beat: the core funds at its own risk
+  const coreSched = opts.only || !byKey.has(CORE_KEY) ? null : { ...(await buildScheduleAsync(m, byKey.get(CORE_KEY)!, evalStart, allPool, "monthly", mix)), maxStock };
+  const coreShares = coreSched && simulate(m, coreSched, 10, costBps), coreBonds = coreSched && m.prices.BND?.[evalStart] != null ? fixedCurve(m, { BND: 1 }, evalStart) : null;
   const ensembles: StrategySpec[] = [];
   const levels: RiskLevelResult[] = [];
   for (const level of riskLevels) {
     const list = perLevel.get(level)!.sort((a, b) => b.cand.score - a.cand.score);
     if (!list.length) continue;
-    let top = list[0];
+    const base = coreShares && coreBonds ? list.find((x) => x.cand.key === CORE_KEY) : undefined, trials = new Map<string, Trial>();
+    const tryOut = (x: { cand: Candidate; curve: Curve }) => { const t = trial(x.curve, coreShares!, coreBonds!, [train.start, train.end, validation.end]); if (t) trials.set(x.cand.key, t); return !!t && t.early > 0 && t.late > 0; };
+    const field = base ? list.filter((x) => x !== base && tryOut(x)) : list, passed = field.length;
+    let top = field[0] ?? base!;
     let method: RiskLevelResult["method"] = "single";
 
     // how much of the winner is luck (selection window only)
@@ -292,7 +303,7 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
     let robustness = assessRobustness(usable.map((i) => rets[i]), 0, selCagr(top.curve));
 
     // model averaging: an equal blend of the three best single strategies is less exposed to picking a lucky winner
-    const parts = list.filter((x) => x.cand.family !== "blend").slice(0, 3);
+    const parts = field.filter((x) => x.cand.family !== "blend" && x.cand.family !== "core").slice(0, 3);
     if (parts.length === 3 && !opts.only) {
       const params = { components: parts.map((x) => ({ key: x.cand.key, weight: 0.333 })) };
       const spec: StrategySpec = { key: specKey("blend", params), name: `Ensemble: ${parts.map((x) => x.cand.name.split(" · ")[0]).join(" + ")}`, family: "blend", params, origin: "ensemble",
@@ -312,14 +323,26 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
         for (const [seg, met, fit] of [["train", mt, ft], ["validation", mv, fv], ["test", mtest, cand.fitness.test], ["full", mf, fitness(mf, level, fw)]] as const)
           if (met) rows.push({ strategy_key: spec.key, risk_level: level, period_start: met.start, period_end: met.end, segment: seg, metrics: met, fitness: fit });
         // the blend is ranked like any other strategy: it wins only with the higher score
-        if (cand.score >= top.cand.score) {
+        if (cand.score >= top.cand.score && (!base || tryOut({ cand, curve }))) {
           const er = returnsBetween(curve.dates, curve.equity, selStart, selEnd);
           await tick();
           if (er.length === len) robustness = assessRobustness([er, ...usable.map((i) => rets[i])], 0, selCagr(curve)) ?? robustness;
-          list.unshift({ cand, curve });
-          top = list[0]; method = "ensemble";
-        } else { list.push({ cand, curve }); list.sort((a, b) => b.cand.score - a.cand.score); }
+          top = { cand, curve }; method = "ensemble"; list.push(top);
+        } else list.push({ cand, curve });
+        list.sort((a, b) => b.cand.score - a.cand.score);
       }
+    }
+    // the index core comes first; the best strategy that beat it at the same risk may add to it
+    let core: RiskLevelResult["core"] = null, extra: typeof top | null = null;
+    if (base) {
+      const t = trials.get(top.cand.key), sure = t && top !== base ? certainty(t.excess, [...trials.values()].map((x) => x.excess)) : null, share = t && sure ? extraShare(t, sure) : 0;
+      core = { share, extra: share ? { key: top.cand.key, name: top.cand.name } : null, early: sure ? t!.early : null, late: sure ? t!.late : null, alone: sure?.alone ?? null, amongAll: sure?.amongAll ?? null, tried: trials.size, passed };
+      const spec = share ? coreSpec(byKey.get(top.cand.key)!, share) : null, curve = spec && simulate(m, { ...(await buildScheduleAsync(m, spec, evalStart, [...allPool, ...ensembles], "monthly", mix)), maxStock }, level, costBps), cand = spec && curve && candidate(spec, level, curve);
+      if (spec && curve && cand) {
+        combos++; byKey.set(spec.key, spec); ensembles.push(spec); extra = top; top = { cand: { ...cand, origin: "ensemble" }, curve };
+        for (const [seg, met, fit] of [["train", cand.metrics.train, cand.fitness.train], ["validation", cand.metrics.validation, cand.fitness.validation], ["test", cand.metrics.test, cand.fitness.test], ["full", cand.metrics.full, fitness(cand.metrics.full, level, fw)]] as const) if (met) rows.push({ strategy_key: spec.key, risk_level: level, period_start: met.start, period_end: met.end, segment: seg, metrics: met, fitness: fit });
+      } else { top = base; core = { ...core, share: 0, extra: null }; }
+      method = "core"; robustness = null; await tick();
     }
     const fullPool: StrategySpec[] = [...allPool, ...ensembles];
     await tick();
@@ -342,6 +365,12 @@ export async function runScenarios(opts: ScenarioOptions = {}): Promise<Scenario
       unseenRank: unseen.length > 2 && place >= 0 ? { rank: place + 1, of: unseen.length } : null,
     }; };
     const picked = await describe(top, method, robustness);
+    if (base) {
+      const spy = benchmarkCurve(m, "SPY", evalStart), row = (name: string, what: FairRow["what"], l: { dates: string[]; equity: number[] } | null | undefined): FairRow => ({ name, what, learn: l ? sliceStats(l, train.start, validation.end) : null, test: l ? sliceStats(l, test.start, test.end) : null });
+      picked.core = core;
+      picked.fair = [row(top.cand.name, "pick", top.curve), ...(extra ? [row("Index core", "core", base.curve), row(extra.cand.name, "extra", extra.curve)] : []), row("SPY", "spy", spy),
+        { name: "SPY and bonds, same risk", what: "same", learn: ((l) => (l ? sliceStats(l.line, train.start, validation.end) : null))(sameRisk(m, top.curve, train.start, validation.end)), test: ((l) => (l ? sliceStats(l.line, test.start, test.end) : null))(sameRisk(m, top.curve, test.start, test.end)) }];
+    }
     if (opts.incumbent) {
       let old = list.find((x) => x.cand.key === opts.incumbent) ?? null;
       const spec = old ? null : allPool.find((s) => s.key === opts.incumbent);
@@ -399,7 +428,7 @@ export async function latestScenarios(): Promise<(ScenarioResult & { finishedAt:
 export async function sameScenarios(x: { horizonDays: number; learnUntil?: string | null; mix?: RegionMix | null; maxStock?: number | null }): Promise<ScenarioResult | null> {
   const rows = await q<{ id: number; params: any }>(`SELECT id, params FROM runs WHERE kind = 'scenarios' AND status = 'done' AND finished_at > now() - interval '20 hours' ORDER BY id DESC`);
   const members = !!(await q1(`SELECT 1 FROM index_members LIMIT 1`));
-  const hit = rows.find(({ params: p }) => !!p.members === members && p.horizonDays === x.horizonDays && (p.learnUntil ?? null) === (x.learnUntil ?? null) && mixKey(p.mix ?? null) === mixKey(x.mix ?? null) && p.maxStock === x.maxStock);
+  const hit = rows.find(({ params: p }) => p.method === 2 && !!p.members === members && p.horizonDays === x.horizonDays && (p.learnUntil ?? null) === (x.learnUntil ?? null) && mixKey(p.mix ?? null) === mixKey(x.mix ?? null) && p.maxStock === x.maxStock);
   const s = hit && (await q1<{ summary: ScenarioResult }>(`SELECT summary FROM runs WHERE id = $1`, [hit.id]))?.summary;
   return s?.levels[0]?.ranking ? s : null;   // searches from before scores were kept are run again
 }

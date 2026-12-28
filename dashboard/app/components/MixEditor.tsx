@@ -34,7 +34,7 @@ export default function MixEditor({ rows, setRows }: { rows: Rows; setRows: (r: 
 
 /** A second opinion on a mix, without saving anything. */
 export function CheckResult({ c, onFix }: { c: any; onFix?: () => void }) {
-  const cols = [["This mix", c.mix], ["SPY", c.spy], ...(c.autopilot ? [["Autopilot", c.autopilot]] : [])] as [string, any][];
+  const cols = [["This mix", c.mix], ["SPY", c.spy], ...(c.same ? [["SPY and bonds, same risk", c.same]] : []), ...(c.autopilot ? [["Autopilot", c.autopilot]] : [])] as [string, any][];
   return <div className="space-y-4 text-xs" data-testid="check-result">
     <div className="space-y-1.5">{arr(c.findings).map((f: any) => <p key={f.text} className="flex gap-2"><span aria-hidden="true" style={{ color: f.level === "good" ? "var(--green)" : "var(--yellow)" }}>{f.level === "good" ? "✓" : "!"}</span><span>{f.text}</span></p>)}</div>
     {c.fixed && onFix && <button className="btn-outline text-xs" data-testid="fix-mix" onClick={onFix}>Fit it to my rules</button>}

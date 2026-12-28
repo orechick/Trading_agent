@@ -14,6 +14,8 @@ const WORDS = [
   ["Watching", "Portfolios you added. The system never changes or removes them."],
   ["Real money", "Your IBI account, from the statements Muse delivers. The app follows its value and never trades it. Everything else on Home is on paper."],
   ["Backtest", "A trial on past prices. It adds nothing to Home and changes nothing."],
+  ["Index core", "Every suggestion starts from index funds (S&P 500, Nasdaq 100 and the funds of your other regions) and bonds, at your risk level. A strategy may add at most 30%, and only if it beat those funds at the same risk in both halves of the learning years. Often none does, and then there is no extra part."],
+  ["Same risk", "SPY holds only shares, so it earns more in good years and falls further in bad ones. The fair test for a portfolio with bonds is SPY and bonds mixed to swing as much."],
   ["Since added", "The real result from the day you added a portfolio. It is the only clean test."],
 ];
 const DOES = ["Every two hours while markets are open: new prices and alerts.", "After each US trading day: searches for the best strategy and decides whether Autopilot should change.", "Then: Claude reads the news and reports, and Gemini steps in if that does not arrive.", "Every week: looks for new strategies. Every month: checks which companies are in the indexes."];

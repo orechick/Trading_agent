@@ -433,3 +433,17 @@ About 140 companies that left an index have no free prices, and Tel Aviv has no 
 **Pages during a calculation** (`engine/courtesy.ts`). Backtests, reviews and the nightly run share one thread with the pages, so they step aside while a page is being served, for at most 0.4 seconds at a time. A full search takes about 18 minutes on the live server.
 
 **Real money** (`wealth/account.ts`). The IBI account from the bridge is shown on Home and in the comparison, apart from the paper portfolios. `liveIbi` is the one place that brings a statement to today's prices; Home, Wealth and the total-wealth rule all use it. The return is chained from delivery to delivery, so deposits do not count. A holding the app did not know is added as view only and is never picked. Results the broker displays (`realized`) are kept apart from tax figures (`taxYears`).
+
+## v11 — index core, a small extra part, a crash in the learning years, fair comparison (2026-12-28)
+
+| Part | Rule | Code |
+|---|---|---|
+| Index core | Shares part = `0.2 + 0.08 × risk`. US share: 75% SPY, 25% QQQ. Israel: EIS. World: EFA and EEM. The rest is BND. A region whose fund did not trade yet gives its share to the others | `coreWeights` in `engine/core.ts` |
+| Extra part | 0%, 15% or 30%. A strategy qualifies only if it earned more than the same index funds at the same risk in both halves of the learning years, with 90% confidence on its own. 30% needs 90% confidence after allowing for every strategy tried (block bootstrap of the best of all) | `trial`, `certainty`, `extraShare` |
+| Longer learning | Funds and USD/ILS are stored from July 2004 and tests start in May 2007. Stock prices start in December 2014, so before that strategies choose funds only. A strategy that did not run through all the learning years cannot be the extra part, which today excludes learning models that need a longer warm-up | `loadLongHistory`, `CORE.from` |
+| Same risk | SPY and BND mixed to swing as much as the portfolio did over the period shown, at most 100% SPY. For results of a few days, by the share of bonds held | `sameRisk`, `matchedBenchmark` |
+| Autopilot | Moves to the index core once, then follows the usual switch rule. Undo is remembered | `decideSwitch` |
+
+The rule was fixed before the years after 2020 were looked at, and those years play no part in it.
+First full run (risk 5, US 65 / Israel 20 / world 15, learning to 2020): 6 of 68 strategies beat the same risk in both halves, none with 90% confidence, so there is no extra part.
+2021–2026 a year: index core 7.5%, SPY and bonds at the same risk 8.4%, SPY 13.9%. Worst falls 22%, 21% and 24%.

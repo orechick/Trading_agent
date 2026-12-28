@@ -5,6 +5,7 @@
  * A portfolio starts with the capital of the day it was saved, at that day's close, and is held untouched.
  * The autopilot is a paper account: it starts with the same capital, but really trades, so it also pays costs.
  */
+import { listAssets } from "../data/universe.js";
 import { q, q1 } from "../db.js";
 import { addDays, latestUsdPrices, loadMatrix, type PriceMatrix } from "../data/prices.js";
 import { paperState } from "./learning.js";
@@ -52,8 +53,12 @@ export async function paperMoney() {
   const t = (await q1<{ net: number; cost: number }>(`SELECT coalesce(sum(CASE WHEN side = 'BUY' THEN shares * price ELSE -shares * price END), 0)::float8 AS net, coalesce(sum(cost), 0)::float8 AS cost FROM paper_trades WHERE NOT undone`))!;
   const invested = Number(state.cash) + t.net + t.cost, gain = state.nav - invested;
   const spy = await q1<{ a: number; z: number }>(`SELECT (SELECT close FROM prices WHERE symbol = 'SPY' AND date <= $1::timestamptz::date ORDER BY date DESC LIMIT 1)::float8 AS a, (SELECT close FROM prices WHERE symbol = 'SPY' ORDER BY date DESC LIMIT 1)::float8 AS z`, [state.startedAt]);
+  const bnd = await q1<{ a: number; z: number }>(`SELECT (SELECT close FROM prices WHERE symbol = 'BND' AND date <= $1::timestamptz::date ORDER BY date DESC LIMIT 1)::float8 AS a, (SELECT close FROM prices WHERE symbol = 'BND' ORDER BY date DESC LIMIT 1)::float8 AS z`, [state.startedAt]);
+  // too few days to measure how much it swings, so the plain mix holds the same share of bonds
+  const kinds = new Map((await listAssets()).map((a) => [a.symbol, a.asset_class])), held = state.positions.filter((p) => p.weight), bonds = held.reduce((s, p) => s + (kinds.get(p.symbol) === "bond" ? p.weight! : 0), 0), all = held.reduce((s, p) => s + p.weight!, 0);
+  const up = (x: { a: number; z: number } | null | undefined) => (x?.a && x.z ? x.z / x.a - 1 : null), safe = all > 0 ? bonds / all : 0;
   const px = await latestUsdPrices(state.positions.map((p) => p.symbol)), dates = Object.values(px).map((p) => p.date).sort();
-  return { invested, value: state.nav, gain, ret: invested > 0 ? gain / invested : 0, spy: spy?.a && spy.z ? spy.z / spy.a - 1 : null, costs: t.cost, market: gain + t.cost, startedAt: state.startedAt, priceDate: dates[dates.length >> 1] ?? null };
+  return { invested, value: state.nav, gain, ret: invested > 0 ? gain / invested : 0, spy: up(spy), benchmark: up(spy) != null && up(bnd) != null ? (1 - safe) * up(spy)! + safe * up(bnd)! : null, costs: t.cost, market: gain + t.cost, startedAt: state.startedAt, priceDate: dates[dates.length >> 1] ?? null };
 }
 
 /** Symbols the investor follows: everything in a tracked portfolio, and what the autopilot holds. */

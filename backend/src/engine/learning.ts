@@ -5,6 +5,7 @@
  *  - trust weights per strategy updated from those realised results,
  *  - new candidate strategies proposed by an LLM from recent research.
  */
+import { CORE } from "./core.js";
 import { q, q1, getSetting, setSetting } from "../db.js";
 import { addDays, latestUsdPrices, loadMatrix, today, type PriceMatrix } from "../data/prices.js";
 import { FX_SYMBOL } from "../data/universe.js";
@@ -26,7 +27,7 @@ export const getProfile = async (): Promise<Profile> => ({ ...DEFAULT_PROFILE, .
 /** The part of a strategy search that comes from the investor's settings, the same for the daily run and the page. */
 export function sweepOptions(p: Profile) {
   // a chosen cut-off uses all the history there is, so both sides of it are as long as possible
-  return { start: addDays(today(), -Math.round(365.25 * (p.learnUntilYear ? 15 : p.backtestYears))), horizonDays: p.horizonDays, taxRate: p.taxRate, learnUntil: p.learnUntilYear ? `${p.learnUntilYear}-12-31` : null, mix: p.mix, maxStock: p.maxStock };
+  return { start: p.learnUntilYear ? CORE.from : addDays(today(), -Math.round(365.25 * p.backtestYears)), horizonDays: p.horizonDays, taxRate: p.taxRate, learnUntil: p.learnUntilYear ? `${p.learnUntilYear}-12-31` : null, mix: p.mix, maxStock: p.maxStock };
 }
 
 export async function capitalUsd(p: Profile): Promise<{ usd: number; fx: number | null; note?: string }> {

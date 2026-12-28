@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ago, api, arr, dateTime, pct, plainName, usd } from "@/lib/engine";
-import { Badge, Fresh, muted, signColor, Skeleton, SpyBadge } from "./ui";
+import { Badge, Fresh, muted, signColor, Skeleton, RiskBadge, SpyBadge } from "./ui";
 import { Sym } from "./SymbolSheet";
 import Watching from "./PortfoliosView";
 import BuyList from "./BuyList";
@@ -46,7 +46,7 @@ export default function HomeView({ onOpen, onBuild, refresh, onAlerts, onChanged
     <NeedsYou needs={needs} a={a} onChanged={onChanged} onPlan={() => setSheet("plan")} go={go} />
     {!ready && !m ? <Skeleton rows={1} height={230} /> : m && f ? <div className="card !p-6" data-testid="autopilot">
       <div className="flex items-start gap-3 flex-wrap"><div><p className="text-xs flex items-center gap-2 flex-wrap"><b>Autopilot</b><button data-testid="mode-chip" onClick={() => setSheet("controls")}><Badge tone={a.pausedUntil ? "yellow" : "accent"}>{modeText(a)}</Badge></button><span style={muted}>paper money</span></p><p className="stat-value !text-4xl mt-2">{usd(m.value)}</p>
-        <p className="text-sm mt-1.5 flex items-center gap-2 flex-wrap"><span className="mono font-medium" style={{ color: signColor(m.gain) }}>{signed(m.gain)} ({pct(m.ret, 2, true)})</span><SpyBadge testid="hero-spy" ret={m.ret} spy={m.spy} unit="" /></p></div>
+        <p className="text-sm mt-1.5 flex items-center gap-2 flex-wrap"><span className="mono font-medium" style={{ color: signColor(m.gain) }}>{signed(m.gain)} ({pct(m.ret, 2, true)})</span><SpyBadge testid="hero-spy" ret={m.ret} spy={m.spy} unit="" /><RiskBadge testid="hero-same" ret={m.ret} same={m.benchmark} unit="" /></p></div>
         <div className="sm:ml-auto flex gap-2 flex-wrap"><button className="btn-primary text-xs" data-testid="what-to-buy" onClick={() => setSheet("buy")}>What to buy</button><button className="btn-outline text-xs" data-testid="open-controls" onClick={() => setSheet("controls")}>Controls</button><button className="btn-outline text-xs" data-testid="open-followed" onClick={() => onOpen(f.id)}>Holdings</button></div></div>
       <p className="text-[12px] mt-4" style={muted}>{f.own ? "Your own mix" : plainName(f.strategy)} · started with {usd(m.invested)} · market {signed(m.market)} · trading costs {signed(-m.costs)}</p><Fresh at={paper.updatedAt} day={m.priceDate} />
       {a.undo && <p className="text-xs mt-3 flex items-center gap-x-3 gap-y-1 flex-wrap" data-testid="last-change"><span style={{ color: "var(--text-secondary)" }}>Last change: {plainName(a.undo.what)}, {ago(a.undo.at)}</span><button className="font-semibold" style={{ color: "var(--accent-light)" }} data-testid="home-undo" onClick={() => undo().catch(() => onChanged())}>Undo</button></p>}

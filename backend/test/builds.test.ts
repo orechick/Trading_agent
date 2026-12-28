@@ -57,7 +57,7 @@ describe("build runs", () => {
     expect((await api(`build/${run}/track`, "POST", { place: 77 })).http).toBe(404);
   });
   it("reuses a recent search under the same limits, even when it is not the last one", async () => {
-    const put = (id: string, params: object, hours: number, ranking: unknown = []) => q(`INSERT INTO runs (kind, status, params, summary, started_at, finished_at) VALUES ('scenarios', 'done', $1, $2, now(), now() - make_interval(hours => $3))`, [JSON.stringify(params), JSON.stringify({ tag: id, levels: [{ ranking }] }), hours]);
+    const put = (id: string, p: object, hours: number, ranking: unknown = [], params = { ...p, method: 2 }) => q(`INSERT INTO runs (kind, status, params, summary, started_at, finished_at) VALUES ('scenarios', 'done', $1, $2, now(), now() - make_interval(hours => $3))`, [JSON.stringify(params), JSON.stringify({ tag: id, levels: [{ ranking }] }), hours]);
     const a = { horizonDays: 182, learnUntil: "2022-12-31", mix: { us: 0.3, il: 0.45, world: 0.25 }, maxStock: 0.08 }, b = { ...a, mix: { us: 0, il: 1, world: 0 } }, none = { horizonDays: 90, learnUntil: null, mix: null, maxStock: 0.08 };
     await put("old", none, 30); await put("a", a, 3); await put("b", b, 1);
     expect(await sameScenarios(a)).toMatchObject({ tag: "a" }); expect(await sameScenarios(b)).toMatchObject({ tag: "b" }); expect(await sameScenarios(none)).toBeNull(); expect(await sameScenarios({ ...a, maxStock: 0.05 })).toBeNull();
