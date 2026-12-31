@@ -2,7 +2,7 @@ import cron from "node-cron";
 import { evaluateAllIndicators } from "./services/indicators.js";
 import { checkAlerts, sendTelegramAlert } from "./services/alerts.js";
 import { fetchAllNews } from "./services/news.js";
-import { dbReady } from "./db.js";
+import { dbReady, getSetting, q1, setSetting } from "./db.js";
 import { runFallback } from "./engine/reviews.js";
 import { intradayRefresh, runCycle } from "./engine/cycle.js";
 import { membersDue } from "./data/members.js";
@@ -49,9 +49,9 @@ async function runDailyCycle() {
   console.log(`[cron] Daily cycle ${r.ok ? "done" : "FAILED: " + r.error}`, JSON.stringify({ prices: r.steps?.prices && { updated: r.steps.prices.updated, failed: r.steps.prices.failedCount, waiting: r.steps.prices.waiting, firstError: r.steps.prices.firstError }, archived: r.steps?.book?.archived?.length, proposal: r.steps?.proposal }));
 }
 
-async function runIntraday() {
+async function runIntraday(budgetMs?: number) {
   if (!dbReady()) return;
-  try { console.log("[cron] Intraday price refresh", JSON.stringify(await intradayRefresh())); }
+  try { console.log("[cron] Intraday price refresh", JSON.stringify(await intradayRefresh(budgetMs))); }
   catch (err) { console.error("[cron] Intraday refresh failed:", err); }
 }
 
@@ -83,6 +83,32 @@ export function lastScheduledRun(now = new Date()): Date {
 /** The timer can fire a moment early, so a run that began just before the hour is that night's run. */
 export const nightlyMissing = (last: string | null | undefined, now = new Date()) => !last || Date.parse(last) < lastScheduledRun(now).getTime() - 10 * 60_000;
 
+/** True once per night: the scheduler may start the same job twice. */
+export const claimNight = async (night: string) => !!(await q1(`INSERT INTO settings (key, value) VALUES ('nightly_claim', to_jsonb($1::text)) ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE settings.value IS DISTINCT FROM excluded.value RETURNING key`, [night]));
+
+/** What is due at this tick, given when each was last done. Hours are UTC. */
+export function dueNow(last: Record<string, string>, now = new Date()): string[] {
+  const h = now.getUTCHours(), d = now.getUTCDay(), old = (k: string, min: number) => !last[k] || now.getTime() - Date.parse(last[k]) >= min * 60_000 - 120_000;
+  return [
+    ...(d >= 1 && d <= 5 && h >= 7 && h <= 21 && old("quotes", 25) ? ["quotes"] : []),
+    ...(d <= 5 && h >= 8 && h <= 21 && old("prices", 120) ? ["prices"] : []),
+    ...(old("news", h >= 5 && h <= 22 ? 120 : 360) ? ["news"] : []),
+    "review", "push",
+  ];
+}
+let ticking: Promise<unknown> | null = null;
+/** Cloud Scheduler calls this every half hour. */
+export function tick() {
+  return (ticking ??= (async () => {
+    if (!dbReady()) throw new Error("The database is not ready.");
+    const last = await getSetting<Record<string, string>>("ticks", {}), due = dueNow(last), t0 = Date.now(), took: Record<string, number> = {};
+    const DO: Record<string, () => Promise<unknown>> = { quotes: runQuotes, prices: () => runIntraday(5 * 60_000), news: async () => { await runNewsFetch(); await runIndicatorCheck(); }, review: runReviewFallback, push: runPush };
+    for (const k of due) { const a = Date.now(); await DO[k](); last[k] = new Date().toISOString(); took[k] = Date.now() - a; }
+    await setSetting("ticks", last);
+    return { due, ms: Date.now() - t0, took };
+  })().finally(() => { ticking = null; }));
+}
+
 /**
  * A deploy or crash can cut the nightly run short. On start-up, close what was left open and catch up if the
  * last finished run is older than the last one that should have happened.
@@ -105,7 +131,7 @@ export function catchUp() {
 export function startCronJobs() {
   // full learning cycle once a day after the US close; price refresh through the trading day (UTC)
   cron.schedule("30 22 * * 1-5", runDailyCycle, { timezone: "UTC" });
-  cron.schedule("5 8-21/2 * * 0-5", runIntraday, { timezone: "UTC" });
+  cron.schedule("5 8-21/2 * * 0-5", () => void runIntraday(), { timezone: "UTC" });
   // Gemini steps in when no Claude review of the daily portfolio was delivered in time
   cron.schedule("*/5 * * * *", runReviewFallback);
   cron.schedule("*/20 * * * *", runPush);

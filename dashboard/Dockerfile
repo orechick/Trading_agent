@@ -25,4 +25,5 @@ USER nextjs
 EXPOSE 3000
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
-CMD ["node", "server.js"]
+# on Google Cloud the keys arrive as one mounted file
+CMD ["node", "--env-file-if-exists=/secrets/app.env", "server.js"]

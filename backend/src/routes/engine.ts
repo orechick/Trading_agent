@@ -18,10 +18,11 @@ import { currentWeights, latestScenarios, loadPool, runScenarios, runSingleBackt
 import { collectSignals, currentViews, DEFAULT_SOURCE_WEIGHTS } from "../engine/signals.js";
 import { llmStatus } from "../engine/llmRouter.js";
 import { DEFAULT_PROFILE, evalDays, getProfile, paperState, proposeStrategies, sweepOptions, type Profile } from "../engine/learning.js";
+import { downloadToken, LARGE, own, readTables, seal, type Table } from "../backup.js";
 import { inBackground } from "../engine/courtesy.js";
 import { buildProposal, cycleRunning, describeTarget, runCycle } from "../engine/cycle.js";
 import { BridgeError, deliverReview, reviewPacket, reviewPortfolio, reviewSource } from "../engine/reviews.js";
-import { requireBridgeToken } from "../auth.js";
+import { requireBridgeToken, same } from "../auth.js";
 import { jsonSchema } from "../wealth/format.js";
 import { deliveryStatus, eraseWealth, receive } from "../wealth/store.js";
 import { followSecurities } from "../wealth/account.js";
@@ -56,7 +57,7 @@ const isDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{
 
 // ---------- system ----------
 engine.get("/api/system/status", async (_req, res) => {
-  const base = { db: { configured: dbConfigured(), ready: dbReady(), error: dbError() }, llm: llmStatus(), providers: allProviders().map((p) => ({ name: p.name, configured: p.configured() })), cycleRunning: cycleRunning() };
+  const base = { db: { configured: dbConfigured(), ready: dbReady(), error: dbError() }, llm: llmStatus(), providers: allProviders().map((p) => ({ name: p.name, configured: p.configured() })), cycleRunning: dbReady() && (await cycleRunning()) };
   if (!dbReady()) return res.json(base);
   try {
     const [counts, lastCycle, sources] = await Promise.all([
@@ -273,7 +274,7 @@ const buildJob = () => { const j = jobs.optimize; if (!j || j.state !== "running
 async function startJob(kind: OptimizeJob["kind"], wait: boolean, res: Response, fn: (j: OptimizeJob) => Promise<any>) {
   const busy = Object.values(jobs).find((x) => x?.state === "running");
   if (busy) return res.status(409).json({ error: "Another calculation is still running. Try again when it finishes.", job: busy.kind === kind ? busy : undefined });
-  if (kind !== "review" && cycleRunning()) return res.status(409).json({ error: "The daily run is working now. Try again in a few minutes." });
+  if (kind !== "review" && (await cycleRunning())) return res.status(409).json({ error: "The daily run is working now. Try again in a few minutes." });
   const j: OptimizeJob = (jobs[kind] = { id: ++jobSeq, kind, state: "running", stage: "Loading prices", progress: 0, startedAt: new Date().toISOString() });
   const run = inBackground(() => fn(j)).then((r) => { j.result = r; j.state = "done"; j.progress = 1; }, (e) => { console.error(`[${kind}] failed:`, e); j.error = e instanceof Error ? e.message : String(e); j.state = "failed"; });
   if (wait) await run;
@@ -365,11 +366,11 @@ engine.get("/api/portfolios/compare", h(async (req, res) => {
   res.json(await comparePortfolios(ids, yearsOf(req.query.years, (await getBook()).periodYears)));
 }));
 engine.get("/api/portfolios/feed", h(async (_req, res) => res.json({ items: await q(`SELECT id, detail, ts FROM learning_log WHERE kind = 'daily_portfolio' ORDER BY id DESC LIMIT 14`),
-  lastRun: await q1(`SELECT status, started_at, finished_at, summary->>'error' AS error FROM runs WHERE kind = 'cycle' ORDER BY id DESC LIMIT 1`), running: cycleRunning() })));
+  lastRun: await q1(`SELECT status, started_at, finished_at, summary->>'error' AS error FROM runs WHERE kind = 'cycle' ORDER BY id DESC LIMIT 1`), running: await cycleRunning() })));
 engine.post("/api/portfolios", h(async (req, res) => { const id = await createPortfolio(req.body ?? {}); res.status(201).json(await describeTarget(`WHERE id = $1`, [id])); }));
 engine.get("/api/race", h(async (_req, res) => res.json(await race())));
-const busyNow = () => cycleRunning() || Object.values(jobs).some((j) => j?.state === "running");
-const free = (fn: (req: Request, res: Response) => Promise<unknown>) => h(async (req, res) => (busyNow() ? res.status(409).json({ error: "A calculation is still running. Try again when it finishes." }) : res.json(await fn(req, res))));
+const busyNow = async () => (await cycleRunning()) || Object.values(jobs).some((j) => j?.state === "running");
+const free = (fn: (req: Request, res: Response) => Promise<unknown>) => h(async (req, res) => ((await busyNow()) ? res.status(409).json({ error: "A calculation is still running. Try again when it finishes." }) : res.json(await fn(req, res))));
 engine.get("/api/autopilot", h(async (_req, res) => {
   const [f, controls, wait, back, rules, plan, log] = await Promise.all([followed(), getControls(), pending(), undoable(), activeRules(), getProfile(), history()]);
   res.json({ following: f && !f.dropped ? { id: f.id, name: f.name, strategy: f.strategyName, since: f.since, own: f.own } : null, ...controls, pending: wait, undo: back, rules: rules.map((r) => ({ ...r, text: ruleText(r) })), plan, planSet: !!(await getSetting("profile", null)), learnYears: await learnYears(), history: log, sectors: [...new Set((await listAssets()).filter((a) => a.kind === "stock").map(sectorOf))].sort() });
@@ -477,14 +478,14 @@ engine.get("/api/ml/explain", h(async (req, res) => {
 
 // ---------- cycle ----------
 engine.post("/api/cycle/run", h(async (req, res) => {
-  if (cycleRunning()) return res.status(409).json({ error: "A cycle is already running." });
+  if (await cycleRunning()) return res.status(409).json({ error: "A cycle is already running." });
   const p = runCycle({ trigger: "manual", propose: req.body?.propose === true ? true : "auto", refresh: req.body?.refresh !== false, signals: req.body?.signals !== false });
   if (req.body?.wait) return res.json(await p);
   p.catch((e) => console.error("[cycle] failed:", e));
   res.status(202).json({ started: true });
 }));
 engine.get("/api/cycle/status", h(async (_req, res) => {
-  res.json({ running: cycleRunning(), runs: await q(`SELECT id, status, params->>'trigger' AS trigger, started_at, finished_at, summary FROM runs WHERE kind = 'cycle' ORDER BY id DESC LIMIT 10`) });
+  res.json({ running: await cycleRunning(), runs: await q(`SELECT id, status, params->>'trigger' AS trigger, started_at, finished_at, summary FROM runs WHERE kind = 'cycle' ORDER BY id DESC LIMIT 10`) });
 }));
 
 // ---------- market browse + news ----------
@@ -572,6 +573,19 @@ engine.get("/api/calibration/compare", h(async (req, res) => {
     delta, rebalanceNeeded: delta.length > 0,
     lastCalibration: latest?.createdAt ?? null,
   });
+}));
+
+// ---------- backup ----------
+/** The encrypted backup, for the script that keeps it in Drive. Its own key opens this file and nothing else. ?all=1 adds prices and strategy scores. */
+engine.get("/api/backup", h(async (req, res) => {
+  const secret = process.env.BACKUP_KEY;
+  if (!secret) return res.status(503).json({ error: "Backups are off: BACKUP_KEY is not set." });
+  if (!same(req.get("x-backup-token") ?? "", downloadToken(secret))) return res.status(401).json({ error: "Unauthorized." });
+  const all: Table[] = []; for await (const t of readTables(own, req.query.all ? [] : LARGE)) all.push(t);
+  const file = seal(all, secret);
+  res.setHeader("Content-Type", "application/octet-stream");
+  for (let i = 0; i < file.length; i += 1 << 20) res.write(file.subarray(i, i + (1 << 20)));   // in parts: Cloud Run refuses a single answer over 32 MB
+  res.end();
 }));
 
 // ---------- research console ----------

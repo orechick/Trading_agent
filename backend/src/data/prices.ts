@@ -210,6 +210,17 @@ export function mayPick(m: PriceMatrix, s: string, date: string): boolean {
   return !spans || m.assets[s]?.kind !== "stock" || spans.some(([a, z]) => a <= date && (!z || date < z));
 }
 
+interface Block { symbol: string; year: number; v: string; days: number[]; closes: number[] }
+const kept = new Map<string, Block>();
+/** All prices are 37 MB on the wire and the free database allows 5 GB a month, so only years that changed are read again. */
+async function readBlocks(symbols: string[], from: number, to: number): Promise<Block[]> {
+  const where = `FROM price_blocks WHERE symbol = ANY($1) AND year BETWEEN $2 AND $3`, id = (b: { symbol: string; year: number }) => `${b.symbol}|${b.year}`;
+  const now = await q<Block>(`SELECT symbol, year, ctid::text || '/' || xmin::text AS v ${where}`, [symbols, from, to]);
+  const stale = now.filter((b) => kept.get(id(b))?.v !== b.v);
+  if (stale.length) for (const b of await q<Block>(`SELECT p.symbol, p.year, p.ctid::text || '/' || p.xmin::text AS v, p.days, p.closes FROM price_blocks p JOIN unnest($1::text[], $2::int[]) AS w(s, y) ON p.symbol = w.s AND p.year = w.y`, [stale.map((b) => b.symbol), stale.map((b) => b.year)])) kept.set(id(b), b);
+  return now.flatMap((b) => kept.get(id(b)) ?? []);
+}
+
 /**
  * Aligned USD price matrix from the stored history. Tel-Aviv quotes (agorot) are converted
  * with the stored USD/ILS series. Gaps are forward-filled (holidays differ between markets).
@@ -220,9 +231,7 @@ export async function loadMatrix(opts: { symbols?: string[]; start?: string; end
   const assets: Record<string, Asset> = Object.fromEntries(wanted.map((a) => [a.symbol, a]));
   const symbols = wanted.map((a) => a.symbol);
   const from = opts.start ? dayNo(opts.start) : -Infinity, to = opts.end ? dayNo(opts.end) : Infinity;
-  const blocks = await q<{ symbol: string; days: number[]; closes: number[] }>(
-    `SELECT symbol, days, closes FROM price_blocks WHERE symbol = ANY($1) AND year BETWEEN $2 AND $3`,
-    [[...symbols, FX_SYMBOL], Number((opts.start ?? "1900").slice(0, 4)), Number((opts.end ?? "2999").slice(0, 4))]);
+  const blocks = await readBlocks([...symbols, FX_SYMBOL], Number((opts.start ?? "1900").slice(0, 4)), Number((opts.end ?? "2999").slice(0, 4)));
   const raw: Record<string, typeof blocks> = {};
   const daySet = new Set<number>();
   for (const b of blocks) {

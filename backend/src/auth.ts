@@ -6,7 +6,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 
-const OPEN = new Set(["/api/health", "/api/data/ingest"]);
+const OPEN = new Set(["/api/health", "/api/data/ingest", "/api/backup"]);
 const HEAVY = /^\/api\/(optimize$|portfolios\/\d+\/overview|scenarios\/run|backtest\/run|cycle\/run|signals\/collect|strategies\/propose|llm\/|google-finance|data\/refresh|sql$)/;
 
 export function same(a: string, b: string): boolean {
@@ -28,7 +28,7 @@ const buckets = new Map<string, Bucket>();
 const WINDOW = 60_000;
 
 export function rateLimit(req: Request, res: Response, next: NextFunction) {
-  if (!req.path.startsWith("/api/") || req.path === "/api/health") return next();
+  if (!req.path.startsWith("/api/") || req.path === "/api/health" || req.path === "/api/hold" || req.path === "/api/tick") return next();
   const max = Number(process.env.RATE_LIMIT_PER_MIN) || 240, maxHeavy = Number(process.env.RATE_LIMIT_HEAVY_PER_MIN) || 20;
   const ip = (req.get("x-forwarded-for") ?? "").split(",")[0].trim() || req.ip || "unknown";
   const now = Date.now();

@@ -1,3 +1,4 @@
+import "./env.js";
 import { loadLongHistory } from "./data/prices.js";
 import express from "express";
 import cors from "cors";
@@ -10,7 +11,8 @@ import { authStatus, tickle, getAccounts, getPositions, getLedger, confirmOrderR
 import { fetchAllResearch, fetchResearchByCategory, searchResearch } from "./services/research.js";
 import { analyzeWithGemini, analyzeWithComposioGemini, analyzeAuto, generateMarketInsight, getAnalysisHistory } from "./services/llm.js";
 import { queryGoogleFinance, getTickerInsight } from "./services/google-finance.js";
-import { catchUp, startCronJobs, getLastIndicatorRun } from "./cron.js";
+import { catchUp, startCronJobs, getLastIndicatorRun, tick } from "./cron.js";
+import { holdRoute, inCloud } from "./cloud.js";
 import { engine } from "./routes/engine.js";
 import { authEnabled, rateLimit, requireApiToken } from "./auth.js";
 import { dbConfigured, dbError, dbReady, migrate } from "./db.js";
@@ -55,6 +57,10 @@ app.get("/api/health", (_req, res) => {
     },
   });
 });
+
+// === Google Cloud: no timers there, so Cloud Scheduler calls /api/tick and long work keeps /api/hold open ===
+app.post("/api/hold", (req, res) => void holdRoute(req, res));
+app.post("/api/tick", async (_req, res) => { try { res.json(await tick()); } catch (e) { console.error("[tick]", e); res.status(500).json({ error: e instanceof Error ? e.message : String(e) }); } });
 
 app.use(engine);
 
@@ -346,10 +352,11 @@ async function boot() {
     console.warn(`[db] not available: ${dbConfigured() ? dbError() : "DATABASE_URL not set"} — engine routes will return 503`);
     // The database can come up after this service; keep trying instead of needing a redeploy.
     if (dbConfigured()) {
-      const retry = () => setTimeout(async () => { if (await up().catch(() => false)) catchUp(); else retry(); }, 20000);
+      const retry = () => setTimeout(async () => { if (await up().catch(() => false)) { if (!inCloud()) catchUp(); } else retry(); }, 20000);
       retry();
     }
   }
+  if (inCloud()) return;   // the nightly job and the tick do the rest
   startCronJobs();
   setTimeout(() => { loadLongHistory().then((s) => s.length && console.log(`[prices] early years loaded for ${s.length} funds`)).catch((e) => console.error("[prices] early years:", e.message)); }, 90_000);
 }

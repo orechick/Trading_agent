@@ -24,11 +24,11 @@ export function getPool(): pg.Pool {
   if (!pool) {
     const url = process.env.DATABASE_URL;
     if (!url) throw new DbUnavailable("DATABASE_URL is not set");
-    const local = /localhost|127\.0\.0\.1|\.railway\.internal/.test(url);
+    const local = /localhost|127\.0\.0\.1|\.railway\.internal/.test(url), neon = /\.neon\.tech/.test(url);
     pool = new pg.Pool({
       connectionString: url,
       max: 8,
-      ssl: local || process.env.PGSSL === "off" ? undefined : { rejectUnauthorized: false },
+      ssl: local || process.env.PGSSL === "off" ? undefined : { rejectUnauthorized: neon },
     });
     pool.on("error", (e) => { lastError = e.message; });
   }

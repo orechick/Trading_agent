@@ -3,11 +3,12 @@
  * hands over only one turn at a time makes it wait for seconds. Here the calculation steps aside until open pages are served.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { keepAlive } from "../cloud.js";
 import type { NextFunction, Request, Response } from "express";
 
 const long = new AsyncLocalStorage<true>(), PAUSE_MS = 400; let open = 0;
 /** Run something long that must not hold up the pages: a backtest, a news review or the nightly run. */
-export const inBackground = <T>(f: () => Promise<T>): Promise<T> => long.run(true, f);
+export const inBackground = <T>(f: () => Promise<T>): Promise<T> => keepAlive(long.run(true, f));
 /** Counts the pages being served. Only reads count: a request that starts a calculation may wait for it. */
 export function countPages(req: Pick<Request, "method">, res: Pick<Response, "once">, next: NextFunction) {
   if (req.method === "GET") { let there = true; open++; const gone = () => { if (there) { there = false; open--; } }; res.once("finish", gone); res.once("close", gone); }

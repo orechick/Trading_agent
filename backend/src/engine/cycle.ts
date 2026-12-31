@@ -32,7 +32,8 @@ import { currentWeights, learnedCagr, loadPool, runScenarios, type RiskLevelResu
 const PRICE_BUDGET_MS = 25 * 60_000;
 
 let running: Promise<any> | null = null;
-export const cycleRunning = () => running != null;
+/** The nightly run may be working on another machine, so the database is asked too. */
+export const cycleRunning = async () => running != null || !!(await q1(`SELECT 1 FROM runs WHERE kind = 'cycle' AND status = 'running' AND started_at > now() - interval '3 hours' LIMIT 1`));
 
 /** Positions too small to be worth an order (under 0.5%) go to the rest, pro rata. */
 export function dropDust(w: Record<string, number>, min = 0.005): Record<string, number> {
@@ -194,9 +195,9 @@ export function runCycle(opts: CycleOptions = {}) {
 }
 
 /** Light intraday job: pull the latest closes and mark the paper portfolio. */
-export async function intradayRefresh() {
-  if (running) return { skipped: "cycle running" };
-  const queue = await refreshQueue(), res = await refreshPrices(queue, { budgetMs: 90 * 60_000 });
+export async function intradayRefresh(budgetMs = 90 * 60_000) {
+  if (await cycleRunning()) return { skipped: "cycle running" };
+  const queue = await refreshQueue(), res = await refreshPrices(queue, { budgetMs });
   const bad = res.filter((r) => !r.ok);
   await fillGaps(["SPY", "BND", ...(await trackedSymbols())]).catch((e) => console.warn("[prices] gap filling failed:", e));
   await watchHoldings().catch((e) => console.warn("[alerts] failed:", e));
