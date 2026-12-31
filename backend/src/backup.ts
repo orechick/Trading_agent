@@ -9,7 +9,7 @@ import { getPool, q } from "./db.js";
 export type Read = (sql: string) => Promise<any[]>;
 export interface Table { name: string; rows: string[] }
 export const LARGE = ["price_blocks", "backtests"];
-const PAGE: Record<string, number> = { price_blocks: 100, runs: 10, review_packets: 50, build_runs: 25 }, MAGIC = Buffer.from("ATB1");
+const PAGE: Record<string, number> = { price_blocks: 1000, backtests: 2500, runs: 15 }, MAGIC = Buffer.from("ATB1");
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
 
 const TABLES = `SELECT c.relname AS t, (SELECT string_agg(quote_ident(a.attname), ',' ORDER BY array_position(i.indkey::int[], a.attnum::int)) FROM pg_index i JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey) WHERE i.indrelid = c.oid AND i.indisprimary) AS k
@@ -19,11 +19,12 @@ const TABLES = `SELECT c.relname AS t, (SELECT string_agg(quote_ident(a.attname)
 export async function* readTables(read: Read, skip: string[] = []): AsyncGenerator<Table> {
   for (const { t, k } of await read(TABLES)) {
     if (skip.includes(t)) continue;
-    const step = PAGE[t] ?? 500, rows: string[] = [], n = Number((await read(`SELECT count(*)::int AS n FROM ${ident(t)}`))[0].n);
-    // a few pages at a time; the last one reaches past the count, so rows added meanwhile are noticed
-    const pages = Array.from({ length: Math.floor(n / step) + 1 }, (_, i) => i * step);
-    for (let i = 0; i < pages.length; i += 4)
-      for (const r of await Promise.all(pages.slice(i, i + 4).map((o) => read(`SELECT row_to_json(x)::text AS j FROM (SELECT * FROM ${ident(t)} ORDER BY ${k ?? "ctid"} LIMIT ${step} OFFSET ${o}) x`)))) for (const x of r) rows.push(x.j);
+    // many rows travel as one: the other server limits how often it may be asked. JSON text never holds a line break
+    const step = PAGE[t] ?? 5000, rows: string[] = [], n = Number((await read(`SELECT count(*)::int AS n FROM ${ident(t)}`))[0].n);
+    for (let o = 0; o <= n; o += step) {   // the last page reaches past the count, so rows added meanwhile are noticed
+      const j = (await read(`SELECT string_agg(row_to_json(x)::text, E'\\n') AS j FROM (SELECT * FROM ${ident(t)} ORDER BY ${k ?? "ctid"} LIMIT ${step} OFFSET ${o}) x`))[0].j;
+      if (j) rows.push(...(j as string).split("\n"));
+    }
     if (rows.length !== n) throw new Error(`${t} changed while it was read (${n} rows, got ${rows.length}). Try again.`);
     yield { name: t, rows };
   }
@@ -76,7 +77,7 @@ export async function writeTables(source: AsyncIterable<Table> | Iterable<Table>
     for (const t of names) {
       const cols = (await c.query(`SELECT quote_ident(attname) AS c, attnotnull AND atttypid = 'jsonb'::regtype AS j FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = '' ORDER BY attnum`, [ident(t)])).rows;
       if (!cols.length) throw new Error(`The new database has no table ${t}.`);
-      const rows = got.get(t)!.rows, step = PAGE[t] ?? 500;
+      const rows = got.get(t)!.rows, step = 250;
       // a stored JSON null reads back as "no value", which these columns refuse
       const pick = cols.map((x: any) => (x.j ? `coalesce(r.${x.c}, 'null'::jsonb)` : `r.${x.c}`)).join(", ");
       for (let i = 0; i < rows.length; i += step)
